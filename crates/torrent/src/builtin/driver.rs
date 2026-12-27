@@ -45,7 +45,6 @@ const QUIT_FLUSH: Duration = Duration::from_millis(200);
 struct StartedWith {
     port: u16,
     upnp: bool,
-    max_peers: u32,
 }
 
 impl StartedWith {
@@ -53,7 +52,6 @@ impl StartedWith {
         StartedWith {
             port: s.listen_port,
             upnp: s.upnp,
-            max_peers: s.max_peers,
         }
     }
 }
@@ -702,7 +700,6 @@ impl Driver {
                 port => vec![port],
             },
             upnp: with.upnp,
-            max_peers: with.max_peers as usize,
             local_only: b.shared.local_peers.is_some(),
         };
         match Engine::start(&config).await {

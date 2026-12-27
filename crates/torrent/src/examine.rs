@@ -267,8 +267,8 @@ pub struct ExamineContext<'a> {
     pub anime: &'a dyn AnimeLookup,
     pub identifier: &'a dyn ReleaseIdentifier,
     pub filters: &'a [Filter],
-    pub filters_enabled: bool,
     pub archive: &'a dyn ArchiveLookup,
+    /// Record why each item got its state ("Why?").
     pub debug_trace: bool,
     /// AniList user name for `%user%`.
     pub user: &'a str,
@@ -314,10 +314,8 @@ pub fn refilter(feed: &mut [ExaminedItem], ctx: &ExamineContext<'_>) {
         lookup: ctx.anime,
         user: ctx.user,
     };
-    if ctx.filters_enabled {
-        run_filters(feed, ctx.filters, false, &ectx, ctx.debug_trace);
-        run_filters(feed, ctx.filters, true, &ectx, ctx.debug_trace);
-    }
+    run_filters(feed, ctx.filters, false, &ectx, ctx.debug_trace);
+    run_filters(feed, ctx.filters, true, &ectx, ctx.debug_trace);
     filter_archived(feed, ctx.archive, ctx.debug_trace);
     select_one_per_episode(feed, ctx.filters, &ectx, ctx.debug_trace);
     feed.sort_by_key(|i| i.state.priority());
@@ -593,19 +591,13 @@ mod tests {
         }
     }
 
-    fn run(
-        titles: &[&str],
-        filters: &[Filter],
-        archive: &ArchiveSet,
-        enabled: bool,
-    ) -> Vec<ExaminedItem> {
+    fn run(titles: &[&str], filters: &[Filter], archive: &ArchiveSet) -> Vec<ExaminedItem> {
         let l = lookup();
         let items: Vec<TorrentItem> = titles.iter().map(|t| item(t)).collect();
         let ctx = ExamineContext {
             anime: &l,
             identifier: &ByTitle,
             filters,
-            filters_enabled: enabled,
             archive,
             debug_trace: true,
             user: "",
@@ -633,7 +625,7 @@ mod tests {
     #[test]
     fn scenario_1_defaults() {
         use ItemState::*;
-        let feed = run(&S1, &default_filters(), &ArchiveSet::default(), true);
+        let feed = run(&S1, &default_filters(), &ArchiveSet::default());
         let expect = [
             (0, Selected),
             (4, Selected),
@@ -673,7 +665,6 @@ mod tests {
             anime: &l,
             identifier: &ByTitle,
             filters: &filters,
-            filters_enabled: true,
             archive: &ArchiveSet::default(),
             debug_trace: true,
             user: "",
@@ -825,7 +816,7 @@ mod tests {
             )],
             ..Filter::default()
         });
-        let feed = run(&S1, &fs, &ArchiveSet::default(), true);
+        let feed = run(&S1, &fs, &ArchiveSet::default());
         let st = |t: &str| feed.iter().find(|i| i.item.title == t).unwrap().state;
         assert_eq!(st(S1[0]), ItemState::DiscardedNormal);
         assert_eq!(st(S1[1]), ItemState::Selected);
@@ -846,20 +837,12 @@ mod tests {
                 f
             },
             &ArchiveSet::default(),
-            true,
         );
         assert_eq!(feed[0].state, ItemState::Selected);
 
         let mut archive = ArchiveSet::default();
         archive.titles.insert(S1[0].into());
-        let feed = run(&S1, &default_filters(), &archive, true);
-        assert_eq!(
-            feed.iter().find(|i| i.item.title == S1[0]).unwrap().state,
-            ItemState::DiscardedNormal
-        );
-
-        let feed = run(&S1, &default_filters(), &archive, false);
-        assert!(feed.iter().all(|i| i.state != ItemState::Selected));
+        let feed = run(&S1, &default_filters(), &archive);
         assert_eq!(
             feed.iter().find(|i| i.item.title == S1[0]).unwrap().state,
             ItemState::DiscardedNormal
@@ -877,18 +860,12 @@ mod tests {
             &S1,
             &[disc(DiscardOption::Deactivate)],
             &ArchiveSet::default(),
-            true,
         );
         assert_eq!(
             feed.iter().find(|i| i.item.title == S1[5]).unwrap().state,
             ItemState::DiscardedInactive
         );
-        let feed = run(
-            &S1,
-            &[disc(DiscardOption::Hide)],
-            &ArchiveSet::default(),
-            true,
-        );
+        let feed = run(&S1, &[disc(DiscardOption::Hide)], &ArchiveSet::default());
         assert_eq!(feed.last().unwrap().state, ItemState::DiscardedHidden);
 
         let sel = Filter {
@@ -897,7 +874,7 @@ mod tests {
         };
         let d = disc(DiscardOption::Default);
         for fs in [vec![sel.clone(), d.clone()], vec![d, sel]] {
-            let feed = run(&[S1[5]], &fs, &ArchiveSet::default(), true);
+            let feed = run(&[S1[5]], &fs, &ArchiveSet::default());
             assert_eq!(feed[0].state, ItemState::DiscardedNormal);
         }
 
@@ -907,7 +884,7 @@ mod tests {
             match_mode: MatchMode::All,
             ..Filter::default()
         };
-        let feed = run(&S1, &[scoped], &ArchiveSet::default(), true);
+        let feed = run(&S1, &[scoped], &ArchiveSet::default());
         let selected: Vec<_> = feed
             .iter()
             .filter(|i| i.state == ItemState::Selected)
@@ -925,7 +902,7 @@ mod tests {
             )],
             ..Filter::default()
         };
-        let feed = run(&[S1[0], S1[1]], &[pref], &ArchiveSet::default(), true);
+        let feed = run(&[S1[0], S1[1]], &[pref], &ArchiveSet::default());
         assert_eq!(
             feed.iter().find(|i| i.item.title == S1[1]).unwrap().state,
             ItemState::DiscardedNormal
@@ -934,8 +911,8 @@ mod tests {
 
     #[test]
     fn scenario_10_idempotent_and_marks() {
-        let a = run(&S1, &default_filters(), &ArchiveSet::default(), true);
-        let b = run(&S1, &default_filters(), &ArchiveSet::default(), true);
+        let a = run(&S1, &default_filters(), &ArchiveSet::default());
+        let b = run(&S1, &default_filters(), &ArchiveSet::default());
         assert_eq!(states(&a), states(&b));
         let mut feed = a;
         let marks = HashMap::from([(S1[7].to_string(), true), (S1[0].to_string(), false)]);
@@ -998,7 +975,6 @@ mod tests {
             ],
             &[],
             &ArchiveSet::default(),
-            true,
         );
         let t: Vec<String> = feed.iter().map(episode_text).collect();
         assert_eq!(t[0], "4v2");

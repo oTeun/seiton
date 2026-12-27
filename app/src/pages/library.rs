@@ -18,6 +18,7 @@ use seiton_library::{FolderStats, LibraryIndex};
 use seiton_store::{FileAction, LocalFileRow};
 use seiton_ui::anime::{AnimeRowModel, ROW_H, RowSlots, anime_row};
 use seiton_ui::button::{btn_ghost, btn_primary, icon_button};
+use seiton_ui::cut_text::cut_text;
 use seiton_ui::icons::{Icon, icon};
 use seiton_ui::menu::{float, menu_row, menu_row_danger, menu_separator, popover_card};
 use seiton_ui::page::page_header;
@@ -378,9 +379,9 @@ impl Shell {
         counts: Option<&LibraryStats>,
         cx: &mut Context<Self>,
     ) -> Div {
-        let (busy, progress, summary) = {
+        let (busy, progress) = {
             let s = self.state.read(cx);
-            (s.library_busy, s.lib.progress, s.lib.summary.clone())
+            (s.library_busy, s.lib.progress)
         };
         let stat = |n: usize, label: &'static str| {
             div()
@@ -407,12 +408,9 @@ impl Shell {
             .text_size(ui_size(layout::TEXT_SMALL))
             .text_color(theme.text_muted);
         match index.zip(counts) {
-            Some((ix, &LibraryStats { anime, kept, .. })) => {
+            Some((ix, &LibraryStats { kept, .. })) => {
                 let n_files = ix.files().len() + ix.unmatched().len();
-                stats = stats
-                    .child(stat(n_files, if n_files == 1 { "file" } else { "files" }))
-                    .child(stat(anime, "anime"))
-                    .child(stat(ix.unmatched().len(), "not recognized"));
+                stats = stats.child(stat(n_files, if n_files == 1 { "file" } else { "files" }));
                 if kept > 0 {
                     stats = stats.child(
                         div()
@@ -537,57 +535,25 @@ impl Shell {
                     .child(caret),
             );
 
-        // MATCH-16: the running scan's stage, or what the last scan did.
-        let scan_line = match (progress, summary) {
-            (Some(stage), _) => Some(
-                div()
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .gap(px(8.0))
-                    .child(seiton_ui::loader::spinner(
-                        "library-scan-spinner",
-                        12.0,
-                        theme.text_faint,
-                    ))
-                    .child(format!("{}\u{2026} {}%", stage.label(), stage.percent()))
-                    .child(div().w(px(140.0)).flex().child(super::progress_bar(
-                        theme,
-                        u32::from(stage.percent()),
-                        Some(100),
-                    ))),
-            ),
-            (None, Some(s)) => {
-                let mut t = if s.parsed == 0 && s.removed == 0 {
-                    "Last scan: no changes".to_string()
-                } else {
-                    let mut text = format!(
-                        "Last scan: {} changed, {} unchanged",
-                        thousands(s.parsed),
-                        thousands(s.unchanged)
-                    );
-                    if s.removed > 0 {
-                        text.push_str(&format!(", {} removed", thousands(s.removed)));
-                    }
-                    text
-                };
-                t.push_str(&format!(" \u{B7} {:.1}s", s.millis as f64 / 1000.0));
-                Some(
-                    div()
-                        .flex()
-                        .flex_row()
-                        .items_center()
-                        .gap(px(6.0))
-                        .child(
-                            icon(Icon::Check)
-                                .size(px(12.0))
-                                .text_color(theme.text_faint),
-                        )
-                        .child(t),
-                )
-            }
-            (None, None) => None,
-        };
+        // MATCH-16: progress while a scan is running.
+        let scan_line = progress.map(|stage| {
+            div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(px(layout::SPACE_SM))
+                .child(seiton_ui::loader::spinner(
+                    "library-scan-spinner",
+                    12.0,
+                    theme.text_faint,
+                ))
+                .child(format!("{}\u{2026} {}%", stage.label(), stage.percent()))
+                .child(div().w(px(140.0)).flex().child(super::progress_bar(
+                    theme,
+                    u32::from(stage.percent()),
+                    Some(100),
+                )))
+        });
 
         let mut header = page_header("Library")
             .subtitle(stats)
@@ -642,7 +608,7 @@ impl Shell {
                 .text_size(ui_size(layout::TEXT_BODY))
                 .font_weight(gpui::FontWeight::MEDIUM)
                 .text_color(if faint { theme.text_muted } else { theme.text })
-                .child(label)
+                .child(cut_text(label))
         };
         let sub = || {
             div()
@@ -672,6 +638,8 @@ impl Shell {
                     )
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.pages.browser.scope = None;
+                        this.pages.browser.clear_transient();
+                        this.pages.items.selection_mut(Collection::Library).clear();
                         cx.notify();
                     })),
             )
@@ -692,7 +660,7 @@ impl Shell {
                 }
                 Some(s) => {
                     let word = if s.files == 1 { "file" } else { "files" };
-                    format!("{} {word} \u{B7} {} anime", thousands(s.files), s.anime)
+                    format!("{} {word}", thousands(s.files))
                 }
                 None if busy => "Scanning\u{2026}".to_string(),
                 None => "Not scanned yet".to_string(),
@@ -788,7 +756,8 @@ impl Shell {
                     .when(!only, |el| {
                         el.on_click(cx.listener(move |this, _, _, cx| {
                             this.pages.browser.scope = Some(i);
-                            this.pages.browser.selected = None;
+                            this.pages.browser.clear_transient();
+                            this.pages.items.selection_mut(Collection::Library).clear();
                             cx.notify();
                         }))
                     }),
@@ -826,8 +795,12 @@ impl Shell {
                 underline_tab(theme, "library-tabs", n, label, count, view == current)
                     .id(("library-tab", n))
                     .on_click(cx.listener(move |this, _, _, cx| {
-                        this.pages.browser.view = view;
-                        cx.notify();
+                        if this.pages.browser.view != view {
+                            this.pages.browser.view = view;
+                            this.pages.items.selection_mut(Collection::Library).clear();
+                            this.pages.browser.clear_transient();
+                            cx.notify();
+                        }
                     })),
             );
         }
@@ -876,37 +849,6 @@ impl Shell {
                 });
         }
 
-        let swatch = |label: &'static str, el: Div| {
-            div()
-                .flex()
-                .flex_row()
-                .items_center()
-                .gap(px(6.0))
-                .child(el.w(px(10.0)).h(px(6.0)).rounded(px(2.0)))
-                .child(label)
-        };
-        let legend = div()
-            .flex()
-            .flex_row()
-            .flex_wrap()
-            .gap_x(px(14.0))
-            .gap_y(px(4.0))
-            .text_size(ui_size(layout::TEXT_SMALL))
-            .text_color(theme.text_faint)
-            .child(swatch("Watched", div().bg(theme.accent_strong)))
-            .child(swatch(
-                "Up next",
-                div()
-                    .border_1()
-                    .border_color(theme.accent_strong)
-                    .bg(theme.accent_strong.opacity(0.25)),
-            ))
-            .child(swatch(
-                "On disk",
-                div().border_1().border_color(theme.accent.opacity(0.45)),
-            ))
-            .child(swatch("No file", div().bg(ink(0.06))));
-
         let index = index.clone();
         let rows = windowed_rows(
             lines.ids.len(),
@@ -918,19 +860,13 @@ impl Shell {
                     .collect()
             }),
         );
-        let list = div()
+        div()
             .rounded(px(layout::PANEL_RADIUS))
             .border_1()
             .border_color(theme.border)
             .bg(theme.surface_card)
             .overflow_hidden()
-            .child(rows);
-        div()
-            .flex()
-            .flex_col()
-            .gap(px(16.0))
-            .child(legend)
-            .child(list)
+            .child(rows)
     }
 
     /// Row `i` of the Anime view.
@@ -977,7 +913,9 @@ impl Shell {
                     .child(div().size(px(7.0)).rounded_full().bg(dot))
                     .child(g.name())
             }
-            None => div().child(seiton_ui::badge::badge(theme, "Not on list")),
+            None => div()
+                .flex()
+                .child(seiton_ui::badge::badge(theme, "Not on list")),
         };
         let strip = (length > 0 && length <= MAX_STRIP).then(|| {
             div()
@@ -1052,7 +990,7 @@ impl Shell {
                         .truncate()
                         .text_size(ui_size(layout::TEXT_SMALL))
                         .text_color(theme.text_faint)
-                        .child(episode_summary(eps, total)),
+                        .child(cut_text(episode_summary(eps, total))),
                 )
                 .into_any_element(),
             div()
@@ -1091,9 +1029,9 @@ impl Shell {
                         .border_color(theme.border_strong)
                         .text_color(muted)
                         .hover(move |s| s.bg(solid).border_color(solid).text_color(on_solid))
-                        .tooltip(seiton_ui::dialog::text_tooltip(format!(
-                            "Play episode {next}"
-                        )))
+                        .tooltip(seiton_ui::dialog::text_tooltip(
+                            self.state.read(cx).play_label(id, next),
+                        ))
                         .child(
                             icon(Icon::Play)
                                 .size(px(11.0))
@@ -1146,32 +1084,6 @@ impl Shell {
             Some(folder) => ix.unmatched_in(folder),
             None => ix.unmatched(),
         });
-        let accent = theme.accent;
-        let tip = div()
-            .flex()
-            .flex_row()
-            .flex_wrap()
-            .items_center()
-            .gap(px(6.0))
-            .px(px(14.0))
-            .py(px(12.0))
-            .rounded(px(layout::CONTROL_RADIUS))
-            .bg(ink(0.04))
-            .text_size(ui_size(layout::TEXT_SMALL))
-            .text_color(theme.text_muted)
-            .child(icon(Icon::Info).size(px(14.0)).text_color(theme.text_faint))
-            .child("Add a matching rule in")
-            .child(
-                div()
-                    .id("library-rules-link")
-                    .text_color(accent)
-                    .cursor_pointer()
-                    .hover(|s| s.opacity(0.8))
-                    .child("Settings \u{203a} Library")
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.open_settings_at(SettingsPage::Library, cx);
-                    })),
-            );
         if index.is_none() || paths.is_empty() {
             let busy = self.state.read(cx).library_busy;
             let msg = if index.is_some() {
@@ -1227,7 +1139,7 @@ impl Shell {
                     .truncate()
                     .text_size(ui_size(layout::TEXT_BODY))
                     .font_weight(gpui::FontWeight::MEDIUM)
-                    .child(name)
+                    .child(cut_text(name))
                     .into_any_element(),
             };
             let (matching, ignore, rename, reveal) =
@@ -1236,9 +1148,35 @@ impl Shell {
                 .flex()
                 .flex_row()
                 .flex_none()
+                .items_center()
                 .gap(px(layout::SPACE_XS_SM))
-                .opacity(0.0)
-                .group_hover("library-unrec", |s| s.opacity(1.0))
+                .child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .gap(px(layout::SPACE_XS_SM))
+                        .opacity(0.0)
+                        .group_hover("library-unrec", |s| s.opacity(1.0))
+                        .child(
+                            btn_ghost(theme, "Rename")
+                                .id(("library-unrec-rename", i))
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    this.start_rename(rename.clone(), window, cx);
+                                })),
+                        )
+                        .child(
+                            btn_ghost(theme, "Show in folder")
+                                .id(("library-unrec-reveal", i))
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    if let Err(e) = seiton_platform::shell::open_path(&reveal) {
+                                        this.state.update(cx, |s, cx| {
+                                            s.flash(format!("Could not open folder: {e}"), true);
+                                            cx.notify();
+                                        });
+                                    }
+                                })),
+                        ),
+                )
                 .child(
                     btn_ghost(theme, "Match\u{2026}")
                         .id(("library-unrec-match", i))
@@ -1253,28 +1191,10 @@ impl Shell {
                             this.state
                                 .update(cx, |s, cx| s.file_action(&ignore, FileAction::Ignore, cx));
                         })),
-                )
-                .child(
-                    btn_ghost(theme, "Rename")
-                        .id(("library-unrec-rename", i))
-                        .on_click(cx.listener(move |this, _, window, cx| {
-                            this.start_rename(rename.clone(), window, cx);
-                        })),
-                )
-                .child(
-                    btn_ghost(theme, "Show in folder")
-                        .id(("library-unrec-reveal", i))
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            if let Err(e) = seiton_platform::shell::open_path(&reveal) {
-                                this.state.update(cx, |s, cx| {
-                                    s.flash(format!("Could not open folder: {e}"), true);
-                                    cx.notify();
-                                });
-                            }
-                        })),
                 );
             list = list.child(
                 div()
+                    .id(("library-unrec", i))
                     .group("library-unrec")
                     .flex()
                     .flex_row()
@@ -1300,14 +1220,24 @@ impl Shell {
                                     .gap_x(px(10.0))
                                     .text_size(ui_size(layout::TEXT_SMALL))
                                     .text_color(theme.text_faint)
-                                    .child(div().flex_none().child(parsed))
-                                    .child(div().flex_1().min_w_0().truncate().child(dir)),
+                                    .child(div().min_w_0().truncate().child(cut_text(parsed)))
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .min_w(px(120.0))
+                                            .truncate()
+                                            .child(cut_text(dir)),
+                                    ),
                             ),
                     )
                     .child(actions),
             );
         }
-        let mut out = div().flex().flex_col().gap(px(16.0)).child(tip).child(list);
+        let mut out = div()
+            .flex()
+            .flex_col()
+            .gap(px(layout::SPACE_LG))
+            .child(list);
         if total > MAX_UNRECOGNIZED {
             out = out.child(
                 div()

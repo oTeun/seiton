@@ -334,7 +334,7 @@ impl TorrentsPage {
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     this.ui.prefs = None;
                                     cx.emit(PageEvent::OpenTorrentSettings(
-                                        crate::pages::settings::TorrentTab::Filters,
+                                        crate::pages::settings::TorrentPlace::Filters,
                                     ));
                                     cx.notify();
                                 })),

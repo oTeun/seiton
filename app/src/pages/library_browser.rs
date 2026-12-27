@@ -21,6 +21,7 @@ use seiton_library::LibraryIndex;
 use seiton_library::files::{DirEntryInfo, is_executable, list_dir};
 use seiton_store::{FileAction, LocalFileRow};
 use seiton_ui::button::{btn_danger, btn_ghost, btn_ghost_danger, btn_primary};
+use seiton_ui::cut_text::cut_text;
 use seiton_ui::frost::frosted;
 use seiton_ui::icons::{Icon, icon};
 use seiton_ui::input::text_input;
@@ -100,6 +101,14 @@ pub struct LibraryBrowser {
 }
 
 impl LibraryBrowser {
+    /// Drop selection and inline edits when switching tabs or folder scope.
+    pub(super) fn clear_transient(&mut self) {
+        self.selected = None;
+        self.confirm_delete = None;
+        self.renaming = None;
+        self.file_menu = None;
+    }
+
     /// The files on disk changed: read the open folders again.
     fn invalidate(&mut self) {
         self.listings.invalidate();
@@ -628,22 +637,8 @@ impl Shell {
         if let Some(menu) = self.pages.browser.file_menu.clone() {
             out = out.child(self.file_menu(theme, menu, cx));
         }
-        if wide {
-            out = out.child(
-                div()
-                    .w(px(300.0))
-                    .flex_none()
-                    .child(inspector.unwrap_or_else(|| {
-                        div()
-                            .rounded(px(layout::CARD_RADIUS))
-                            .border_1()
-                            .border_color(theme.border)
-                            .p(px(20.0))
-                            .text_size(ui_size(layout::TEXT_BODY))
-                            .text_color(theme.text_muted)
-                            .child("Select a file or folder")
-                    })),
-            );
+        if wide && let Some(panel) = inspector {
+            out = out.child(div().w(px(300.0)).flex_none().child(panel));
         }
         out
     }
@@ -749,7 +744,7 @@ impl Shell {
                             .truncate()
                             .text_color(if dim { theme.text_muted } else { theme.text })
                             .when(is_dir, |el| el.font_weight(gpui::FontWeight::MEDIUM))
-                            .child(r.entry.name.clone()),
+                            .child(cut_text(r.entry.name.clone())),
                     )
                     .when(offline, |el| {
                         el.child(seiton_ui::badge::badge(theme, "Not connected"))
@@ -811,7 +806,7 @@ impl Shell {
                         div()
                             .truncate()
                             .when(dim, |el| el.italic())
-                            .child(anime_label),
+                            .child(cut_text(anime_label)),
                     )
                     .when(locked, |el| {
                         el.child(seiton_ui::badge::badge(theme, "Locked"))
@@ -880,12 +875,15 @@ impl Shell {
         if let Some(id) = menu.anime {
             if let Some(ep) = menu.episode {
                 card = card.child(
-                    item("lib-menu-play", Icon::Play, format!("Play episode {ep}")).on_click(
-                        cx.listener(move |this, _, _, cx| {
-                            close(this);
-                            this.state.update(cx, |s, cx| s.play_episode(id, ep, cx));
-                        }),
-                    ),
+                    item(
+                        "lib-menu-play",
+                        Icon::Play,
+                        self.state.read(cx).play_label(id, ep),
+                    )
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        close(this);
+                        this.state.update(cx, |s, cx| s.play_episode(id, ep, cx));
+                    })),
                 );
             }
             card = card
@@ -903,7 +901,7 @@ impl Shell {
             let p = menu.path.clone();
             card = card.child(
                 item("lib-menu-rename", Icon::List, "Rename".into())
-                    .tooltip(seiton_ui::dialog::text_tooltip("F2"))
+                    .tooltip(seiton_ui::dialog::menu_tooltip("F2"))
                     .on_click(cx.listener(move |this, _, window, cx| {
                         close(this);
                         this.start_rename(p.clone(), window, cx);
@@ -1116,7 +1114,7 @@ impl Shell {
                                             .truncate()
                                             .text_size(ui_size(layout::TEXT_BODY))
                                             .font_weight(gpui::FontWeight::MEDIUM)
-                                            .child(title),
+                                            .child(cut_text(title)),
                                     )
                                     .child(
                                         div()
@@ -1129,7 +1127,7 @@ impl Shell {
                     );
                     if let ("main", Some(ep)) = (row.kind.as_str(), row.episode) {
                         panel = panel.child(
-                            btn_primary(theme, format!("Play episode {ep}"))
+                            btn_primary(theme, self.state.read(cx).play_label(id, ep))
                                 .id("lib-play")
                                 .w_full()
                                 .on_click(cx.listener(move |this, _, _, cx| {

@@ -9,7 +9,7 @@
 //!
 //! Dragging applies live without saving; letting go saves once.
 
-use super::slider::{Slot, drag_tracker, fraction};
+use crate::pages::slider::{Slot, drag_tracker, fraction};
 
 use gpui::{
     AnyElement, AppContext as _, Context, Entity, Hsla, InteractiveElement as _, IntoElement as _,

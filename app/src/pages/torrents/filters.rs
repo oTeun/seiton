@@ -16,6 +16,7 @@ use seiton_torrent::filter::{
 use seiton_torrent::model::{Decision, MyStatus, SeriesStatus, SeriesType};
 use seiton_ui::badge::{badge, notice_chip};
 use seiton_ui::button::{btn_ghost, btn_primary, icon_button};
+use seiton_ui::cut_text::cut_text;
 use seiton_ui::dialog::{dialog_card, dialog_title, modal};
 use seiton_ui::icons::Icon;
 use seiton_ui::input::{search_field, text_input};
@@ -28,7 +29,7 @@ use super::widgets::{
 };
 use super::{TorConfirm, TorrentsPage};
 use crate::date_picker::date_popover;
-use crate::pages::settings::{setting_row, settings_card};
+use crate::pages::settings::settings_card;
 
 /// Horizontal padding of settings rows (matches `settings::kit::ROW_PAD_X`, #348).
 const SETTINGS_ROW_PAD_X: f32 = 20.0;
@@ -65,7 +66,7 @@ struct FilterEditor {
 
 /// "Skip", "Select", "Prefer" or "Rank" as a pill (the list, the editor and Automatic
 /// downloads, #165, #194).
-pub(crate) fn action_pill(theme: &Theme, a: FilterAction) -> Div {
+fn action_pill(theme: &Theme, a: FilterAction) -> Div {
     let color = match a {
         FilterAction::Discard => None,
         FilterAction::Select => Some(theme.success),
@@ -322,8 +323,6 @@ impl TorrentsPage {
     /// Settings > Torrents > Filters (11.3).
     pub(crate) fn torrent_filters_section(&mut self, theme: &Theme, cx: &mut Context<Self>) -> Div {
         let filters = self.tor_filters_current(cx);
-        let settings = self.state.read(cx).torrent.settings.clone();
-        let enabled = settings.filter.enabled;
         let n = filters.len();
         let (feed, lookup, user) = self.state.update(cx, |s, _| {
             (
@@ -348,7 +347,6 @@ impl TorrentsPage {
                     .border_b_1()
                     .border_color(hairline(0.05))
                     .hover(|s| s.bg(wash(0.03)))
-                    .when(!enabled, |el| el.opacity(0.5))
                     .child(
                         checkbox(theme, on)
                             .id(ElementId::from(SharedString::from(format!("tf-on-{i}"))))
@@ -373,8 +371,8 @@ impl TorrentsPage {
                             .min_w_0()
                             .flex()
                             .flex_col()
-                            .child(div().truncate().child(SharedString::from(f.name.clone())))
-                            .child(caption(theme, filter_sentence(f, names.as_ref())).truncate()),
+                            .child(div().truncate().child(cut_text(f.name.clone())))
+                            .child(caption(theme, filter_sentence(f, names.as_ref()))),
                     )
                     .child(
                         caption(theme, matches_text(f, &feed, lookup.as_deref(), &user))
@@ -446,45 +444,7 @@ impl TorrentsPage {
                             cx.notify();
                         })),
                 );
-        let toggle = |key: &'static str,
-                      on: bool,
-                      f: fn(&mut seiton_torrent::TorrentSettings, bool),
-                      cx: &mut Context<Self>| {
-            seiton_ui::toggle::toggle_switch(theme, key, on)
-                .id(ElementId::from(SharedString::from(format!("{key}-sw"))))
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.state
-                        .update(cx, |s, _| s.update_torrent_settings(|t| f(t, !on)));
-                    cx.notify();
-                }))
-                .into_any_element()
-        };
-        settings_card(theme)
-            .child(
-                setting_row(
-                    theme,
-                    "Enable torrent filters",
-                    "",
-                    toggle("tf-enabled", enabled, |t, v| t.filter.enabled = v, cx),
-                )
-                .px(px(SETTINGS_ROW_PAD_X)),
-            )
-            .child(
-                setting_row(
-                    theme,
-                    "Record filter traces",
-                    "Save \"Why?\" details for every feed item (slower).",
-                    toggle(
-                        "tf-trace",
-                        settings.filter.debug_trace,
-                        |t, v| t.filter.debug_trace = v,
-                        cx,
-                    ),
-                )
-                .px(px(SETTINGS_ROW_PAD_X)),
-            )
-            .child(list)
-            .child(toolbar)
+        settings_card(theme).child(list).child(toolbar)
     }
 
     // ---- editor --------------------------------------------------------------------------
@@ -917,7 +877,7 @@ impl TorrentsPage {
                         .hover(|s| s.bg(wash(0.03)))
                         .child(checkbox(theme, on))
                         .child(div().size(px(7.0)).flex_none().rounded_full().bg(dot))
-                        .child(div().flex_1().truncate().child(title.clone()))
+                        .child(div().flex_1().truncate().child(cut_text(title.clone())))
                         .on_click(cx.listener(move |this, _, _, cx| {
                             if let Some(ed) = this.ui.filters.editor.as_mut() {
                                 if let Some(p) = ed.filter.anime_ids.iter().position(|x| *x == id) {

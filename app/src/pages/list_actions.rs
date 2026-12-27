@@ -1,40 +1,43 @@
-//! Collection power features: multi-selection commands (MEDIA-06/07), the batch edit / search
-//! links / external links menus (MEDIA-05/06, SET-APP-06), copying titles and links
-//! (MEDIA-07), Markdown export (LIST-16) and the batch input dialog. The click rules live in
-//! `anime_item.rs` (#104); the old configurable click actions (LIST-15) are gone.
+//! Collection power features: multi-selection commands (MEDIA-06/07), the batch edit and
+//! search links menus (MEDIA-05/06), copying titles and links (MEDIA-07), Markdown export
+//! (LIST-16) and the batch input dialog. The click rules live in `anime_item.rs` (#104); the
+//! old configurable click actions (LIST-15) are gone.
 
 use gpui::{
     AnyElement, Context, Div, ElementId, Entity, InteractiveElement as _, IntoElement as _,
-    ParentElement as _, Pixels, Point, SharedString, StatefulInteractiveElement as _, Styled as _,
-    Window, anchored, deferred, div, px,
+    KeyDownEvent, MouseDownEvent, MouseMoveEvent, ParentElement as _, Pixels, Point, SharedString,
+    StatefulInteractiveElement as _, Styled as _, Task, Window, anchored, deferred, div,
+    prelude::FluentBuilder as _, px,
 };
 use gpui_base::input::{InputEvent, InputState};
 use seiton_core::batch::{BatchEdit, apply_batch, common_value};
-use seiton_core::links::{ExternalLink, parse_external_links, search_links};
+use seiton_core::links::search_links;
 use seiton_core::{AnimeId, FuzzyDate, ListGroup};
 use seiton_ui::button::{btn_ghost, btn_primary};
 use seiton_ui::calendar::{CalendarView, calendar};
 use seiton_ui::dialog::{dialog_card, dialog_title, modal};
-use seiton_ui::frost::frosted;
 use seiton_ui::icons::{Icon, icon};
 use seiton_ui::input::text_input;
 use seiton_ui::menu::{
-    menu_heading, menu_list, menu_row, menu_row_danger, menu_separator, popover_card,
+    CardBounds, heading_to, measured_card, menu_heading, menu_list, menu_row, menu_row_danger,
+    menu_separator, popover_card, submenu,
 };
+use seiton_ui::motion::{Phase, overlay};
 use seiton_ui::score::score_text;
-use seiton_ui::theme::{Theme, layout};
+use seiton_ui::theme::Theme;
 
 use super::anime_item::{Collections, ItemHost as _};
 use super::menu_items::join_sections;
 use crate::date_picker::{PickFn, wire_calendar};
-use crate::shell::{ContextMenu, Shell};
+use crate::shell::Shell;
 use crate::state::AppState;
 
-/// Which submenu of the anime context menu is shown in place of the root.
+/// A submenu of the anime context menu.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MenuSub {
+    Status,
+    Score,
     Search,
-    External,
     BatchEdit,
     BatchScore,
     BatchStatus,
@@ -45,15 +48,50 @@ pub enum MenuSub {
 }
 
 impl MenuSub {
-    fn parent(self) -> Option<MenuSub> {
+    fn width(self) -> f32 {
         match self {
-            MenuSub::BatchScore | MenuSub::BatchStatus | MenuSub::BatchDate { .. } => {
-                Some(MenuSub::BatchEdit)
-            }
-            _ => None,
+            // The calendar with its padding.
+            MenuSub::BatchDate { .. } => 240.0,
+            // "Reddit episode discussion".
+            MenuSub::Search => 220.0,
+            _ => 180.0,
         }
     }
 }
+
+/// The context menu's open cards.
+#[derive(Default)]
+pub struct MenuCards {
+    /// The batch bar's Status and Score: this list is the whole menu.
+    pub list: Option<MenuSub>,
+    /// The open submenus, each beside a row of the card before it.
+    open: Vec<MenuSub>,
+    /// Where the cards are drawn, the root first.
+    at: [CardBounds; 3],
+    /// Where the pointer last was on the row of the submenu it may be moving to.
+    aim: Point<Pixels>,
+    /// The submenu row the pointer moves over; the card takes it from here.
+    over: Option<MenuSub>,
+    /// The pointer stopped on its way to a submenu: the row under it takes over.
+    settle: Option<Task<()>>,
+}
+
+impl MenuCards {
+    pub fn close_submenus(&mut self) {
+        self.open.clear();
+        self.settle = None;
+    }
+
+    /// Whether `at` is on an open submenu.
+    fn on_submenu(&self, at: Point<Pixels>) -> bool {
+        self.at[1..=self.open.len()]
+            .iter()
+            .any(|card| card.get().contains(&at))
+    }
+}
+
+/// How long the pointer may rest on another row on its way to a submenu.
+const SETTLE: std::time::Duration = std::time::Duration::from_millis(300);
 
 /// Date picker key of the batch edit calendar.
 const BATCH_DATE: &str = "batch-date";
@@ -77,9 +115,9 @@ pub enum BatchInput {
 }
 
 /// Context menu submenus and the batch dialog (live in `PageState`: the context menu is the
-/// Shell's, for the collection pages and the Library alike), and the external links editor.
+/// Shell's, for the collection pages and the Library alike).
 pub struct ListUi {
-    pub menu_sub: Option<MenuSub>,
+    pub cards: MenuCards,
     /// Open batch input dialog and the entries it applies to.
     pub batch: Option<(BatchInput, Vec<AnimeId>)>,
     pub batch_field: Entity<InputState>,
@@ -95,7 +133,7 @@ impl ListUi {
         })
         .detach();
         Self {
-            menu_sub: None,
+            cards: MenuCards::default(),
             batch: None,
             batch_field,
         }
@@ -233,8 +271,7 @@ impl Shell {
 
     fn batch(&mut self, ids: Vec<AnimeId>, edit: BatchEdit, cx: &mut Context<Self>) {
         self.menu = None;
-        self.pages.list.menu_sub = None;
-        // A status for anime outside the list adds them (Search, Seasons).
+        // A status for anime outside the list adds them (Browse).
         if let BatchEdit::Status(status) = &edit {
             let status = *status;
             let new: Vec<_> = ids
@@ -260,7 +297,6 @@ impl Shell {
         cx: &mut Context<Self>,
     ) {
         self.menu = None;
-        self.pages.list.menu_sub = None;
         let state = self.state.read(cx);
         let rows: Vec<_> = ids
             .iter()
@@ -316,10 +352,6 @@ impl Shell {
         self.batch(ids, edit, cx);
     }
 
-    fn external_links(&self, cx: &Context<Self>) -> Vec<ExternalLink> {
-        parse_external_links(&self.state.read(cx).settings.list.external_links)
-    }
-
     /// Whether the context menu for `anime` acts on a multi-selection.
     fn batch_menu(&self, anime: AnimeId, cx: &Context<Self>) -> bool {
         let Some(c) = self.current_collection(cx) else {
@@ -335,58 +367,125 @@ impl Shell {
         }
     }
 
-    /// Extra rows of the single-anime context menu: search links and copy.
+    /// Open `to` (or nothing) beside the menu card at `level`, in place of what was open there.
+    fn open_submenu(&mut self, level: usize, to: Option<MenuSub>, cx: &mut Context<Self>) {
+        let cards = &mut self.pages.list.cards;
+        cards.settle = None;
+        if cards.open.get(level).copied() == to {
+            return;
+        }
+        cards.open.truncate(level);
+        cards.open.extend(to);
+        if let Some(MenuSub::BatchDate { completed }) = to {
+            let state = self.state.read(cx);
+            let ids = self.selected_ids(cx);
+            let rows: Vec<_> = ids
+                .iter()
+                .filter_map(|&id| state.row(id).cloned())
+                .collect();
+            let around = batch_date(&rows, completed).unwrap_or_default();
+            let view = CalendarView::around(around, AppState::today());
+            self.dates.open_at(BATCH_DATE, view);
+        }
+        cx.notify();
+    }
+
+    /// The pointer moved over the menu card at `level`: a submenu row opens its submenu, another
+    /// row closes the open one, unless the pointer is crossing it on its way there.
+    fn menu_pointer(&mut self, level: usize, at: Point<Pixels>, cx: &mut Context<Self>) {
+        let cards = &mut self.pages.list.cards;
+        let over = cards.over.take();
+        cards.settle = None;
+        let open = cards.open.get(level).copied();
+        if open.is_some() && open != over && heading_to(cards.aim, at, cards.at[level + 1].get()) {
+            cards.settle = Some(cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(SETTLE).await;
+                let _ = this.update(cx, |this, cx| this.open_submenu(level, over, cx));
+            }));
+            return;
+        }
+        cards.aim = at;
+        self.open_submenu(level, over, cx);
+    }
+
+    /// A row of the menu card at `level` that opens `to` beside it: on hover, click, Enter or
+    /// Right.
+    #[allow(clippy::too_many_arguments)] // a row = card, key, glyph, label and submenu
+    pub(crate) fn submenu_row(
+        &self,
+        theme: &Theme,
+        level: usize,
+        key: &'static str,
+        glyph: Option<Icon>,
+        label: &'static str,
+        to: MenuSub,
+        anime: AnimeId,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let cards = &self.pages.list.cards;
+        let open = cards.open.get(level) == Some(&to);
+        let enter = move |this: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
+            if this.pages.list.cards.open.get(level) == Some(&to) {
+                seiton_ui::focus::enter_submenu(window, cx);
+            } else {
+                this.open_submenu(level, Some(to), cx);
+            }
+        };
+        let glyph = match glyph {
+            Some(g) => icon(g)
+                .size(px(14.0))
+                .text_color(theme.text_muted)
+                .into_any_element(),
+            None => div().w(px(14.0)).into_any_element(),
+        };
+        menu_row(theme, open)
+            .id(key)
+            .child(glyph)
+            .child(div().flex_1().child(label))
+            .child(
+                icon(Icon::ChevronRight)
+                    .size(px(14.0))
+                    .text_color(theme.text_muted),
+            )
+            .on_mouse_move(cx.listener(move |this, _: &MouseMoveEvent, _, _| {
+                this.pages.list.cards.over = Some(to);
+            }))
+            .on_click(cx.listener(move |this, _, window, cx| enter(this, window, cx)))
+            .on_key_down(cx.listener(move |this, ev: &KeyDownEvent, window, cx| {
+                if ev.keystroke.key == "right" {
+                    cx.stop_propagation();
+                    enter(this, window, cx);
+                }
+            }))
+            .when(open, |el| {
+                let card = self.submenu(theme, to, level + 1, anime, window, cx);
+                let at = &cards.at[..level + 2];
+                let id = SharedString::from(format!("{key}-submenu"));
+                el.child(submenu(id, card, to.width(), at, window))
+            })
+            .into_any_element()
+    }
+
+    /// Link rows of the single-anime context menu: AniList, plus Search on in the anime page's
+    /// More menu.
     pub(crate) fn menu_extra_rows(
         &self,
         theme: &Theme,
         id: AnimeId,
         known: bool,
+        on_anime_page: bool,
+        window: &Window,
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
-        let glyph = |g: Icon| icon(g).size(px(14.0)).text_color(theme.text_muted);
-        let sub = |key: &'static str,
-                   g: Icon,
-                   label: &'static str,
-                   to: MenuSub,
-                   cx: &mut Context<Self>| {
-            menu_row(theme, false)
-                .id(key)
-                .justify_between()
-                .child(
-                    div()
-                        .flex()
-                        .flex_row()
-                        .items_center()
-                        .gap(px(10.0))
-                        .child(glyph(g))
-                        .child(label),
-                )
-                .child(
-                    icon(Icon::ChevronRight)
-                        .size(px(14.0))
-                        .text_color(theme.text_muted),
-                )
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.pages.list.menu_sub = Some(to);
-                    cx.notify();
-                }))
-        };
-        let copy = |key: &'static str, label: &'static str, links: bool, cx: &mut Context<Self>| {
-            menu_row(theme, false)
-                .id(key)
-                .child(glyph(if links { Icon::Link } else { Icon::Copy }))
-                .child(label)
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.menu = None;
-                    this.copy_entries(&[id], links, cx);
-                }))
-        };
-        let has_links = !self.external_links(cx).is_empty();
-        // Links and sharing (N7): every row has its icon, so the labels line up (C7).
         let mut rows = vec![
             menu_row(theme, false)
                 .id("menu-anilist")
-                .child(glyph(Icon::ArrowRight))
+                .child(
+                    icon(Icon::ArrowRight)
+                        .size(px(14.0))
+                        .text_color(theme.text_muted),
+                )
                 .child("Open on AniList")
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.menu = None;
@@ -395,53 +494,40 @@ impl Shell {
                 }))
                 .into_any_element(),
         ];
-        // #303: "Search on" needs the title.
-        if known {
-            rows.push(
-                sub(
-                    "menu-search-on",
-                    Icon::Search,
-                    "Search on",
-                    MenuSub::Search,
-                    cx,
-                )
-                .into_any_element(),
-            );
+        // "Search on" lives in the anime page's More menu only (#303).
+        if on_anime_page && known {
+            rows.push(self.submenu_row(
+                theme,
+                0,
+                "menu-search-on",
+                Some(Icon::Search),
+                "Search on",
+                MenuSub::Search,
+                id,
+                window,
+                cx,
+            ));
         }
-        if has_links {
-            rows.push(
-                sub(
-                    "menu-external",
-                    Icon::Link,
-                    "External links",
-                    MenuSub::External,
-                    cx,
-                )
-                .into_any_element(),
-            );
-        }
-        rows.push(copy("menu-copy-title", "Copy title", false, cx).into_any_element());
-        rows.push(copy("menu-copy-link", "Copy link", true, cx).into_any_element());
         rows
     }
 
-    /// A submenu or the batch menu replacing the root context menu, when one applies.
-    pub(crate) fn list_menu_override(
+    /// The first card when it is not the single-anime menu: the batch menu, or one of its lists
+    /// opened from the batch bar.
+    pub(crate) fn list_menu_root(
         &self,
-        menu: &ContextMenu,
+        theme: &Theme,
+        anime: AnimeId,
+        window: &Window,
         cx: &mut Context<Self>,
-    ) -> Option<AnyElement> {
-        let sub = self.pages.list.menu_sub;
-        let batch = self.batch_menu(menu.anime, cx);
-        if sub.is_none() && !batch {
-            return None;
+    ) -> Option<Div> {
+        if let Some(list) = self.pages.list.cards.list {
+            return Some(
+                self.submenu(theme, list, 0, anime, window, cx)
+                    .w(px(list.width())),
+            );
         }
-        let theme = Theme::of(cx).clone();
-        let card = match sub {
-            None => self.batch_root(&theme, cx),
-            Some(s) => self.submenu(&theme, s, menu.anime, cx),
-        };
-        Some(Self::mount_menu(menu.position, card, cx))
+        self.batch_menu(anime, cx)
+            .then(|| self.batch_root(theme, anime, window, cx))
     }
 
     fn row(theme: &Theme, key: String, label: impl Into<SharedString>) -> gpui::Stateful<Div> {
@@ -451,7 +537,13 @@ impl Shell {
             .child(label.into())
     }
 
-    fn batch_root(&self, theme: &Theme, cx: &mut Context<Self>) -> Div {
+    fn batch_root(
+        &self,
+        theme: &Theme,
+        anime: AnimeId,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Div {
         let ids = self.selected_ids(cx);
         let n = ids.len();
         let any_listed = {
@@ -466,30 +558,8 @@ impl Shell {
         } else {
             ("batch-add", Icon::Plus, "Add to list", MenuSub::BatchStatus)
         };
-        let edit = vec![
-            menu_row(theme, false)
-                .id(key)
-                .justify_between()
-                .child(
-                    div()
-                        .flex()
-                        .flex_row()
-                        .items_center()
-                        .gap(px(10.0))
-                        .child(icon(glyph).size(px(14.0)).text_color(theme.text_muted))
-                        .child(label),
-                )
-                .child(
-                    icon(Icon::ChevronRight)
-                        .size(px(14.0))
-                        .text_color(theme.text_muted),
-                )
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.pages.list.menu_sub = Some(sub);
-                    cx.notify();
-                }))
-                .into_any_element(),
-        ];
+        let edit =
+            vec![self.submenu_row(theme, 0, key, Some(glyph), label, sub, anime, window, cx)];
         let copy = vec![
             Self::row(theme, "batch-copy-titles".into(), "Copy titles")
                 .on_click(cx.listener(move |this, _, _, cx| {
@@ -505,12 +575,6 @@ impl Shell {
                 .into_any_element(),
         ];
         let selection = vec![
-            Self::row(theme, "batch-invert".into(), "Invert selection")
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.menu = None;
-                    this.invert_selection(cx);
-                }))
-                .into_any_element(),
             Self::row(theme, "batch-clear".into(), "Clear selection")
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.menu = None;
@@ -535,7 +599,7 @@ impl Shell {
                     .into_any_element(),
             );
         }
-        popover_card(theme)
+        self.menu_card(theme, 0, cx)
             .w(px(220.0))
             .child(menu_heading(theme, &format!("{n} selected")))
             .children(join_sections(vec![edit, copy, selection, remove], || {
@@ -543,7 +607,34 @@ impl Shell {
             }))
     }
 
-    fn submenu(&self, theme: &Theme, sub: MenuSub, anime: AnimeId, cx: &mut Context<Self>) -> Div {
+    /// An empty menu card at `level`. Left closes a submenu.
+    pub(crate) fn menu_card(&self, theme: &Theme, level: usize, cx: &mut Context<Self>) -> Div {
+        popover_card(theme)
+            .on_mouse_move(cx.listener(move |this, ev: &MouseMoveEvent, _, cx| {
+                this.menu_pointer(level, ev.position, cx);
+            }))
+            .when(level > 0, |el| {
+                el.on_key_down(cx.listener(move |this, ev: &KeyDownEvent, _, cx| {
+                    match ev.keystroke.key.as_str() {
+                        "left" => this.open_submenu(level - 1, None, cx),
+                        "right" => {}
+                        _ => return,
+                    }
+                    cx.stop_propagation();
+                }))
+            })
+    }
+
+    /// The card of `sub`, at `level`.
+    fn submenu(
+        &self,
+        theme: &Theme,
+        sub: MenuSub,
+        level: usize,
+        anime: AnimeId,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Div {
         let ids = if self.batch_menu(anime, cx) {
             self.selected_ids(cx)
         } else {
@@ -555,27 +646,88 @@ impl Shell {
                 .filter_map(|&id| state.row(id).cloned())
                 .collect()
         };
-        // Without a listed anime the root menu has no Edit to go back to (#303).
-        let parent = sub.parent().filter(|_| !rows.is_empty());
-        let mut card = popover_card(theme).w(px(240.0)).child(
-            menu_row(theme, false)
-                .id("menu-back")
-                .child(
-                    icon(Icon::ChevronLeft)
-                        .size(px(14.0))
-                        .text_color(theme.text_muted),
-                )
-                .child("Back")
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.pages.list.menu_sub = parent;
-                    cx.notify();
-                })),
-        );
-        card = card.child(menu_separator());
+        let mut card = self.menu_card(theme, level, cx);
         let state = self.state.read(cx);
         match sub {
+            MenuSub::Status => {
+                let row = state.row(anime).cloned();
+                let in_list = row.is_some();
+                let current = row.as_ref().map(|r| r.entry.status.group());
+                let found = self.shell_anime(anime, cx);
+                let groups: &[ListGroup] = if in_list {
+                    &ListGroup::ALL
+                } else {
+                    &[ListGroup::Watching, ListGroup::Planning]
+                };
+                for &group in groups {
+                    let found = found.clone();
+                    let is_current = current == Some(group);
+                    card = card.child(
+                        menu_row(theme, false)
+                            .id(ElementId::from(SharedString::from(format!(
+                                "menu-group-{}",
+                                group.name()
+                            ))))
+                            .child(if is_current {
+                                icon(Icon::Check)
+                                    .size(px(14.0))
+                                    .text_color(theme.accent)
+                                    .into_any_element()
+                            } else {
+                                div().w(px(14.0)).flex_none().into_any_element()
+                            })
+                            .child(group.name())
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.menu = None;
+                                let status = group.status();
+                                this.state.update(cx, |s, cx| {
+                                    match (&found, s.row(anime).is_some()) {
+                                        (_, true) => s.set_status(anime, status, cx),
+                                        (Some(a), false) => s.add_to_list(a, status, cx),
+                                        (None, false) => {}
+                                    }
+                                });
+                            })),
+                    );
+                }
+            }
+            MenuSub::Score => {
+                let current = state.row(anime).map(|r| r.entry.score);
+                let list = menu_list("single-score-list").children(
+                    state
+                        .score_format()
+                        .choices(current)
+                        .into_iter()
+                        .map(|(v, label, on)| {
+                            menu_row(theme, false)
+                                .id(ElementId::from(SharedString::from(format!(
+                                    "menu-score-{v}"
+                                ))))
+                                .child(if on {
+                                    icon(Icon::Check)
+                                        .size(px(14.0))
+                                        .text_color(theme.accent)
+                                        .into_any_element()
+                                } else {
+                                    div().w(px(14.0)).flex_none().into_any_element()
+                                })
+                                .child(score_text(
+                                    theme,
+                                    if v == 0 {
+                                        "No score".to_string()
+                                    } else {
+                                        label
+                                    },
+                                ))
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.menu = None;
+                                    this.state.update(cx, |s, cx| s.set_score(anime, v, cx));
+                                }))
+                        }),
+                );
+                card = card.child(list);
+            }
             MenuSub::Search => {
-                card = card.child(menu_heading(theme, "Search on"));
                 let found = state
                     .row(anime)
                     .map(|r| (r.anime.clone(), r.title.to_string()))
@@ -590,31 +742,12 @@ impl Shell {
                             Self::row(theme, format!("search-link-{i}"), link.name).on_click(
                                 cx.listener(move |this, _, _, cx| {
                                     this.menu = None;
-                                    this.pages.list.menu_sub = None;
                                     cx.open_url(&url);
                                     cx.notify();
                                 }),
                             ),
                         );
                     }
-                }
-            }
-            MenuSub::External => {
-                card = card.child(menu_heading(theme, "External links"));
-                for (i, link) in self.external_links(cx).into_iter().enumerate() {
-                    card = match link {
-                        ExternalLink::Separator => card.child(menu_separator()),
-                        ExternalLink::Link { name, url } => {
-                            card.child(Self::row(theme, format!("ext-link-{i}"), name).on_click(
-                                cx.listener(move |this, _, _, cx| {
-                                    this.menu = None;
-                                    this.pages.list.menu_sub = None;
-                                    cx.open_url(&url);
-                                    cx.notify();
-                                }),
-                            ))
-                        }
-                    };
                 }
             }
             MenuSub::BatchEdit => {
@@ -627,21 +760,9 @@ impl Shell {
                         cx.listener(move |this, _, _, cx| this.batch(ids.clone(), e.clone(), cx)),
                     )
                 };
-                let pick_date = |key: &'static str,
-                                 completed: bool,
-                                 rows: &[std::sync::Arc<crate::state::Row>],
-                                 cx: &mut Context<Self>| {
-                    let around = batch_date(rows, completed).unwrap_or_default();
-                    Self::row(theme, key.into(), "Pick date\u{2026}").on_click(cx.listener(
-                        move |this, _, _, cx| {
-                            this.pages.list.menu_sub = Some(MenuSub::BatchDate { completed });
-                            this.dates.open_at(
-                                BATCH_DATE,
-                                CalendarView::around(around, AppState::today()),
-                            );
-                            cx.notify();
-                        },
-                    ))
+                let pick_date = |key: &'static str, completed: bool, cx: &mut Context<Self>| {
+                    let to = MenuSub::BatchDate { completed };
+                    self.submenu_row(theme, level, key, None, "Pick date", to, anime, window, cx)
                 };
                 card = card
                     .child(menu_heading(theme, "Started"))
@@ -659,7 +780,7 @@ impl Shell {
                         ids.clone(),
                         cx,
                     ))
-                    .child(pick_date("batch-start-pick", false, &rows, cx))
+                    .child(pick_date("batch-start-pick", false, cx))
                     .child(menu_heading(theme, "Completed"))
                     .child(edit(
                         "batch-done-clear",
@@ -682,7 +803,7 @@ impl Shell {
                         ids.clone(),
                         cx,
                     ))
-                    .child(pick_date("batch-done-pick", true, &rows, cx))
+                    .child(pick_date("batch-done-pick", true, cx))
                     .child(menu_separator());
                 for (key, label, kind) in [
                     ("batch-episode", "Progress\u{2026}", BatchInput::Episode),
@@ -700,26 +821,7 @@ impl Shell {
                     ("batch-status", "Status", MenuSub::BatchStatus),
                 ] {
                     card = card.child(
-                        menu_row(theme, false)
-                            .id(key)
-                            .justify_between()
-                            .child(
-                                div()
-                                    .flex()
-                                    .flex_row()
-                                    .gap(px(10.0))
-                                    .child(div().w(px(14.0)))
-                                    .child(label),
-                            )
-                            .child(
-                                icon(Icon::ChevronRight)
-                                    .size(px(14.0))
-                                    .text_color(theme.text_muted),
-                            )
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.pages.list.menu_sub = Some(to);
-                                cx.notify();
-                            })),
+                        self.submenu_row(theme, level, key, None, label, to, anime, window, cx),
                     );
                 }
             }
@@ -738,27 +840,22 @@ impl Shell {
                     };
                     this.batch(ids.clone(), edit, cx)
                 });
-                card = card
-                    .child(menu_heading(
-                        theme,
-                        if completed { "Completed" } else { "Started" },
-                    ))
-                    .child(div().px(px(4.0)).child(calendar(
-                        theme,
-                        view,
-                        selected,
-                        today,
-                        false,
-                        |el, action| {
-                            wire_calendar(
-                                el,
-                                action,
-                                |this: &mut Self| &mut this.dates,
-                                on_pick.clone(),
-                                cx,
-                            )
-                        },
-                    )));
+                card = card.child(div().px(px(4.0)).child(calendar(
+                    theme,
+                    view,
+                    selected,
+                    today,
+                    false,
+                    |el, action| {
+                        wire_calendar(
+                            el,
+                            action,
+                            |this: &mut Self| &mut this.dates,
+                            on_pick.clone(),
+                            cx,
+                        )
+                    },
+                )));
             }
             MenuSub::BatchScore => {
                 let common = common_value(rows.iter().map(|r| r.entry.score));
@@ -788,16 +885,10 @@ impl Shell {
                                 }))
                         }),
                 );
-                card = card.child(menu_heading(theme, "Score")).child(list);
+                card = card.child(list);
             }
             MenuSub::BatchStatus => {
                 let common = common_value(rows.iter().map(|r| r.entry.status.group()));
-                let heading = if rows.is_empty() {
-                    "Add to list"
-                } else {
-                    "Status"
-                };
-                card = card.child(menu_heading(theme, heading));
                 for group in ListGroup::ALL {
                     let ids = ids.clone();
                     card = card.child(
@@ -818,8 +909,15 @@ impl Shell {
         card
     }
 
-    /// The same floating layer as the root context menu.
-    fn mount_menu(position: Point<Pixels>, card: Div, cx: &mut Context<Self>) -> AnyElement {
+    /// The menu's first card at `position`, over the page.
+    pub(crate) fn mount_menu(
+        &self,
+        position: Point<Pixels>,
+        card: Div,
+        phase: Phase,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let root = div().child(measured_card(card, &self.pages.list.cards.at[0]));
         deferred(
             anchored()
                 .position(position)
@@ -828,12 +926,13 @@ impl Shell {
                     div()
                         .id("anime-menu")
                         .occlude()
-                        .on_mouse_down_out(cx.listener(|this, _, _, cx| {
-                            this.menu = None;
-                            this.pages.list.menu_sub = None;
-                            cx.notify();
+                        .on_mouse_down_out(cx.listener(|this, ev: &MouseDownEvent, _, cx| {
+                            if !this.pages.list.cards.on_submenu(ev.position) {
+                                this.menu = None;
+                                cx.notify();
+                            }
                         }))
-                        .child(frosted(layout::CARD_RADIUS, card)),
+                        .child(overlay("anime-menu-in", root, phase)),
                 ),
         )
         .priority(1)

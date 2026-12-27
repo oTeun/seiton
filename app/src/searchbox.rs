@@ -1,23 +1,20 @@
 //! The page filter field (NAV-05: remembered text per page, placeholder, clear; UX.md N4 moved
-//! it from the titlebar into the page toolbars), power-user
-//! shortcuts (NAV-08: Alt+1..9 library folders, Ctrl+Tab status tabs) and the AniList
-//! profile links (NAV-11).
+//! it from the titlebar into the page toolbars) and power-user shortcuts (NAV-08: Alt+1..9
+//! library folders, Ctrl+Tab status tabs).
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use gpui::{
     AnyElement, Context, Div, Entity, InteractiveElement as _, IntoElement as _,
-    ParentElement as _, SharedString, Stateful, StatefulInteractiveElement as _, Styled as _,
-    Window, div, prelude::FluentBuilder as _, px,
+    ParentElement as _, Stateful, StatefulInteractiveElement as _, Styled as _, Window, div, px,
 };
 use gpui_base::input::InputState;
 use seiton_core::ListGroup;
+use seiton_core::query::AnimeQuery;
 use seiton_ui::dialog::text_tooltip;
 use seiton_ui::icons::{Icon, icon};
-use seiton_ui::menu::{float, menu_heading, menu_row, popover_card};
-use seiton_ui::theme::{Theme, layout};
-use seiton_ui::typography::ui_size;
+use seiton_ui::theme::Theme;
 
 use crate::actions::*;
 use crate::nav::{ListTab, Page};
@@ -58,7 +55,6 @@ impl PageTexts {
 pub fn placeholder(page: Page) -> &'static str {
     match page {
         Page::AnimeList(_) => "Filter this list",
-        Page::Seasons => "Filter this season",
         Page::Schedule => "Filter the schedule",
         _ => "Search AniList",
     }
@@ -67,25 +63,7 @@ pub fn placeholder(page: Page) -> &'static str {
 /// Pages that draw the filter field in their toolbar (UX.md N4). Ctrl+F focuses it there and
 /// opens the palette everywhere else.
 pub fn has_filter_field(page: Page) -> bool {
-    matches!(
-        page,
-        Page::AnimeList(_) | Page::Seasons | Page::Schedule | Page::Search
-    )
-}
-
-/// Searches kept for Search's empty state.
-pub const RECENT_SEARCHES: usize = 6;
-
-/// `text` becomes the newest recent search: trimmed, once (case-insensitively), at most
-/// [`RECENT_SEARCHES`] kept. Empty text changes nothing.
-pub fn remember_search(recent: &mut Vec<String>, text: &str) {
-    let text = text.trim();
-    if text.is_empty() {
-        return;
-    }
-    recent.retain(|r| !r.eq_ignore_ascii_case(text));
-    recent.insert(0, text.to_string());
-    recent.truncate(RECENT_SEARCHES);
+    matches!(page, Page::AnimeList(_) | Page::Schedule | Page::Browse)
 }
 
 /// Ctrl+Tab / Ctrl+Shift+Tab through the Anime List tabs, All then the groups, wrapping (NAV-08).
@@ -105,41 +83,6 @@ pub fn library_folder(folders: &[PathBuf], n: usize) -> Option<&Path> {
     n.checked_sub(1)
         .and_then(|i| folders.get(i))
         .map(PathBuf::as_path)
-}
-
-/// Whose AniList profile the links open: the logged-in viewer, else the public username.
-pub fn profile_name(viewer: Option<&str>, username: &str) -> Option<String> {
-    viewer
-        .map(str::trim)
-        .filter(|n| !n.is_empty())
-        .or_else(|| Some(username.trim()).filter(|n| !n.is_empty()))
-        .map(str::to_owned)
-}
-
-/// AniList profile page (NAV-11).
-pub fn profile_url(name: &str) -> String {
-    format!("https://anilist.co/user/{}/", encode(name))
-}
-
-/// AniList anime statistics page (NAV-11).
-pub fn stats_url(name: &str) -> String {
-    format!(
-        "https://anilist.co/user/{}/stats/anime/overview",
-        encode(name)
-    )
-}
-
-/// Percent-encode everything but unreserved URL characters.
-fn encode(s: &str) -> String {
-    let mut out = String::new();
-    for b in s.bytes() {
-        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~') {
-            out.push(b as char);
-        } else {
-            out.push_str(&format!("%{b:02X}"));
-        }
-    }
-    out
 }
 
 impl Shell {
@@ -166,8 +109,7 @@ impl Shell {
     /// Esc / the clear button: empty the box and the filter it drives (NAV-05).
     pub(crate) fn clear_search_box(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.search.update(cx, |i, cx| i.set_value("", window, cx));
-        self.filter = SharedString::default();
-        cx.notify();
+        self.search_text_typed(cx);
     }
 
     /// Ctrl+F / F3: the page's filter field where there is one, else the palette (UX.md N4).
@@ -179,8 +121,8 @@ impl Shell {
         }
     }
 
-    /// Search AniList (or this computer, `local`) for `text` from anywhere: the Search page's
-    /// box takes the text, and the page opens if it isn't shown (NAV-05, UX.md N4).
+    /// Search AniList (or this computer, `local`) for `text` from anywhere: Browse's box
+    /// takes the text, and the page opens if it isn't shown (NAV-05, UX.md N4).
     pub(crate) fn search_for(
         &mut self,
         text: String,
@@ -188,18 +130,30 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.state.read(cx).page() == Page::Search {
-            self.search
-                .update(cx, |i, cx| i.set_value(text.clone(), window, cx));
+        if self.state.read(cx).page() == Page::Browse {
+            self.search.update(cx, |i, cx| {
+                if i.value() != text {
+                    i.set_value(text.clone(), window, cx);
+                }
+            });
         } else {
-            self.page_texts.set(Page::Search, text.clone());
-            self.state.update(cx, |s, cx| s.navigate(Page::Search, cx));
+            self.page_texts.set(Page::Browse, text.clone());
+            self.state.update(cx, |s, cx| s.navigate(Page::Browse, cx));
         }
-        if local {
-            self.run_local_search(text, cx);
-        } else {
-            self.run_search(text, cx);
-        }
+        self.collections
+            .update(cx, |p, cx| p.search_now(text, local, cx));
+    }
+
+    /// Open Browse with one filter over all seasons (the anime page's genre and tag chips).
+    pub(crate) fn browse_all(
+        &mut self,
+        filter: impl FnOnce(&mut AnimeQuery),
+        cx: &mut Context<Self>,
+    ) {
+        self.page_texts.set(Page::Browse, String::new());
+        self.collections
+            .update(cx, |p, cx| p.browse_all(filter, cx));
+        self.state.update(cx, |s, cx| s.navigate(Page::Browse, cx));
     }
 
     fn open_library_folder(&mut self, n: usize, cx: &mut Context<Self>) {
@@ -256,136 +210,26 @@ impl Shell {
         .on_action(cx.listener(|this, _: &NextListTab, _, cx| this.cycle_list_tab(true, cx)))
         .on_action(cx.listener(|this, _: &PrevListTab, _, cx| this.cycle_list_tab(false, cx)))
     }
-
-    /// Titlebar profile button with the "Go to my profile / stats" AniList links (NAV-11).
-    pub(crate) fn render_profile_button(
-        &mut self,
-        theme: &Theme,
-        window: &gpui::Window,
-        cx: &mut Context<Self>,
-    ) -> Div {
-        const KEY: &str = "profile";
-        let open = self.select_open == Some(KEY);
-        let name = {
-            let s = self.state.read(cx);
-            profile_name(
-                s.viewer.as_ref().map(|v| v.name.as_str()),
-                &s.settings.account.username,
-            )
-        };
-        let menu: Option<AnyElement> = open.then(|| {
-            let row = |id: &'static str, glyph: Icon, label: SharedString| {
-                menu_row(theme, false)
-                    .id(id)
-                    .child(icon(glyph).size(px(14.0)).text_color(theme.text_muted))
-                    .child(label)
-            };
-            let mut card = popover_card(theme).w(px(220.0));
-            match name.clone() {
-                Some(name) => {
-                    let (profile, stats) = (profile_url(&name), stats_url(&name));
-                    card = card
-                        .child(menu_heading(theme, &name))
-                        .child(
-                            row("profile-open", Icon::ArrowRight, "AniList profile".into())
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.select_open = None;
-                                    cx.open_url(&profile);
-                                    cx.notify();
-                                })),
-                        )
-                        .child(
-                            row("profile-stats", Icon::Star, "AniList stats".into()).on_click(
-                                cx.listener(move |this, _, _, cx| {
-                                    this.select_open = None;
-                                    cx.open_url(&stats);
-                                    cx.notify();
-                                }),
-                            ),
-                        );
-                }
-                None => {
-                    card = card.child(
-                        row(
-                            "profile-settings",
-                            Icon::Settings,
-                            "Log in or set a username".into(),
-                        )
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.select_open = None;
-                            this.state
-                                .update(cx, |s, cx| s.navigate(Page::Settings, cx));
-                        })),
-                    );
-                }
-            }
-            float("profile-menu-in", card, 36.0, Shell::dismiss_select(cx))
-        });
-        div()
-            .relative()
-            .h(px(layout::TITLEBAR_HEIGHT))
-            .pt(px(layout::TITLEBAR_TOP_PAD))
-            .pr(px(6.0))
-            .flex()
-            .items_center()
-            .child(
-                crate::chrome::titlebar_button(
-                    theme,
-                    Icon::User,
-                    true,
-                    "titlebar-profile",
-                    window,
-                    cx,
-                )
-                // Like the Menu button: lit while its menu is open, no tooltip over the menu.
-                .when(open, |el| el.bg(theme.selected_bg()))
-                .when(!open, |el| el.tooltip(text_tooltip("AniList profile")))
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.select_open = if this.select_open == Some(KEY) {
-                        None
-                    } else {
-                        Some(KEY)
-                    };
-                    cx.notify();
-                })),
-            )
-            .children(menu)
-    }
 }
 
 /// The page's filter field (UX.md N4) for the views drawing the shared search box `search`, in
 /// the toolbar of the pages [`has_filter_field`] names (the collection pages #302, the
-/// Schedule #299). On Search it carries the Enter / Ctrl+Enter hints. `clear` empties it (the x
-/// shown while it has text).
+/// Schedule #299). `clear` empties it (the x shown while it has text).
 pub(crate) fn filter_field<V: 'static>(
     theme: &Theme,
     search: &Entity<InputState>,
-    on_search: bool,
     width: f32,
     clear: impl Fn(&mut V, &mut Window, &mut Context<V>) + 'static,
     cx: &mut Context<V>,
 ) -> AnyElement {
-    let frame = if on_search {
-        // Search's field is the page's main control: taller, and it says where Enter
-        // and Ctrl+Enter search.
-        seiton_ui::input::search_field_large(theme, search)
-            .children(search_clear_button(theme, search, clear, cx))
-            .child(search_key_hints(theme))
-    } else {
-        seiton_ui::input::search_field(theme, search)
-            .children(search_clear_button(theme, search, clear, cx))
-    };
     div()
         .id("page-filter")
         .flex_none()
-        .map(|el| {
-            if on_search {
-                el.w_full().max_w(px(width))
-            } else {
-                el.w(px(width))
-            }
-        })
-        .child(frame)
+        .w(px(width))
+        .child(
+            seiton_ui::input::search_field(theme, search)
+                .children(search_clear_button(theme, search, clear, cx)),
+        )
         .into_any_element()
 }
 
@@ -412,53 +256,9 @@ fn search_clear_button<V: 'static>(
     })
 }
 
-/// SRCH-05 on the Search page: which key searches where, inside the search box.
-fn search_key_hints(theme: &Theme) -> Div {
-    let hint = |keys: &[&str], label: &'static str| {
-        let parts: Vec<String> = keys.iter().map(|k| k.to_string()).collect();
-        div()
-            .flex()
-            .flex_row()
-            .items_center()
-            .gap(px(6.0))
-            .child(seiton_ui::palette::key_combo(theme, &parts))
-            .child(
-                div()
-                    .text_size(ui_size(layout::TEXT_TINY))
-                    .text_color(theme.text_faint)
-                    .child(label),
-            )
-    };
-    let local_keys = crate::keymap::display_parts("secondary-enter");
-    let local_refs: Vec<&str> = local_keys.iter().map(String::as_str).collect();
-    div()
-        .flex_none()
-        .flex()
-        .flex_row()
-        .items_center()
-        .gap(px(12.0))
-        .pl(px(10.0))
-        .ml(px(2.0))
-        .border_l_1()
-        .border_color(theme.hairline(0.08))
-        .child(hint(&["Enter"], "AniList"))
-        .child(hint(&local_refs, "Offline"))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn recent_searches_are_newest_first_without_repeats() {
-        let mut recent = Vec::new();
-        for q in [
-            "frieren", "  ", "dandadan", "Frieren", "a", "b", "c", "d", "e",
-        ] {
-            remember_search(&mut recent, q);
-        }
-        assert_eq!(recent, ["e", "d", "c", "b", "a", "Frieren"]);
-    }
 
     #[test]
     fn text_is_remembered_per_page_and_list_tabs_share_it() {
@@ -484,8 +284,8 @@ mod tests {
             ),
             "mon"
         );
-        t.set(Page::Search, "frieren".into());
-        assert_eq!(t.switch(Some(Page::Schedule), Page::Search, "x"), "frieren");
+        t.set(Page::Browse, "frieren".into());
+        assert_eq!(t.switch(Some(Page::Schedule), Page::Browse, "x"), "frieren");
     }
 
     #[test]
@@ -495,16 +295,8 @@ mod tests {
             "Filter this list"
         );
         assert_eq!(placeholder(Page::Schedule), "Filter the schedule");
-        assert_eq!(placeholder(Page::Search), "Search AniList");
-        // Short enough that the Search page's key hints never cover it.
-        for page in [
-            Page::AnimeList(ListGroup::Watching.into()),
-            Page::Seasons,
-            Page::Search,
-        ] {
-            assert!(placeholder(page).len() <= 20);
-        }
-        assert!(has_filter_field(Page::Seasons));
+        assert_eq!(placeholder(Page::Browse), "Search AniList");
+        assert!(has_filter_field(Page::Browse));
         assert!(!has_filter_field(Page::Home));
     }
 
@@ -527,18 +319,5 @@ mod tests {
         assert_eq!(library_folder(&f, 2), Some(Path::new("b")));
         assert_eq!(library_folder(&f, 3), None);
         assert_eq!(library_folder(&f, 0), None);
-    }
-
-    #[test]
-    fn profile_links() {
-        assert_eq!(profile_name(Some("Teun"), "other").as_deref(), Some("Teun"));
-        assert_eq!(profile_name(None, " pub ").as_deref(), Some("pub"));
-        assert_eq!(profile_name(Some(""), ""), None);
-        assert_eq!(profile_url("Teun"), "https://anilist.co/user/Teun/");
-        assert_eq!(
-            stats_url("Teun"),
-            "https://anilist.co/user/Teun/stats/anime/overview"
-        );
-        assert_eq!(profile_url("a b/c"), "https://anilist.co/user/a%20b%2Fc/");
     }
 }

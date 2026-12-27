@@ -77,7 +77,7 @@ Checked in the pinned checkout:
 ### 1.4 The performance constraint
 
 A hover fade calls `request_animation_frame` from the view that renders it, so the **whole page
-view re-renders every frame** while the fade runs. Collections (Anime List, Search, Seasons,
+view re-renders every frame** while the fade runs. Collections (Anime List, Browse,
 Library) are virtualized with gpui's `ListState` (`pages/collection/mod.rs`, `Line`), so that cost
 is bounded by the lines on screen, not by the 1000 entries. Pages that are not virtualized (Home
 shelves, History, Torrents tables, the anime page's episode grid) re-render everything they

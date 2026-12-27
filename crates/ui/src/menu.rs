@@ -1,10 +1,15 @@
 //! Popover cards, menu rows and the select/dropdown recipes (UI-07).
 
+use std::cell::Cell;
+use std::rc::Rc;
+
+use crate::cut_text::cut_text;
 use crate::typography::ui_size;
 use gpui::{
-    Anchor, AnyElement, App, Div, ElementId, Hsla, InteractiveElement as _, IntoElement,
-    MouseDownEvent, ParentElement as _, SharedString, Stateful, StatefulInteractiveElement as _,
-    Styled as _, Window, anchored, deferred, div, point, prelude::FluentBuilder as _, px,
+    Anchor, AnyElement, App, Bounds, Div, ElementId, Hsla, InteractiveElement as _, IntoElement,
+    MouseDownEvent, ParentElement as _, Pixels, Point, SharedString, Stateful,
+    StatefulInteractiveElement as _, Styled as _, Window, anchored, canvas, deferred, div, point,
+    prelude::FluentBuilder as _, px,
 };
 
 use crate::focus;
@@ -100,6 +105,94 @@ pub fn float_at(
         .into_any_element()
 }
 
+/// Where a menu card was last drawn. Submenus are placed beside it, and presses inside it are
+/// not outside the menu.
+pub type CardBounds = Rc<Cell<Bounds<Pixels>>>;
+
+/// `card` frosted, with its place on screen kept in `bounds`.
+pub fn measured_card(card: Div, bounds: &CardBounds) -> Div {
+    let bounds = bounds.clone();
+    div()
+        .relative()
+        .child(frosted(layout::CARD_RADIUS, card))
+        .child(
+            canvas(move |at, _, _| bounds.set(at), |_, _, _, _| {})
+                .absolute()
+                .inset_0(),
+        )
+}
+
+/// Space between a menu and its submenu.
+const SUBMENU_GAP: f32 = 4.0;
+/// How far a menu row sits inside its card: the border and the inset.
+const ROW_INSET: f32 = 1.0 + layout::CARD_INSET;
+
+/// The left edge of a submenu `width` wide beside the card at `menu`: on its right, or on its
+/// left without room there. From a card that went left itself (`leftward`) it goes on left.
+fn submenu_left(menu: Bounds<Pixels>, width: f32, leftward: bool, viewport: f32) -> f32 {
+    let right = f32::from(menu.right()) + SUBMENU_GAP;
+    let left = f32::from(menu.left()) - SUBMENU_GAP - width;
+    if left >= 0.0 && (leftward || right + width > viewport) {
+        left
+    } else {
+        right
+    }
+}
+
+/// Mount `card`, `width` wide, as the submenu of the menu row this is a child of, their first
+/// rows level. `cards` are the open cards: the row's own last but one, then this one's.
+pub fn submenu(
+    id: impl Into<ElementId>,
+    card: Div,
+    width: f32,
+    cards: &[CardBounds],
+    window: &Window,
+) -> Div {
+    let [before @ .., menu, own] = cards else {
+        return div();
+    };
+    let menu = menu.get();
+    let leftward = before.last().is_some_and(|b| menu.left() < b.get().left());
+    let viewport = f32::from(window.viewport_size().width);
+    let left = px(submenu_left(menu, width, leftward, viewport));
+    let card = anchored()
+        .anchor(Anchor::TopLeft)
+        .offset(point(left - menu.left() - px(ROW_INSET), px(-ROW_INSET)))
+        .snap_to_window_with_margin(px(8.0))
+        .child(crate::motion::menu_in(
+            id,
+            measured_card(card.w(px(width)), own).occlude(),
+        ));
+    div()
+        .absolute()
+        .top_0()
+        .left_0()
+        .child(deferred(card).priority(1))
+}
+
+/// Whether the pointer, last on the submenu's row at `from`, is on its way to the submenu at
+/// `target`: inside the triangle between `from` and the submenu's near edge. The rows it
+/// crosses then leave the submenu open.
+pub fn heading_to(from: Point<Pixels>, at: Point<Pixels>, target: Bounds<Pixels>) -> bool {
+    let near = if from.x <= target.left() {
+        target.left()
+    } else if from.x >= target.right() {
+        target.right()
+    } else {
+        return false;
+    };
+    let t = f32::from(at.x - from.x) / f32::from(near - from.x);
+    if !(t > 0.0 && t <= 1.0) {
+        return false;
+    }
+    let edge = |y: Pixels| from.y + (y - from.y) * t;
+    let slack = px(AIM_SLACK);
+    (edge(target.top()) - slack..=edge(target.bottom()) + slack).contains(&at.y)
+}
+
+/// How far outside the triangle still counts, in px: a hand is not a ruler.
+const AIM_SLACK: f32 = 6.0;
+
 /// Larger than any window; the scrim snaps to the window origin and overhangs.
 const SCRIM_SIZE: f32 = 16384.0;
 
@@ -188,7 +281,13 @@ pub fn menu_separator() -> Div {
 /// The closed state of a select: label, chevron, field chrome. `open` brightens
 /// the border. The caller wires `.id(..)`, click, and mounts [`float`] as a
 /// child of a `relative` wrapper when open.
-pub fn select_trigger(theme: &Theme, label: impl IntoElement, open: bool) -> Div {
+pub fn select_trigger(theme: &Theme, label: impl Into<SharedString>, open: bool) -> Div {
+    field_trigger(theme, cut_text(label), open, Icon::ChevronDown)
+}
+
+/// [`select_trigger`] for a score, whose smileys are icons.
+pub fn score_trigger(theme: &Theme, score: impl Into<SharedString>, open: bool) -> Div {
+    let label = crate::score::score_text(theme, score);
     field_trigger(theme, label, open, Icon::ChevronDown)
 }
 
@@ -218,7 +317,7 @@ pub fn colour_trigger(
 
 /// A date picker field: like [`select_trigger`] with a calendar glyph.
 pub fn date_trigger(theme: &Theme, label: impl Into<SharedString>, open: bool) -> Div {
-    field_trigger(theme, label.into(), open, Icon::Calendar)
+    field_trigger(theme, cut_text(label), open, Icon::Calendar)
 }
 
 fn field_trigger(theme: &Theme, label: impl IntoElement, open: bool, glyph: Icon) -> Div {
@@ -267,4 +366,42 @@ pub fn select_row(theme: &Theme, label: impl IntoElement, selected: bool) -> Div
         .when(selected, |el| {
             el.child(icon(Icon::Check).size(px(14.0)).text_color(theme.accent))
         })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gpui::size;
+
+    fn card(x: f32, y: f32, w: f32, h: f32) -> Bounds<Pixels> {
+        Bounds::new(point(px(x), px(y)), size(px(w), px(h)))
+    }
+
+    #[test]
+    fn a_submenu_opens_where_it_fits() {
+        let left = |x, leftward| submenu_left(card(x, 50.0, 220.0, 300.0), 200.0, leftward, 1000.0);
+        assert_eq!(left(100.0, false), 324.0);
+        assert_eq!(left(772.0, false), 568.0);
+        // A submenu that went left goes on left, off the first menu.
+        assert_eq!(left(500.0, true), 296.0);
+        // Without room on either side it stays on the right.
+        let narrow = card(50.0, 50.0, 220.0, 300.0);
+        assert_eq!(submenu_left(narrow, 200.0, false, 400.0), 274.0);
+    }
+
+    #[test]
+    fn the_triangle_keeps_a_submenu_open() {
+        let at = |x: f32, y: f32| point(px(x), px(y));
+        let from = at(100.0, 110.0);
+        let right = card(220.0, 100.0, 180.0, 200.0);
+        // Down and right, over the next rows.
+        assert!(heading_to(from, at(160.0, 180.0), right));
+        // Straight down, back, and too steep.
+        assert!(!heading_to(from, at(100.0, 150.0), right));
+        assert!(!heading_to(from, at(80.0, 115.0), right));
+        assert!(!heading_to(from, at(120.0, 190.0), right));
+        let left = card(-200.0, 100.0, 180.0, 200.0);
+        assert!(heading_to(from, at(40.0, 160.0), left));
+        assert!(!heading_to(from, at(160.0, 160.0), left));
+    }
 }

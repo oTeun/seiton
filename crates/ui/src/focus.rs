@@ -76,9 +76,42 @@ pub fn in_scope(scope: &str, window: &Window) -> bool {
     window.context_stack().iter().any(|c| c.contains(scope))
 }
 
+/// How many menu cards focus is inside: 2 in a submenu, which hangs off a row of its menu.
+fn menu_depth(window: &Window) -> usize {
+    let stack = window.context_stack();
+    stack.iter().filter(|c| c.contains(MENU)).count()
+}
+
 /// Move focus to the next (or previous) tab stop inside `scope`, wrapping at its ends.
-/// Returns false, leaving focus where it was, when the scope has no tab stop.
+/// Returns false, leaving focus where it was, when the scope has no tab stop. Focus in a menu
+/// stays in that card: not into its submenu, nor back out of one.
 pub fn step(scope: &str, forward: bool, window: &mut Window, cx: &mut App) -> bool {
+    match menu_depth(window) {
+        depth if depth > 0 && scope == MENU => {
+            step_to(|w| menu_depth(w) == depth, forward, window, cx)
+        }
+        _ => step_to(|w| in_scope(scope, w), forward, window, cx),
+    }
+}
+
+/// Move focus from a menu row into the submenu open beside it; closing that one brings it back.
+pub fn enter_submenu(window: &mut Window, cx: &mut App) {
+    let from = window.focused(cx).map(|f| f.downgrade());
+    let depth = menu_depth(window) + 1;
+    if step_to(|w| menu_depth(w) == depth, true, window, cx)
+        && let Some(scope) = cx.default_global::<Scopes>().0.last_mut()
+    {
+        scope.return_to = from;
+    }
+}
+
+/// [`step`] to the next tab stop where `inside` holds.
+fn step_to(
+    inside: impl Fn(&Window) -> bool,
+    forward: bool,
+    window: &mut Window,
+    cx: &mut App,
+) -> bool {
     let start = window.focused(cx);
     let mut first: Option<FocusHandle> = None;
     for _ in 0..MAX_WALK {
@@ -90,7 +123,7 @@ pub fn step(scope: &str, forward: bool, window: &mut Window, cx: &mut App) -> bo
         let Some(now) = window.focused(cx) else {
             break;
         };
-        if in_scope(scope, window) {
+        if inside(window) {
             return true;
         }
         // Back at the first stop seen: a full turn without finding the scope.
@@ -118,6 +151,7 @@ fn edge(scope: &str, last: bool, window: &mut Window, cx: &mut App) {
             return;
         }
     }
+    let depth = menu_depth(window);
     // Walk towards the edge until the next step would leave the scope.
     for _ in 0..MAX_WALK {
         let Some(here) = window.focused(cx) else {
@@ -128,7 +162,9 @@ fn edge(scope: &str, last: bool, window: &mut Window, cx: &mut App) {
         } else {
             window.focus_prev(cx);
         }
-        let wrapped = !in_scope(scope, window) || window.focused(cx).as_ref() == Some(&here);
+        let wrapped = !in_scope(scope, window)
+            || menu_depth(window) != depth
+            || window.focused(cx).as_ref() == Some(&here);
         if wrapped {
             window.focus(&here, cx);
             return;
@@ -195,6 +231,16 @@ fn innermost(cx: &App) -> Option<&'static str> {
         .map(|s| s.kind)
 }
 
+/// Whether a menu or popover card is on screen.
+pub(crate) fn menu_open(cx: &App) -> bool {
+    cx.try_global::<Scopes>().is_some_and(|scopes| {
+        scopes
+            .0
+            .iter()
+            .any(|s| s.kind == MENU && s.alive.strong_count() > 0)
+    })
+}
+
 /// A zero-size child of a scope container. On the scope's first frame it registers the
 /// scope and, after that frame is drawn, moves focus to the scope's first control unless
 /// focus is already inside (a dialog that focuses its own field).
@@ -230,6 +276,8 @@ fn open(kind: &'static str, token: &Rc<()>, window: &mut Window, cx: &mut App) {
     window.on_next_frame(move |window, cx| {
         if !in_scope(kind, window) {
             step(kind, true, window, cx);
+        } else if kind == MENU && window.last_input_was_keyboard() {
+            enter_submenu(window, cx);
         }
     });
 }
@@ -257,6 +305,8 @@ pub fn restore(root: &FocusHandle, window: &mut Window, cx: &mut App) -> bool {
             && root.contains(&handle, window)
         {
             window.focus(&handle, cx);
+            // This runs at the end of a draw, when `focus` asks for no other: show the ring.
+            window.defer(cx, |window, _| window.refresh());
             return true;
         }
     }

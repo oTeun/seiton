@@ -1,34 +1,25 @@
-//! What to watch next (NP-11): the Watching shows as Home's hero and shelf and Now Playing's
-//! idle queue (UX.md N6) read them, the queue itself, and the section head both pages use.
-//! Generic over the view, because each page is its own entity (#299).
+//! What to watch next (NP-11): the Watching shows as Home's hero and shelf read them, and the
+//! section head helper.
 
 use std::cmp::Reverse;
 use std::sync::Arc;
 
 use gpui::{
-    AnyElement, Context, Div, Entity, InteractiveElement as _, IntoElement as _,
-    ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _, div,
+    Div, InteractiveElement as _, ParentElement as _, SharedString, Styled as _, div,
     prelude::FluentBuilder as _, px,
 };
 use seiton_core::{AnimeId, ListGroup};
-use seiton_ui::button::icon_button;
-use seiton_ui::dialog::text_tooltip;
-use seiton_ui::icons::Icon;
-use seiton_ui::poster::poster;
-use seiton_ui::theme::{Theme, ink, layout, wash};
+use seiton_ui::theme::{Theme, layout};
 use seiton_ui::typography::ui_size;
 
 use super::section_title;
-use crate::nav::Page;
 use crate::state::{AppState, Row};
 
 /// Continue watching keeps this many shows (NP-11).
 const SHELF_LIMIT: usize = 20;
-/// How many lines Now Playing's idle queue shows.
-const IDLE_QUEUE_LEN: usize = 6;
 
 /// One Continue watching show, read from the store before any element is built.
-pub(super) struct Watch {
+pub(crate) struct Watch {
     pub id: AnimeId,
     pub title: SharedString,
     pub progress: u32,
@@ -63,7 +54,7 @@ impl Watch {
 }
 
 /// The Watching rows, newest first, with what the shelves show for each.
-pub(super) fn watch_rows(state: &AppState) -> (Vec<Arc<Row>>, Vec<Watch>) {
+pub(crate) fn watch_rows(state: &AppState) -> (Vec<Arc<Row>>, Vec<Watch>) {
     let mut rows: Vec<Arc<Row>> = state.rows_in(ListGroup::Watching).cloned().collect();
     rows.sort_by_key(|r| Reverse(r.entry.updated_at));
     let watching = rows
@@ -88,164 +79,6 @@ pub(super) fn watch_rows(state: &AppState) -> (Vec<Arc<Row>>, Vec<Watch>) {
     (rows, watching)
 }
 
-/// Now Playing's idle queue: what's next after the first, as a list to pick from. `open` opens
-/// an anime page. Home has the poster shelf; this page is about what to start, so episode and
-/// file come first.
-pub(super) fn idle_queue<V: 'static>(
-    state: &Entity<AppState>,
-    theme: &Theme,
-    open: impl Fn(&mut V, AnimeId, &mut Context<V>) + Copy + 'static,
-    cx: &mut Context<V>,
-) -> Option<Div> {
-    let (_, watching) = watch_rows(state.read(cx));
-    let rest: Vec<&Watch> = watching
-        .iter()
-        .skip(1)
-        .filter(|w| !w.finished())
-        .take(IDLE_QUEUE_LEN)
-        .collect();
-    if rest.is_empty() {
-        return None;
-    }
-    let rows: Vec<AnyElement> = rest
-        .into_iter()
-        .enumerate()
-        .map(|(i, w)| queue_row(state, theme, w, i == 0, open, cx))
-        .collect();
-    let count = state.read(cx).list_counts[0];
-    let link = text_link(theme, "np-all-watching", format!("Watching ({count})")).on_click({
-        let state = state.clone();
-        move |_, _, cx| {
-            state.update(cx, |s, cx| {
-                s.navigate(Page::AnimeList(ListGroup::Watching.into()), cx)
-            });
-        }
-    });
-    Some(
-        div()
-            .flex()
-            .flex_col()
-            .gap(px(layout::SPACE_MD))
-            .child(section_head(theme, "Up next", Some(link)))
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .rounded(px(layout::CARD_RADIUS))
-                    .border_1()
-                    .border_color(theme.border)
-                    .bg(theme.surface_card)
-                    .overflow_hidden()
-                    .children(rows),
-            ),
-    )
-}
-
-/// One queue line: poster, title, next episode and progress; Play when the file is here.
-fn queue_row<V: 'static>(
-    state: &Entity<AppState>,
-    theme: &Theme,
-    w: &Watch,
-    first: bool,
-    open: impl Fn(&mut V, AnimeId, &mut Context<V>) + 'static,
-    cx: &mut Context<V>,
-) -> AnyElement {
-    let id = w.id;
-    let cover = state
-        .read(cx)
-        .row(id)
-        .map(|r| r.anime.clone())
-        .and_then(|a| crate::posters::poster_for(state, &a, cx));
-    let ratio = w
-        .total
-        .filter(|t| *t > 0)
-        .map(|t| (w.progress as f32 / t as f32).clamp(0.0, 1.0));
-    let progress = match w.total {
-        Some(t) => format!("{} / {t}", w.progress),
-        None => format!("{} / ?", w.progress),
-    };
-    div()
-        .id(("np-queue-row", id.0 as usize))
-        .flex()
-        .flex_row()
-        .items_center()
-        .gap(px(layout::SPACE_MD))
-        .px(px(layout::SPACE_LG))
-        .py(px(layout::SPACE_SM))
-        .when(!first, |el| el.border_t_1().border_color(theme.border))
-        .cursor_pointer()
-        .hover(|s| s.bg(wash(0.04)))
-        .on_click(cx.listener(move |this, _, _, cx| open(this, id, cx)))
-        .child(poster(
-            theme,
-            ("np-queue-poster", id.0 as usize),
-            cover,
-            32.0,
-        ))
-        .child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .flex()
-                .flex_col()
-                .gap(px(1.0))
-                .child(
-                    div()
-                        .truncate()
-                        .font_weight(gpui::FontWeight::MEDIUM)
-                        .child(w.title.clone()),
-                )
-                .child(
-                    div()
-                        .text_size(ui_size(layout::TEXT_SMALL))
-                        .text_color(theme.text_muted)
-                        .child(w.caption()),
-                ),
-        )
-        .child(
-            div()
-                .flex_none()
-                .w(px(120.0))
-                .h(px(4.0))
-                .rounded_full()
-                .bg(ink(0.10))
-                .children(ratio.map(|r| {
-                    div()
-                        .h_full()
-                        .w(gpui::relative(r))
-                        .rounded_full()
-                        .bg(theme.accent_strong)
-                })),
-        )
-        .child(
-            div()
-                .flex_none()
-                .w(px(64.0))
-                .flex()
-                .justify_end()
-                .text_size(ui_size(layout::TEXT_SMALL))
-                .text_color(theme.text_muted)
-                .font_features(seiton_ui::typography::tabular())
-                .child(progress),
-        )
-        .child(div().flex_none().w(px(28.0)).when(w.next_on_disk, |el| {
-            el.child(
-                icon_button(theme, Icon::Play, true)
-                    .id(("np-queue-play", id.0 as usize))
-                    .size(px(28.0))
-                    .tooltip(text_tooltip(format!("Play episode {}", w.next)))
-                    .on_click({
-                        let state = state.clone();
-                        move |_, _, cx| {
-                            cx.stop_propagation();
-                            state.update(cx, |s, cx| s.play_next(id, cx));
-                        }
-                    }),
-            )
-        }))
-        .into_any_element()
-}
-
 /// Section label with an optional link on the right.
 pub(super) fn section_head(theme: &Theme, title: &str, link: Option<gpui::Stateful<Div>>) -> Div {
     div()
@@ -253,7 +86,7 @@ pub(super) fn section_head(theme: &Theme, title: &str, link: Option<gpui::Statef
         .flex_row()
         .items_center()
         .justify_between()
-        .gap(px(12.0))
+        .gap(px(layout::SPACE_MD))
         .child(section_title(theme, title))
         .when_some(link, |el, link| el.child(link))
 }

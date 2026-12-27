@@ -22,14 +22,9 @@ use seiton_ui::icons::{Icon, icon};
 use seiton_ui::theme::Theme;
 
 use super::anime_item::{Collection, ItemHost, ItemScope};
-use super::list_library::{
-    highlight_row, is_next_available, is_next_new, is_playing, progress_segments,
-};
+use super::list_library::{is_next_available, is_next_new, is_playing, progress_segments};
 use crate::shell::Shell;
 use crate::state::{AppState, Row};
-
-/// Longest synopsis on a details tile, in bytes.
-const SYNOPSIS_MAX: usize = 300;
 
 /// What the foot of a card's cover shows.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -52,15 +47,6 @@ pub(crate) struct CardSpec {
     pub steps: bool,
 }
 
-/// Share of a progress bar without library data: an unknown total shows 0.8 (LIST-05).
-fn plain_ratio(progress: u32, total: Option<u32>) -> f32 {
-    match total {
-        Some(t) if t > 0 => (progress as f32 / t as f32).min(1.0),
-        _ if progress > 0 => 0.8,
-        _ => 0.0,
-    }
-}
-
 /// The progress bar of a list entry (LIST-11): watched, aired and on disk.
 pub(crate) fn progress_model(state: &AppState, row: &Row) -> ProgressModel {
     let total = row.anime.total_episodes();
@@ -70,18 +56,12 @@ pub(crate) fn progress_model(state: &AppState, row: &Row) -> ProgressModel {
         total.map_or("?".to_string(), |t| t.to_string())
     )
     .into();
-    match progress_segments(state, row) {
-        Some(s) => ProgressModel {
-            watched: s.watched,
-            aired: s.aired,
-            available: s.available,
-            label,
-        },
-        None => ProgressModel {
-            watched: plain_ratio(row.entry.progress, total),
-            label,
-            ..Default::default()
-        },
+    let s = progress_segments(state, row);
+    ProgressModel {
+        watched: s.watched,
+        aired: s.aired,
+        available: s.available,
+        label,
     }
 }
 
@@ -106,20 +86,6 @@ pub(crate) fn next_episode_day(a: &Anime, now: i64) -> Option<String> {
         .single()
         .map(|d| d.format("%a").to_string())?;
     Some(format!("Ep {} \u{b7} {day}", next.episode))
-}
-
-/// The synopsis of a details tile: plain text cut to [`SYNOPSIS_MAX`].
-fn synopsis(a: &Anime) -> String {
-    let mut text = strip_html(&a.description);
-    if text.len() > SYNOPSIS_MAX {
-        let cut = (0..=SYNOPSIS_MAX)
-            .rev()
-            .find(|i| text.is_char_boundary(*i))
-            .unwrap_or(0);
-        text.truncate(cut);
-        text.push('\u{2026}');
-    }
-    text
 }
 
 impl Shell {
@@ -193,20 +159,18 @@ pub(crate) trait CardHost: ItemHost {
         })
     }
 
-    /// "Play N" (LIST-12): plays the next episode without opening the item.
+    /// "Play N" (LIST-12): plays the next episode without opening the item. `tip` is its
+    /// tooltip.
     fn play_slot(
         button: gpui::Div,
         key: &'static str,
         id: AnimeId,
-        next: u32,
-        tip: bool,
+        tip: Option<String>,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         button
             .id(ElementId::NamedInteger(key.into(), id.0 as u64))
-            .when(tip, |el| {
-                el.tooltip(text_tooltip(format!("Play episode {next}")))
-            })
+            .when_some(tip, |el, tip| el.tooltip(text_tooltip(tip)))
             .on_click(cx.listener(move |this: &mut Self, _, _, cx| {
                 cx.stop_propagation();
                 this.app_state().update(cx, |s, cx| s.play_next(id, cx));
@@ -300,7 +264,7 @@ pub(crate) trait CardHost: ItemHost {
             score: row
                 .filter(|r| shows_score_badge(r))
                 .map(|r| (state.score_format(), r.entry.score)),
-            new: row.is_some_and(|r| highlight_row(state, r)),
+            new: row.is_some_and(|r| is_next_available(state, r)),
             fresh: row.is_some_and(|r| is_next_new(state, r)),
             playing: is_playing(state, id),
             waiting: state.queued.contains(&id),
@@ -335,7 +299,8 @@ pub(crate) trait CardHost: ItemHost {
                 } else {
                     play_pill(theme, ep)
                 };
-                Self::play_slot(button, "card-play", id, ep, always_show_play, cx)
+                let tip = always_show_play.then(|| self.app_state().read(cx).play_label(id, ep));
+                Self::play_slot(button, "card-play", id, tip, cx)
             }),
             check: match scope {
                 ItemScope::In(c) => Some(Self::check_slot(theme, id, c, m.state.checked, true, cx)),
@@ -426,7 +391,7 @@ pub(crate) trait CardHost: ItemHost {
             poster,
             score,
             meta: meta.into(),
-            synopsis: synopsis(a).into(),
+            synopsis: strip_html(&a.description).into(),
             foot: foot.into(),
             list: row.map(|r| r.entry.status.group()),
             state,
@@ -435,25 +400,3 @@ pub(crate) trait CardHost: ItemHost {
 }
 
 impl<V: ItemHost> CardHost for V {}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn plain_ratios() {
-        assert_eq!(plain_ratio(6, Some(12)), 0.5);
-        assert_eq!(plain_ratio(20, Some(12)), 1.0);
-        assert_eq!(plain_ratio(3, None), 0.8);
-        assert_eq!(plain_ratio(0, None), 0.0);
-    }
-
-    #[test]
-    fn synopsis_is_cut_on_a_char_boundary() {
-        let mut a = Anime::new(AnimeId(1));
-        a.description = "é".repeat(400);
-        let s = synopsis(&a);
-        assert!(s.ends_with('\u{2026}'));
-        assert!(s.len() <= SYNOPSIS_MAX + '\u{2026}'.len_utf8());
-    }
-}

@@ -7,6 +7,7 @@
 //! The page is its own view (#299): it asks the [`Shell`] for app-wide things (the anime page,
 //! the context menu, the login) through [`HomeEvent`]s.
 
+use seiton_ui::cut_text::cut_text;
 use seiton_ui::typography::ui_size;
 use std::cmp::Reverse;
 use std::sync::Arc;
@@ -19,7 +20,7 @@ use gpui::{
     relative,
 };
 use seiton_core::format::format_relative_time;
-use seiton_core::{Anime, AnimeId, FuzzyDate, ListGroup, ListStatus};
+use seiton_core::{Anime, AnimeId, FuzzyDate, ListGroup};
 use seiton_store::AiringRow;
 use seiton_sync::AuthState;
 use seiton_ui::button::icon_button;
@@ -343,9 +344,10 @@ impl HomePage {
                 .unwrap_or(0)
         });
 
+        let month_ago = now - STARTED_WITHIN_DAYS * 86_400;
         let mut finished: Vec<Arc<Row>> = state
             .rows_in(ListGroup::Completed)
-            .filter(|r| r.entry.updated_at >= week_ago || r.entry.status == ListStatus::Completed)
+            .filter(|r| r.entry.updated_at >= month_ago)
             .cloned()
             .collect();
         finished.sort_by_key(|r| Reverse(r.entry.updated_at));
@@ -499,6 +501,15 @@ impl HomePage {
             .gap(px(10.0))
             .text_size(ui_size(layout::TEXT_SMALL))
             .text_color(white.opacity(0.78));
+        let playing_ep = self
+            .state
+            .read(cx)
+            .now
+            .recognized
+            .as_ref()
+            .filter(|r| r.anime_id == id)
+            .map(|r| r.number)
+            .unwrap_or(w.next);
         let eyebrow = if w.playing {
             eyebrow
                 .child(
@@ -506,10 +517,10 @@ impl HomePage {
                         .flex()
                         .flex_row()
                         .items_center()
-                        .gap(px(6.0))
-                        .pl(px(6.0))
-                        .pr(px(9.0))
-                        .py(px(2.0))
+                        .gap(px(layout::SPACE_XS_SM))
+                        .pl(px(layout::SPACE_XS_SM))
+                        .pr(px(layout::SPACE_SM_MD))
+                        .py(px(layout::SPACE_2XS))
                         .rounded_full()
                         .bg(theme.accent_strong)
                         .text_color(theme.on_accent)
@@ -517,7 +528,9 @@ impl HomePage {
                         .child(icon(Icon::Play).size(px(11.0)).text_color(theme.on_accent))
                         .child("Playing in mpv"),
                 )
-                .child(format!("Episode {}", w.next))
+                .when(playing_ep > 0, |el| {
+                    el.child(format!("Episode {playing_ep}"))
+                })
         } else if w.progress > 0 && last_watched > 0 {
             eyebrow.child(format!(
                 "Up next · Last watched {}",
@@ -573,11 +586,15 @@ impl HomePage {
             )
         } else if w.next_on_disk {
             actions.child(
-                hero_button(format!("Play episode {}", w.next), Some(Icon::Play), true)
-                    .id("home-play-next")
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.state.update(cx, |s, cx| s.play_next(id, cx));
-                    })),
+                hero_button(
+                    self.state.read(cx).play_label(id, w.next),
+                    Some(Icon::Play),
+                    true,
+                )
+                .id("home-play-next")
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.state.update(cx, |s, cx| s.play_next(id, cx));
+                })),
             )
         } else if !w.finished() {
             // TOR-*: the next episode is not on disk yet.
@@ -862,7 +879,8 @@ impl HomePage {
                 div()
                     .text_size(ui_size(layout::TEXT_SMALL))
                     .text_color(theme.text_faint)
-                    .child(d.sub.clone())
+                    .truncate()
+                    .child(cut_text(d.sub.clone()))
                     .into_any_element()
             }),
             trailing: (!d.trailing.is_empty()).then(|| {
@@ -895,11 +913,6 @@ impl HomePage {
 
     /// Empty list: what Home will hold, and how to get there.
     fn home_empty(&mut self, theme: &Theme, cx: &mut Context<Self>) -> Div {
-        let go = |page: Page| {
-            cx.listener(move |this: &mut Self, _: &ClickEvent, _, cx| {
-                this.state.update(cx, |s, cx| s.navigate(page, cx));
-            })
-        };
         let actions = div()
             .flex()
             .flex_row()
@@ -907,14 +920,11 @@ impl HomePage {
             .gap(px(6.0))
             .mt(px(16.0))
             .child(
-                action_button(theme, Icon::Search, "Search anime", true)
-                    .id("empty-search")
-                    .on_click(go(Page::Search)),
-            )
-            .child(
-                action_button(theme, Icon::Calendar, "Browse this season", false)
-                    .id("empty-seasons")
-                    .on_click(go(Page::Seasons)),
+                action_button(theme, Icon::Grid, "Browse anime", true)
+                    .id("empty-browse")
+                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                        this.state.update(cx, |s, cx| s.navigate(Page::Browse, cx));
+                    })),
             );
         let text = div()
             .flex_1()

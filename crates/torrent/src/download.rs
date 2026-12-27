@@ -4,7 +4,7 @@
 use crate::format::{FieldMap, replace};
 use crate::magnet::{TorrentMeta, parse_torrent};
 use crate::model::{AnimeView, ExaminedItem, MediaId, TorrentItem};
-use crate::settings::{DownloadSettings, ExternalMode, SortBy, SortOrder};
+use crate::settings::{DownloadSettings, ExternalMode};
 use crate::util::sanitize_file_name;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
@@ -163,28 +163,9 @@ impl DownloadRequest {
     }
 }
 
-/// Download order for `Download(marked)` (14.1, D-35 stable).
-pub fn sort_for_download(items: &mut [&ExaminedItem], s: &DownloadSettings) {
-    items.sort_by(|a, b| {
-        let ka = a.media_id.map_or(0, |m| m.0);
-        let kb = b.media_id.map_or(0, |m| m.0);
-        let mut o = ka.cmp(&kb);
-        if o == std::cmp::Ordering::Equal {
-            o = match s.sort_by {
-                SortBy::EpisodeNumber => a.parsed.episode_low().cmp(&b.parsed.episode_low()),
-                // Unknown dates sort last when ascending.
-                SortBy::ReleaseDate => a
-                    .item
-                    .pub_date
-                    .unwrap_or(i64::MAX)
-                    .cmp(&b.item.pub_date.unwrap_or(i64::MAX)),
-            };
-            if s.sort_order == SortOrder::Descending {
-                o = o.reverse();
-            }
-        }
-        o
-    });
+/// Download order for `Download(marked)` (14.1, D-35 stable): per anime, lowest episode first.
+pub fn sort_for_download(items: &mut [&ExaminedItem]) {
+    items.sort_by_key(|i| (i.media_id.map_or(0, |m| m.0), i.parsed.episode_low()));
 }
 
 /// Magnet or `.torrent` for the external client (14.2).
@@ -235,12 +216,67 @@ pub fn subfolder_name(media: Option<&AnimeView>, parsed_title: &str, template: &
     }
 }
 
+/// "Download to" (11.2): where an anime without a folder downloads. Stored in
+/// `use_anime_folder` and `fallback_folder`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum DownloadTarget {
+    /// A library folder: always a subfolder per anime.
+    Library(PathBuf),
+    /// Any other folder, with a subfolder per anime when `create_subfolder` is on.
+    Folder(PathBuf),
+    /// The client decides, for an anime with a folder too.
+    ClientDefault,
+}
+
+impl DownloadTarget {
+    /// The saved choice. Without one it is the first library folder, if there is any.
+    pub fn of(s: &DownloadSettings, library_roots: &[PathBuf]) -> Self {
+        let saved = Path::new(s.fallback_folder.trim());
+        if !s.use_anime_folder {
+            DownloadTarget::ClientDefault
+        } else if saved.as_os_str().is_empty() {
+            library_roots
+                .first()
+                .map_or(DownloadTarget::ClientDefault, |r| {
+                    DownloadTarget::Library(r.clone())
+                })
+        } else if let Some(r) = library_roots.iter().find(|r| same_folder(r, saved)) {
+            DownloadTarget::Library(r.clone())
+        } else {
+            DownloadTarget::Folder(saved.to_path_buf())
+        }
+    }
+
+    pub fn save(self, s: &mut DownloadSettings) {
+        s.use_anime_folder = self != DownloadTarget::ClientDefault;
+        s.fallback_folder = match self {
+            DownloadTarget::Library(p) | DownloadTarget::Folder(p) => {
+                p.to_string_lossy().into_owned()
+            }
+            DownloadTarget::ClientDefault => String::new(),
+        };
+    }
+}
+
+/// `folder` left the library: downloads that went there go to the first library folder again.
+pub fn library_folder_removed(s: &mut DownloadSettings, folder: &Path) {
+    if same_folder(Path::new(s.fallback_folder.trim()), folder) {
+        s.fallback_folder.clear();
+    }
+}
+
+/// Library folders are told apart without case, and `Path` ignores a trailing separator.
+fn same_folder(a: &Path, b: &Path) -> bool {
+    let key = |p: &Path| PathBuf::from(p.to_string_lossy().to_lowercase());
+    key(a) == key(b)
+}
+
 /// Destination of a download, from the feed and the Find torrents drawer alike
 /// (`GetTorrentDownloadPath`, 14.3). Returns the path and whether it should become the anime's
 /// folder after success (D-37); `None` leaves it to the client's default folder.
 ///
-/// Order: the anime's folder (set by hand, else found by the library scan), then a subfolder of
-/// the download folder, else of the first library folder. Without either the client decides.
+/// Order: the anime's folder (set by hand, else found by the library scan), then the folder
+/// picked in "Download to" ([`DownloadTarget`]).
 pub fn download_path(
     media: Option<&AnimeView>,
     parsed_title: &str,
@@ -255,12 +291,10 @@ pub fn download_path(
     {
         return Some((strip_trailing_separator(f), false));
     }
-    let custom = s.fallback_folder.trim();
-    let (root, subfolder) = if custom.is_empty() {
-        // A library folder is only ever used through a subfolder per anime.
-        (library_roots.first()?.clone(), true)
-    } else {
-        (PathBuf::from(custom), s.create_subfolder)
+    let (root, subfolder) = match DownloadTarget::of(s, library_roots) {
+        DownloadTarget::Library(root) => (root, true),
+        DownloadTarget::Folder(root) => (root, s.create_subfolder),
+        DownloadTarget::ClientDefault => return None,
     };
     if !subfolder {
         return Some((strip_trailing_separator(&root), false));
@@ -557,6 +591,14 @@ mod tests {
             Some((PathBuf::from("E:/Anime").join("Show"), false))
         );
         assert!(download_path(Some(&m), "x", &none, &[]).is_none());
+        // Any library folder can be picked, and always gets a subfolder.
+        let two = [PathBuf::from("E:/Anime"), PathBuf::from("F:/More")];
+        let mut second = flat.clone();
+        DownloadTarget::Library(two[1].clone()).save(&mut second);
+        assert_eq!(
+            download_path(Some(&m), "x", &second, &two),
+            Some((PathBuf::from("F:/More").join("ReZero"), true))
+        );
         // The anime's own folder wins when it exists.
         let dir = std::env::temp_dir();
         let own = AnimeView {
@@ -577,5 +619,35 @@ mod tests {
             ..Default::default()
         };
         assert!(download_path(Some(&m), "x", &off, &lib).is_none());
+    }
+
+    #[test]
+    fn download_target_is_stored_in_the_old_settings() {
+        use DownloadTarget::*;
+        let (a, b) = (PathBuf::from("/anime"), PathBuf::from("/more"));
+        let roots = [a.clone(), b.clone()];
+        let mut s = DownloadSettings::default();
+        assert_eq!(DownloadTarget::of(&s, &roots), Library(a.clone()));
+        assert_eq!(DownloadTarget::of(&s, &[]), ClientDefault);
+        for target in [
+            Library(b.clone()),
+            Folder("/elsewhere".into()),
+            ClientDefault,
+        ] {
+            target.clone().save(&mut s);
+            assert_eq!(DownloadTarget::of(&s, &roots), target);
+        }
+        // Typed by hand in an older version: still that library folder.
+        s.use_anime_folder = true;
+        s.fallback_folder = " /More/ ".into();
+        assert_eq!(DownloadTarget::of(&s, &roots), Library(b.clone()));
+
+        library_folder_removed(&mut s, &a);
+        assert_eq!(DownloadTarget::of(&s, &roots[1..]), Library(b.clone()));
+        library_folder_removed(&mut s, &b);
+        assert_eq!(DownloadTarget::of(&s, &roots[..1]), Library(a.clone()));
+        Folder("/elsewhere".into()).save(&mut s);
+        library_folder_removed(&mut s, &a);
+        assert_eq!(DownloadTarget::of(&s, &[]), Folder("/elsewhere".into()));
     }
 }

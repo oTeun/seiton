@@ -1,5 +1,5 @@
 //! Season review (SEAS-02/05, Taiga v1 `SeasonDatabase::Review`): which anime belong on the
-//! Seasons page. NSFW titles and titles whose start date lies outside the season are dropped,
+//! Browse page. NSFW titles and titles whose start date lies outside the season are dropped,
 //! and cached anime that start in the season (list entries, earlier searches) are added.
 
 use crate::anime::Anime;

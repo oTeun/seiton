@@ -37,19 +37,15 @@ impl TorrentService {
 
     /// The Feed tab query for "Search the feed for this anime" (#103 item 6, #196): the
     /// drawer's smart query rebuilt in the feed source's syntax, so the episode and the other
-    /// titles carry over. A plain search, a source without smart search or a search URL
-    /// override gets the typed query, else the anime's search title.
+    /// titles carry over. A plain search or a source without smart search gets the typed query,
+    /// else the anime's search title.
     pub fn feed_search_query(&self, req: &SearchRequest) -> String {
         let Some(anime) = self.anime_view(req.media_id) else {
             return req.options.query.trim().to_string();
         };
         let smart_source = self
             .feed_search_source()
-            .filter(|(p, custom)| {
-                custom.is_none()
-                    && provider_settings(&p.id, p.search_url.is_some()).can_smart_search
-            })
-            .map(|(p, _)| p);
+            .filter(|p| provider_settings(&p.id, p.search_url.is_some()).can_smart_search);
         if req.smart
             && let Some(p) = smart_source
         {
@@ -227,19 +223,23 @@ impl TorrentService {
             .into_iter()
             .map(|mut t| {
                 let parsed = crate::model::ParsedRelease::parse(&t.name);
+                let mut range = None;
                 if let Some(i) = ident.identify(&parsed, &t.name)
                     && i.media_id == anime.id
                 {
                     t.confirmed = wanted == 0 || i.episode.is_some_and(|e| e.1 == wanted);
+                    range = i.episode;
                 }
-                if req.smart {
+                let p = if req.smart {
                     preview(t, media, wanted, media.absolute_season_offset > 0)
                 } else {
                     TorrentPreview {
                         torrent: t,
                         episode: None,
+                        range: None,
                     }
-                }
+                };
+                TorrentPreview { range, ..p }
             })
             .collect()
     }

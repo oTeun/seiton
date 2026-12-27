@@ -1,5 +1,5 @@
 //! Finding an installed torrent client's executable (#285, TOR-13), so Seiton can start it when
-//! a download needs it and the user typed no path in Settings > Torrents > Clients.
+//! a download needs it and the user typed no path in Settings > Torrents.
 //!
 //! Windows: the "App Paths" registry entry (current user, then machine), then the Program Files
 //! folders, then `PATH`. Elsewhere: `PATH`. The search over candidates is pure and takes the

@@ -1,7 +1,7 @@
 //! Tabs (UX.md 4.1): two styles only.
 //!
 //! - **Underline tabs** ([`underline_bar`] + [`underline_tab`]) switch between sections of a
-//!   page: list statuses, Library views, Torrents, Seasons.
+//!   page: list statuses, Library views, Torrents.
 //! - **Segmented controls** ([`tab_bar`] + [`segment`]) pick a mode in place: My list / All
 //!   airing, view options, settings choices.
 //!

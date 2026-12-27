@@ -90,7 +90,7 @@ pub struct Undo {
 }
 
 impl Undo {
-    fn touches(&self, id: AnimeId) -> bool {
+    pub(crate) fn touches(&self, id: AnimeId) -> bool {
         self.before.iter().any(|(a, _)| *a == id)
     }
 }
@@ -262,8 +262,10 @@ pub struct AppState {
     pub window_active: bool,
     /// Torrent page caches (TOR-*), see `torrent_service.rs`.
     pub torrent: crate::torrent_service::TorrentRuntime,
-    /// Feeds the mpv watcher its IPC name and poll interval (#239), see `playing::start_player`.
+    /// Feeds the mpv watcher its IPC name (#239), see `playing::start_player`.
     pub(crate) player_watch: Option<tokio::sync::watch::Sender<seiton_player::WatchConfig>>,
+    /// The anime being dragged towards a list status (NAV-13).
+    pub(crate) dragged: Option<crate::anime_drag::Dragged>,
 }
 
 impl AppState {
@@ -324,6 +326,7 @@ impl AppState {
             window_active: true,
             torrent: Default::default(),
             player_watch: None,
+            dragged: None,
         };
         match list {
             Ok(list) => s.apply_list(list),
@@ -508,13 +511,14 @@ impl AppState {
         self.save_entry(id, e, cx);
     }
 
-    fn save_entry(&mut self, id: AnimeId, e: ListEntry, cx: &mut Context<Self>) -> bool {
+    pub(crate) fn save_entry(&mut self, id: AnimeId, e: ListEntry, cx: &mut Context<Self>) -> bool {
         let saved = match self.services.store.apply_edit(id, &e, Self::now()) {
             Ok(_) => {
                 self.services.sync.queue_changed(id);
                 self.mark_edited(id);
                 self.drop_undo_of(id);
                 self.reload_rows(&[id]);
+                self.leave_empty_now_playing(cx);
                 true
             }
             Err(err) => {
@@ -630,6 +634,68 @@ impl AppState {
             format!("Added {title} to {group}")
         };
         self.save_undoable(id, e, UndoKind::Status, text, cx);
+    }
+
+    /// Move every anime in `animes` to `group` with one Undo, adding those not on the list
+    /// (NAV-13). Entries already in the group stay as they are.
+    pub fn move_to_group(&mut self, animes: &[Anime], group: ListGroup, cx: &mut Context<Self>) {
+        let (status, today, now) = (group.status(), Self::today(), Self::now());
+        let animes: Vec<&Anime> = animes
+            .iter()
+            .filter(|a| self.group_of(a.id) != Some(group))
+            .collect();
+        if let [anime] = animes[..] {
+            return match self.row(anime.id) {
+                Some(_) => self.set_status(anime.id, status, cx),
+                None => self.add_to_list(anime, status, cx),
+            };
+        }
+        let mut before = Vec::new();
+        let mut error = None;
+        for anime in animes {
+            let id = anime.id;
+            let read = self.services.store.get_entry(id);
+            // A failed read must not save a fresh entry over the stored one (#127).
+            let old = match read {
+                Ok(old) => old.filter(|e| !e.pending_delete),
+                Err(e) => {
+                    error = Some(e.to_string());
+                    continue;
+                }
+            };
+            if old.is_none()
+                && let Err(e) = self.services.store.upsert_anime(anime, now)
+            {
+                error = Some(e.to_string());
+                continue;
+            }
+            let mut e = old.clone().unwrap_or_else(|| ListEntry::new(id));
+            apply_status(&mut e, status, anime.total_episodes(), today);
+            match self.services.store.apply_edit(id, &e, now) {
+                Ok(_) => {
+                    self.services.sync.queue_changed(id);
+                    self.mark_edited(id);
+                    self.drop_undo_of(id);
+                    before.push((id, old));
+                }
+                Err(e) => error = Some(e.to_string()),
+            }
+        }
+        let ids: Vec<AnimeId> = before.iter().map(|(id, _)| *id).collect();
+        if !ids.is_empty() {
+            self.reload_rows(&ids);
+            let text = format!("Moved {} anime to {}", ids.len(), group.name());
+            self.toast_batch(text, before);
+        }
+        if let Some(e) = error {
+            self.flash(format!("Could not save: {e}"), true);
+        }
+        cx.notify();
+    }
+
+    /// The status group `id` is in, `None` when it is not on the list.
+    pub fn group_of(&self, id: AnimeId) -> Option<ListGroup> {
+        self.row(id).map(|r| r.entry.status.group())
     }
 
     /// Add an anime (from search/schedule) to the list with `status` (MEDIA-02).
@@ -859,9 +925,18 @@ impl AppState {
         self.push_toast(text.into(), false, Some(Undo { kind, before }));
     }
 
-    /// After an edit of `id`: older toasts lose their Undo for it.
+    /// After an edit of `id`: older toasts and the Now Playing commit lose their Undo for it.
     pub fn drop_undo_of(&mut self, id: AnimeId) {
         drop_undo_of(&mut self.toasts, id);
+        if self.now.commit_undo.as_ref().is_some_and(|u| u.touches(id)) {
+            self.now.commit_undo = None;
+            // If mpv already closed, nothing is left for Now Playing to show.
+            if self.now.media.is_none()
+                && matches!(self.now.phase(), seiton_player::Phase::Committed)
+            {
+                self.now.clear_finished();
+            }
+        }
     }
 
     /// An Undo toast for a batch edit (`before`: each entry as it was).
@@ -896,10 +971,20 @@ impl AppState {
             return;
         };
         self.dismiss_toast(id);
+        self.restore_entries(undo.before, cx);
+    }
+
+    /// Restore every entry in `before` to how it was before an edit (`None`: remove it again).
+    /// Shared by toast Undo and the automatic Now Playing update Undo.
+    pub(crate) fn restore_entries(
+        &mut self,
+        before: Vec<(AnimeId, Option<ListEntry>)>,
+        cx: &mut Context<Self>,
+    ) {
         let now = Self::now();
         let mut error = None;
-        let ids: Vec<AnimeId> = undo.before.iter().map(|(id, _)| *id).collect();
-        for (anime, before) in undo.before {
+        let ids: Vec<AnimeId> = before.iter().map(|(id, _)| *id).collect();
+        for (anime, before) in before {
             let entry = match before {
                 Some(mut e) => {
                     e.pending_delete = false;
@@ -952,7 +1037,7 @@ impl AppState {
     }
 
     /// The stored entry of `id` before an edit, for Undo (`None`: not on the list).
-    fn entry_before(&self, id: AnimeId) -> Option<ListEntry> {
+    pub(crate) fn entry_before(&self, id: AnimeId) -> Option<ListEntry> {
         self.services
             .store
             .get_entry(id)
@@ -1080,19 +1165,28 @@ impl AppState {
 
     // ---- navigation -----------------------------------------------------------------------
 
+    fn can_visit(&self, page: Page) -> bool {
+        page != Page::NowPlaying || self.now.is_active()
+    }
+
     pub fn page(&self) -> Page {
         self.nav.current()
     }
 
     pub fn can_go_back(&self) -> bool {
-        self.nav.can_go_back()
+        self.nav.can_go_back_matching(|p| self.can_visit(p))
     }
 
     pub fn can_go_forward(&self) -> bool {
-        self.nav.can_go_forward()
+        self.nav.can_go_forward_matching(|p| self.can_visit(p))
     }
 
     pub fn navigate(&mut self, page: Page, cx: &mut Context<Self>) {
+        let page = if page == Page::NowPlaying && !self.now.is_active() {
+            Page::Home
+        } else {
+            page
+        };
         if self.nav.visit(page) {
             // A drill-down slides in from the right; switching sections just appears.
             self.nav_dir = if matches!(page, Page::Anime(_)) {
@@ -1108,8 +1202,28 @@ impl AppState {
         }
     }
 
+    /// Go back from Now Playing when it has nothing left to show (playback ended, undo clicked
+    /// or superseded, or post-close question cancelled); Home when no page came before it.
+    pub(crate) fn leave_empty_now_playing(&mut self, cx: &mut Context<Self>) {
+        if self.page() == Page::NowPlaying && !self.now.is_active() {
+            self.nav.drop_from_stacks(Page::NowPlaying);
+            if self.can_go_back() {
+                self.go_back(cx);
+            } else {
+                self.nav.replace_current(Page::Home);
+                self.nav_dir = seiton_ui::motion::NavDirection::Jump;
+                self.nav_restore = false;
+                cx.notify();
+            }
+        }
+    }
+
     pub fn go_back(&mut self, cx: &mut Context<Self>) {
-        if self.nav.go_back() {
+        let active = self.now.is_active();
+        if self
+            .nav
+            .go_back_matching(|p| p != Page::NowPlaying || active)
+        {
             self.nav_dir = seiton_ui::motion::NavDirection::Back;
             self.nav_restore = true;
             cx.notify();
@@ -1117,7 +1231,11 @@ impl AppState {
     }
 
     pub fn go_forward(&mut self, cx: &mut Context<Self>) {
-        if self.nav.go_forward() {
+        let active = self.now.is_active();
+        if self
+            .nav
+            .go_forward_matching(|p| p != Page::NowPlaying || active)
+        {
             self.nav_dir = seiton_ui::motion::NavDirection::Forward;
             self.nav_restore = true;
             cx.notify();
@@ -1166,11 +1284,8 @@ impl AppState {
         self.services
             .sync
             .set_config(crate::services::sync_config(&self.settings));
-        self.services
-            .images
-            .set_ttl(self.settings.cache.images_secs);
         self.services.torrents.set_config(self.torrent_config());
-        // #239: a new mpv IPC name or poll interval applies without a restart.
+        // #239: a new mpv IPC name applies without a restart.
         if let Some(watch) = &self.player_watch {
             let config = crate::playing::watch_config(&self.settings);
             watch.send_if_modified(|c| {

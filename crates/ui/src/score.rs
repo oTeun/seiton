@@ -6,6 +6,7 @@ use gpui::{
     AnyElement, Hsla, IntoElement as _, ParentElement as _, SharedString, Styled as _, div, px,
 };
 
+use crate::cut_text::cut_text;
 use crate::icons::{Icon, icon};
 use crate::theme::{Theme, layout};
 
@@ -73,15 +74,15 @@ fn parts(text: &str) -> Vec<Part> {
     out
 }
 
-/// `text` with its smileys as coloured faces; text without any comes back as it is.
+/// `text` with its smileys as coloured faces. Shows the whole text on hover while it is cut off.
 pub fn score_text(theme: &Theme, text: impl Into<SharedString>) -> AnyElement {
     let text = text.into();
     if !text.contains([':']) {
-        return text.into_any_element();
+        return cut_text(text).into_any_element();
     }
     let parts = parts(&text);
     if !parts.iter().any(|p| matches!(p, Part::Face(_))) {
-        return text.into_any_element();
+        return cut_text(text).into_any_element();
     }
     div()
         .min_w_0()
@@ -94,7 +95,7 @@ pub fn score_text(theme: &Theme, text: impl Into<SharedString>) -> AnyElement {
                 Part::Text(t) => div()
                     .min_w_0()
                     .overflow_hidden()
-                    .child(t)
+                    .child(cut_text(t).tip(text.clone()))
                     .into_any_element(),
                 Part::Face(f) => icon(f.icon()).text_color(f.color(theme)).into_any_element(),
             }

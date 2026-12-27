@@ -113,6 +113,8 @@ pub struct FeedRow {
     pub filename: SharedString,
     pub new_episode: bool,
     pub media_id: Option<AnimeId>,
+    /// The matched anime is on the user's list (Feed's default "My list" view).
+    pub in_list: bool,
     pub airing: seiton_torrent::model::SeriesStatus,
     pub info_link: Option<String>,
     pub link: String,
@@ -308,128 +310,7 @@ pub struct TorrentRuntime {
     jobs: Channel<TorrentJob>,
 }
 
-/// Covers episode `n`: `lo..=hi` with `lo` 0 read as 1; numberless releases never do.
-fn covers((lo, hi): (u32, u32), n: u32) -> bool {
-    hi > 0 && lo.max(1) <= n && n <= hi
-}
-
-/// What the anime page's "Automatic downloads" line knows about the next episode.
-pub struct NextEpisode<'a> {
-    /// The next episode to watch; `None` when the anime is not in the list or nothing is left.
-    pub episode: Option<u32>,
-    pub in_list: bool,
-    pub automatic: bool,
-    pub new_episodes: seiton_torrent::prefs::NewEpisodes,
-    /// Due time of a release of the episode waiting for a better one.
-    pub waiting: Option<i64>,
-    pub downloading: bool,
-    /// Its download waits on hold for Start (#285).
-    pub on_hold: bool,
-    /// Feed verdicts of the releases covering the episode.
-    pub verdicts: Vec<&'a Verdict>,
-}
-
-impl NextEpisode<'_> {
-    /// One sentence on what happens to the next episode (#165).
-    pub fn line(&self, now: i64) -> String {
-        use seiton_torrent::prefs::NewEpisodes;
-        if self.new_episodes == NewEpisodes::Never {
-            return "Never: every release of this anime is skipped.".into();
-        }
-        let Some(n) = self.episode else {
-            return if self.in_list {
-                "No episode left to download.".into()
-            } else if self.new_episodes == NewEpisodes::Always {
-                "Not in your list (skipped by default filters even with Always).".into()
-            } else {
-                "Not in your list (skipped by default filters).".into()
-            };
-        };
-        if self.on_hold {
-            return format!("Episode {n} is on hold in Torrents \u{203a} Downloads.");
-        }
-        if self.downloading {
-            return format!("Episode {n} is downloading.");
-        }
-        if let Some(at) = self.waiting {
-            return format!(
-                "Episode {n} waiting until {}.",
-                crate::pages::torrents::clock_time(at, now)
-            );
-        }
-        let any = |f: &dyn Fn(&Verdict) -> bool| self.verdicts.iter().find(|v| f(v));
-        if any(&|v| *v == Verdict::WillDownload).is_some() {
-            return format!("Episode {n} downloads at next check.");
-        }
-        if any(&|v| *v == Verdict::Selected).is_some() {
-            return format!("Episode {n} selected; automatic downloads are off.");
-        }
-        if let Some(Verdict::Held(h)) = any(&|v| matches!(v, Verdict::Held(_))) {
-            return format!("Episode {n}: {}.", h.label());
-        }
-        if let Some(Verdict::Skipped(r)) = any(&|v| matches!(v, Verdict::Skipped(_))) {
-            return format!("Episode {n} skipped: {r}.");
-        }
-        if let Some(Verdict::Outranked(r)) = any(&|v| matches!(v, Verdict::Outranked(_))) {
-            return format!("Episode {n} not picked: {r}.");
-        }
-        if self.automatic {
-            format!("Episode {n} not in feed yet.")
-        } else {
-            format!("Episode {n} not in feed yet; automatic downloads are off.")
-        }
-    }
-}
-
 impl TorrentRuntime {
-    /// The anime page's view of the next episode (#165), from the caches.
-    pub fn next_episode(
-        &self,
-        id: AnimeId,
-        episode: Option<u32>,
-        in_list: bool,
-    ) -> NextEpisode<'_> {
-        let new_episodes = seiton_torrent::prefs::find(&self.filters, id)
-            .prefs
-            .new_episodes;
-        let mut out = NextEpisode {
-            episode,
-            in_list,
-            automatic: self.settings.automatic.enabled,
-            new_episodes,
-            waiting: None,
-            downloading: false,
-            on_hold: false,
-            verdicts: Vec::new(),
-        };
-        let Some(n) = episode else {
-            return out;
-        };
-        out.waiting = self
-            .waiting
-            .iter()
-            .find(|w| w.media_id == id && covers(w.episode, n))
-            .map(|w| w.due_at);
-        let jobs = move || {
-            self.downloads
-                .iter()
-                .filter(move |d| d.media_id == Some(id) && d.episode.is_some_and(|e| covers(e, n)))
-        };
-        let held = |d: &DownloadRequest| d.state == DownloadState::Held;
-        let going = |d: &DownloadRequest| {
-            !held(d) && (d.state.is_active() || d.state == DownloadState::HandedOff)
-        };
-        out.downloading = jobs().any(going);
-        out.on_hold = !out.downloading && jobs().any(held);
-        out.verdicts = self
-            .rows
-            .iter()
-            .filter(|r| r.media_id == Some(id) && covers(r.episode_range, n))
-            .filter_map(|r| self.verdicts.get(&r.key))
-            .collect();
-        out
-    }
-
     /// Downloads not handed off yet (toolbar badge).
     pub fn pending_downloads(&self) -> usize {
         self.downloads
@@ -568,6 +449,7 @@ impl AppState {
                     },
                     new_episode: it.new_episode,
                     media_id: it.media_id,
+                    in_list: anime.is_some_and(|a| a.in_list()),
                     airing: anime.map(|a| a.airing_status).unwrap_or_default(),
                     info_link: it.item.info_link.clone(),
                     link: it.item.link.clone(),
@@ -708,11 +590,8 @@ impl AppState {
                 self.torrent.checking = true;
                 self.torrent_status(format!("Checking {host}\u{2026}"), manual);
             }
-            TorrentEvent::CheckFinished { ok, message } => {
+            TorrentEvent::CheckFinished { ok: _, message } => {
                 self.torrent.checking = false;
-                if !ok && !message.is_empty() && self.page() == Page::Torrents {
-                    self.flash(message.clone(), true);
-                }
                 self.torrent.status = (!message.is_empty()).then(|| message.into());
                 if self.torrent.feed.query.is_none() {
                     self.torrent.new_results = false;
@@ -911,21 +790,6 @@ pub fn start(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use seiton_torrent::automatic::Held;
-    use seiton_torrent::prefs::NewEpisodes;
-
-    fn next(verdicts: Vec<&Verdict>) -> NextEpisode<'_> {
-        NextEpisode {
-            episode: Some(5),
-            in_list: true,
-            automatic: true,
-            new_episodes: NewEpisodes::LikeOthers,
-            waiting: None,
-            downloading: false,
-            on_hold: false,
-            verdicts,
-        }
-    }
 
     /// #254: views read before a list edit do not pass for current, and never replace newer ones.
     #[test]
@@ -989,39 +853,5 @@ mod tests {
         // A new UTC offset (daylight saving, another time zone) is not served the cached time.
         let (day, time) = row.day_time(9 * 3600);
         assert_eq!((day.as_ref(), time.as_ref()), ("2024-03-30", "01:35"));
-    }
-
-    #[test]
-    fn the_next_episode_line_says_what_happens() {
-        let will = Verdict::WillDownload;
-        let held = Verdict::Held(Held::InLibrary);
-        let skipped = Verdict::Skipped("Not your preferred release".into());
-        assert!(
-            next(vec![&skipped, &will])
-                .line(0)
-                .contains("downloads at next check")
-        );
-        assert!(next(vec![&skipped, &held]).line(0).contains("In library"));
-        assert!(
-            next(vec![&skipped])
-                .line(0)
-                .contains("skipped: Not your preferred release")
-        );
-        assert_eq!(next(vec![]).line(0), "Episode 5 not in feed yet.");
-        let mut n = next(vec![&will]);
-        n.downloading = true;
-        assert_eq!(n.line(0), "Episode 5 is downloading.");
-        // #285: a held download has not started.
-        n.on_hold = true;
-        assert_eq!(
-            n.line(0),
-            "Episode 5 is on hold in Torrents \u{203a} Downloads."
-        );
-        n.new_episodes = NewEpisodes::Never;
-        assert!(n.line(0).starts_with("Never"));
-        let mut done = next(vec![]);
-        done.episode = None;
-        assert_eq!(done.line(0), "No episode left to download.");
-        assert!(covers((1, 12), 5) && covers((0, 5), 5) && !covers((0, 0), 5));
     }
 }

@@ -8,7 +8,7 @@
 use crate::clients::{ClientCache, ClientTorrent};
 use crate::examine::ReleaseIdentifier;
 use crate::filter;
-use crate::model::{ArchiveSet, ExaminedFeed, LibraryInfo, MediaId, TorrentItem};
+use crate::model::{ExaminedFeed, LibraryInfo, MediaId, TorrentItem};
 use crate::net::{Http, Launcher};
 use crate::notify::Notification;
 use crate::repo::TorrentDb;
@@ -193,15 +193,6 @@ pub struct FeedTest {
     pub kind: crate::model::SourceKind,
 }
 
-/// Cache page rows (11.6).
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct CacheStats {
-    pub torrent_files: (usize, u64),
-    pub history: usize,
-    pub feed_cache: (usize, u64),
-    pub search_cache: (usize, u64),
-}
-
 // ---- state --------------------------------------------------------------------------------
 
 #[derive(Clone, Debug, Default)]
@@ -252,8 +243,6 @@ struct State {
     pending: Pending,
     /// A manual check is running: further manual checks coalesce into it (2.3).
     manual_running: bool,
-    /// Memory-only archive when `archive_limit == 0`.
-    memory_archive: ArchiveSet,
     /// The API clients that did not answer the last download that asked them (#256, #285).
     client_down: HashMap<ClientKind, ClientDown>,
     /// Until when each job in `AwaitingFiles` waits for its file list (#256). Memory only: after
@@ -343,7 +332,6 @@ impl TorrentService {
                     next_feed_check: None,
                     pending: Pending::default(),
                     manual_running: false,
-                    memory_archive: ArchiveSet::default(),
                     client_down: HashMap::new(),
                     files_deadline: HashMap::new(),
                     search_cache: HashMap::new(),
@@ -625,7 +613,7 @@ impl TorrentService {
             if rules.iter().any(|r| !r.destination.trim().is_empty()) {
                 notes.push(
                     "Downloads go to the anime's folder, else your download folder or library \
-                     (Settings > Torrents > Downloads), not to a folder per rule."
+                     (Settings > Torrents), not to a folder per rule."
                         .into(),
                 );
             }

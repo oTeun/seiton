@@ -29,7 +29,6 @@ pub fn sync_config(settings: &Settings) -> SyncConfig {
         sync_enabled: settings.account.sync_enabled,
         sync_at_startup: settings.account.sync_at_startup,
         username: settings.account.username.clone(),
-        ttls: settings.cache.clone(),
         show_adult: settings.content.show_adult,
         ..SyncConfig::default()
     }
@@ -211,7 +210,7 @@ pub fn prepare(dirs: DataDirs, settings: &Settings) -> Result<Prepared, String> 
         dirs.images_dir(),
         Arc::new(HttpImages(http)),
         clock,
-        settings.cache.images_secs,
+        seiton_store::CacheTtls::default().images_secs,
     );
 
     // The token lives in the OS credential store.

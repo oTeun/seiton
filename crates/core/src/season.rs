@@ -180,7 +180,7 @@ impl Season {
         Some(Season::from_date(date) == *self)
     }
 
-    /// The Seasons page selector (SEAS-02): the upcoming and current season, then every
+    /// Browse's season selector (SEAS-02): the upcoming and current season, then every
     /// year from the upcoming season's year back to `first_year` with its four seasons, then
     /// decades (listing their years) back to `first_decade`. Seasons after the upcoming one
     /// are left out.

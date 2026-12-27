@@ -32,7 +32,7 @@ use seiton_ui::frost::frosted;
 use seiton_ui::hover::{hover_amount, hover_listener};
 use seiton_ui::icons::{Icon, icon};
 use seiton_ui::input::text_input;
-use seiton_ui::menu::{menu_heading, menu_row, menu_separator, popover_card};
+use seiton_ui::menu::{menu_heading, menu_row, menu_row_danger, menu_separator, popover_card};
 use seiton_ui::theme::{Theme, grey, ink, layout};
 use seiton_ui::typography::ui_size;
 
@@ -447,16 +447,13 @@ impl AnimePage {
             overlay: self.flash_overlay(theme, n, look.reduced),
         };
         let has_menu = has_card_menu(file, facts.in_list, !upcoming, facts.has_folder);
-        let resume_at = resume.filter(|_| file).and_then(resume_from);
+        let resume_at = self.state.read(cx).resumes_at(id, n);
         let tip = card_tip(facts, n, resume_at);
         let card = div()
             .id(("anime-ep-card", n as usize))
             .min_w_0()
             .on_hover(hover_listener(key, window))
-            // No tooltip over the open menu.
-            .when(self.episode_menu.is_none(), |el| {
-                el.tooltip(text_tooltip(tip))
-            })
+            .tooltip(text_tooltip(tip))
             .on_click(cx.listener(move |this, _, _, cx| {
                 this.episode_menu = None;
                 this.episode_flash = None;
@@ -533,18 +530,22 @@ impl AnimePage {
             title: title
                 .map_or_else(|| format!("Episode {n}"), str::to_owned)
                 .into(),
-            // The same words as Home's shelves: which episodes you could play right now.
+            // The same words as Home's shelves: which episodes you could play right now. One
+            // you started says what is left instead.
             caption: if file {
-                if caption.is_empty() {
-                    "On disk".into()
-                } else {
-                    format!("{caption} \u{b7} on disk").into()
+                let left = self.state.read(cx).time_left(id, n);
+                match (caption.is_empty(), left) {
+                    (true, None) => "On disk".into(),
+                    (false, None) => format!("{caption} \u{b7} on disk").into(),
+                    (true, Some(left)) => left.into(),
+                    (false, Some(left)) => format!("{caption} \u{b7} {left}").into(),
                 }
             } else {
                 caption.into()
             },
             art: episode_art(still, look, i),
             watched,
+            playing: self.state.read(cx).now.is_playing(id, n),
             up_next: facts.next_episode() == Some(n),
             not_downloaded: not_downloaded(facts.in_list, watched, !upcoming, file),
             action: if file {
@@ -649,11 +650,7 @@ impl AnimePage {
             has_file: facts.has_file(n),
             aired: !matches!(facts.aired_at(n), Airing::Upcoming { .. }),
             has_folder: facts.has_folder,
-            resume_at: self
-                .state
-                .read(cx)
-                .resume_position(id, n)
-                .and_then(resume_from),
+            resume_at: self.state.read(cx).resumes_at(id, n),
         };
         self.episode_menu(theme, spec, position, cx)
     }
@@ -871,7 +868,28 @@ impl AnimePage {
                     .into_any_element(),
             );
         }
-        let rows = join_sections(vec![actions, folder], || {
+        let mut danger: Vec<AnyElement> = Vec::new();
+        if has_file
+            && let Some(path) = self
+                .state
+                .read(cx)
+                .library()
+                .and_then(|l| l.find_episode(id, n))
+                .map(std::path::Path::to_path_buf)
+        {
+            danger.push(
+                menu_row_danger(theme)
+                    .id("ep-menu-delete-file")
+                    .child(icon(Icon::Trash).size(px(14.0)))
+                    .child("Delete file\u{2026}")
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        close(this);
+                        cx.emit(AnimePageEvent::DeleteFile(path.clone()));
+                    }))
+                    .into_any_element(),
+            );
+        }
+        let rows = join_sections(vec![actions, folder, danger], || {
             menu_separator().into_any_element()
         });
         if rows.is_empty() {
@@ -1277,11 +1295,6 @@ fn episode_art(still: Option<gpui::ImageSource>, look: &GridLook, i: usize) -> E
         },
         (None, None) => EpisodeArt::Empty,
     }
-}
-
-/// Where a click resumes a saved position (the file check happens when it plays).
-fn resume_from(p: seiton_store::EpisodePosition) -> Option<f64> {
-    seiton_player::resume::start_at(p.position_secs, 0, 0)
 }
 
 /// "Episodes 1105–1128" and its counts, for a chip or minimap segment.

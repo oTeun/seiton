@@ -476,6 +476,20 @@ pub struct TorrentPreview {
     pub torrent: ProviderTorrent,
     /// None = batch or unknown episode.
     pub episode: Option<u32>,
+    /// First and last episode inside, in this anime's own numbers, when the release was
+    /// identified as this anime.
+    pub range: Option<(u32, u32)>,
+}
+
+impl TorrentPreview {
+    /// Every episode inside is in `available`. False while that is unknown: `episode` can be the
+    /// number of another season, so only `range` counts.
+    pub fn all_in(&self, available: &[u32]) -> bool {
+        self.range
+            // A batch with one number: the rest of what it holds is unknown.
+            .filter(|(first, last)| !self.torrent.is_batch || first < last)
+            .is_some_and(|(first, last)| (first..=last).all(|n| available.contains(&n)))
+    }
 }
 
 /// `is_probably_same_episode`.
@@ -509,6 +523,7 @@ pub fn preview(
         return TorrentPreview {
             torrent: t,
             episode: None,
+            range: None,
         };
     }
     if t.episode_number == -1 && parsed.episode_numbers.len() == 1 {
@@ -532,17 +547,20 @@ pub fn preview(
             return TorrentPreview {
                 torrent: t,
                 episode: Some(requested_episode),
+                range: None,
             };
         }
         return TorrentPreview {
             torrent: t,
             episode: None,
+            range: None,
         };
     }
     let ep = (t.episode_number > 0).then_some(t.episode_number as u32);
     TorrentPreview {
         torrent: t,
         episode: ep,
+        range: None,
     }
 }
 
@@ -838,6 +856,31 @@ mod tests {
         );
         assert_eq!(r[2].seeders, 10);
         assert_eq!(r[0].distance, 0);
+    }
+
+    #[test]
+    fn on_disk_only_when_every_episode_is_known_and_there() {
+        let p = |is_batch, episode, range| TorrentPreview {
+            torrent: ProviderTorrent {
+                is_batch,
+                ..Default::default()
+            },
+            episode,
+            range,
+        };
+        let disk = [1, 2, 3];
+        assert!(p(false, None, Some((2, 2))).all_in(&disk));
+        assert!(!p(false, None, Some((4, 4))).all_in(&disk));
+        // Season 1's "- 03" in a search for season 2: not identified as this anime.
+        assert!(!p(false, Some(3), None).all_in(&disk));
+        // Season 2's "- 15", which is its episode 3.
+        assert!(p(false, Some(15), Some((3, 3))).all_in(&disk));
+        assert!(p(true, None, Some((1, 3))).all_in(&disk));
+        assert!(!p(true, None, Some((1, 4))).all_in(&disk));
+        // Unknown contents.
+        assert!(!p(true, None, None).all_in(&disk));
+        assert!(!p(true, None, Some((3, 3))).all_in(&disk));
+        assert!(!p(false, None, None).all_in(&disk));
     }
 
     #[test]

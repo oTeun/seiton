@@ -55,7 +55,6 @@ pub fn matches_local(a: &Anime, p: &SearchParams, needle: &str) -> bool {
         && (p.statuses.is_empty() || a.status.is_some_and(|s| p.statuses.contains(&s)))
         && p.year.is_none_or(|y| a.season_year == Some(y))
         && p.season.is_none_or(|s| a.season == Some(s))
-        && p.adult.is_none_or(|adult| a.is_adult == adult)
         && p.min_score
             .filter(|m| *m > 0)
             .is_none_or(|m| a.average_score.is_some_and(|s| s >= m))
@@ -122,23 +121,29 @@ pub fn sort_local(anime: &mut [Anime], p: &SearchParams, needle: &str) {
 }
 
 impl SyncService {
-    /// Remote search with offline fallback (SRCH-01, SRCH-06).
-    pub async fn search(&self, params: &SearchParams) -> Result<SearchOutcome> {
-        // SYNC-12: the adult filter follows the setting, whatever the caller asked.
+    /// Remote search with offline fallback (SRCH-01, SRCH-06). A fresh cached answer (search
+    /// TTL) spares AniList the request, unless `force`d.
+    pub async fn search(&self, params: &SearchParams, force: bool) -> Result<SearchOutcome> {
+        // SYNC-12: adult anime follow the setting, whatever the caller asked.
         let show_adult = self.state().config.show_adult;
         let mut params = params.clone();
         params.adult = (!show_adult).then_some(false);
-        let mut out = self.search_inner(&params).await?;
+        let mut out = self.search_inner(&params, force).await?;
         if !show_adult {
             out.anime.retain(|a| !a.is_nsfw());
         }
         Ok(out)
     }
 
-    async fn search_inner(&self, params: &SearchParams) -> Result<SearchOutcome> {
+    async fn search_inner(&self, params: &SearchParams, force: bool) -> Result<SearchOutcome> {
         let store = self.store();
         let key = search_key(params);
-        if self.is_online() {
+        let ttl = self.state().config.ttls.search_secs;
+        let fresh = !force
+            && store
+                .search_cache_get(&key)?
+                .is_some_and(|c| !is_stale(c.fetched_at, ttl, self.now()));
+        if self.is_online() && !fresh {
             match self.inner.api.search(params.clone()).await {
                 Ok(page) => {
                     self.note_success();
@@ -167,6 +172,14 @@ impl SyncService {
                 .iter()
                 .filter_map(|id| found.iter().find(|a| a.id == *id).cloned())
                 .collect();
+            if self.is_online() {
+                return Ok(SearchOutcome {
+                    anime,
+                    source: SearchSource::Remote,
+                    // The cache does not say; a full page has a next one.
+                    has_next_page: c.ids.len() >= params.per_page as usize,
+                });
+            }
             // "Load more" keeps working offline through the pages fetched before.
             let next = SearchParams {
                 page: params.page.max(1) + 1,
@@ -194,6 +207,7 @@ impl SyncService {
 
     /// Local-only title search (SRCH-05, and the SRCH-06 offline fallback): every anime stored
     /// on this computer (list entries and cached metadata) that matches the query, never paged.
+    /// Adult anime follow the setting (SYNC-12), not `params`.
     pub fn search_local(&self, params: &SearchParams) -> Result<SearchOutcome> {
         let needle = params
             .text
@@ -201,11 +215,12 @@ impl SyncService {
             .unwrap_or_default()
             .trim()
             .to_lowercase();
+        let show_adult = self.state().config.show_adult;
         let mut anime: Vec<Anime> = self
             .store()
             .all_anime()?
             .into_iter()
-            .filter(|a| matches_local(a, params, &needle))
+            .filter(|a| (show_adult || !a.is_nsfw()) && matches_local(a, params, &needle))
             .collect();
         sort_local(&mut anime, params, &needle);
         Ok(SearchOutcome {
@@ -539,7 +554,6 @@ mod tests {
             genres: vec!["fantasy".into(), "Adventure".into()],
             tags: vec!["elf".into()],
             min_score: Some(90),
-            adult: Some(false),
             ..Default::default()
         };
         assert!(matches_local(&a, &p, ""));

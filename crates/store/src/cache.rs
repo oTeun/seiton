@@ -1,17 +1,15 @@
-//! Cache policy: TTLs per kind (DATA-10), sizes and clearing per kind (DATA-07).
-//! Clearing never touches the update queue, list entries or per-anime user settings.
+//! Cache policy: TTLs per kind (DATA-10), the total size and clearing (DATA-07). Clearing
+//! never touches the update queue, the history, list entries or per-anime user settings.
 
 use crate::db::Store;
 use crate::error::Result;
-use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
 const HOUR: i64 = 3600;
 const DAY: i64 = 24 * HOUR;
 
 /// Time-to-live in seconds per cache kind (stale-while-revalidate: stale data is still shown).
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(default)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CacheTtls {
     pub metadata_airing_secs: i64,
     pub metadata_finished_secs: i64,
@@ -49,60 +47,57 @@ pub enum CacheKind {
     Search,
     Schedule,
     Mapping,
-    History,
 }
 
 impl CacheKind {
-    pub const ALL: [CacheKind; 6] = [
-        CacheKind::Images,
+    /// Images last: when another kind fails, their files are still known.
+    pub const ALL: [CacheKind; 5] = [
         CacheKind::Metadata,
         CacheKind::Search,
         CacheKind::Schedule,
         CacheKind::Mapping,
-        CacheKind::History,
+        CacheKind::Images,
     ];
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct CacheSize {
-    pub rows: u64,
-    /// Approximate payload bytes (JSON size for DB kinds, file size for images).
-    pub bytes: u64,
-}
+/// Cached anime nothing but the cache needs. The list, the history, queued edits and the files
+/// on disk take their titles from the others, and offline they could not be fetched again.
+/// Unrecognized files have no `media_id`: one NULL would make `NOT IN` match nothing.
+const UNUSED_ANIME: &str = "id NOT IN (SELECT anime_id FROM list_entry
+     UNION SELECT anime_id FROM history UNION SELECT anime_id FROM update_queue
+     UNION SELECT media_id FROM local_file WHERE media_id IS NOT NULL)";
 
 impl Store {
-    pub fn cache_size(&self, kind: CacheKind) -> Result<CacheSize> {
-        let sql = match kind {
-            CacheKind::Images => "SELECT COUNT(*), COALESCE(SUM(bytes),0) FROM image_meta",
-            CacheKind::Metadata => "SELECT COUNT(*), COALESCE(SUM(LENGTH(data)),0) FROM anime",
-            CacheKind::Search => {
-                "SELECT COUNT(*), COALESCE(SUM(LENGTH(key)+LENGTH(ids)),0) FROM search_cache"
-            }
-            CacheKind::Schedule => "SELECT COUNT(*), COUNT(*) * 24 FROM airing",
-            CacheKind::Mapping => "SELECT COUNT(*), COALESCE(SUM(LENGTH(data)),0) FROM mapping",
-            CacheKind::History => {
-                "SELECT COUNT(*), COALESCE(SUM(LENGTH(details)+32),0) FROM history"
-            }
-        };
+    /// Approximate bytes [`Store::clear_caches`] frees: JSON size for the DB kinds, file size
+    /// for images.
+    pub fn cache_bytes(&self) -> Result<u64> {
         self.read(|c| {
-            Ok(c.query_row(sql, [], |r| {
-                Ok(CacheSize {
-                    rows: r.get(0)?,
-                    bytes: r.get(1)?,
-                })
-            })?)
+            Ok(c.query_row(
+                &format!(
+                    "SELECT (SELECT COALESCE(SUM(bytes),0) FROM image_meta)
+                     + (SELECT COALESCE(SUM(LENGTH(data)),0) FROM anime WHERE {UNUSED_ANIME})
+                     + (SELECT COALESCE(SUM(LENGTH(key)+LENGTH(ids)),0) FROM search_cache)
+                     + (SELECT COUNT(*) * 24 FROM airing)
+                     + (SELECT COALESCE(SUM(LENGTH(data)),0) FROM mapping)"
+                ),
+                [],
+                |r| r.get(0),
+            )?)
         })
     }
 
-    pub fn cache_sizes(&self) -> Result<Vec<(CacheKind, CacheSize)>> {
-        CacheKind::ALL
-            .iter()
-            .map(|&k| Ok((k, self.cache_size(k)?)))
-            .collect()
+    /// Clear every cache kind. Returns the image files the caller should delete.
+    pub fn clear_caches(&self) -> Result<Vec<PathBuf>> {
+        let mut files = Vec::new();
+        for kind in CacheKind::ALL {
+            files.extend(self.clear_cache(kind)?);
+        }
+        Ok(files)
     }
 
     /// Clear one cache kind. Returns the image files the caller should delete for `Images`
-    /// (empty otherwise). Metadata for anime with a queued edit is kept.
+    /// (empty otherwise). Metadata the list, the history, a queued edit or a file on disk
+    /// needs is kept.
     pub fn clear_cache(&self, kind: CacheKind) -> Result<Vec<PathBuf>> {
         let out = self.write(|tx| {
             let mut files = Vec::new();
@@ -116,10 +111,7 @@ impl Store {
                     tx.execute("DELETE FROM image_meta", [])?;
                 }
                 CacheKind::Metadata => {
-                    tx.execute(
-                        "DELETE FROM anime WHERE id NOT IN (SELECT anime_id FROM update_queue)",
-                        [],
-                    )?;
+                    tx.execute(&format!("DELETE FROM anime WHERE {UNUSED_ANIME}"), [])?;
                 }
                 CacheKind::Search => {
                     tx.execute("DELETE FROM search_cache", [])?;
@@ -129,9 +121,6 @@ impl Store {
                 }
                 CacheKind::Mapping => {
                     tx.execute("DELETE FROM mapping", [])?;
-                }
-                CacheKind::History => {
-                    tx.execute("DELETE FROM history", [])?;
                 }
             }
             Ok(files)

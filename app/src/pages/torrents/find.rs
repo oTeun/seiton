@@ -24,6 +24,7 @@ use seiton_torrent::search::{
 use seiton_torrent::{SearchRequest, SearchResponse};
 use seiton_ui::badge::{badge, badge_accent, badge_success, notice_chip};
 use seiton_ui::button::{btn_ghost, btn_primary, btn_primary_enabled, icon_button};
+use seiton_ui::cut_text::cut_text;
 use seiton_ui::dialog::{dialog_card, dialog_title, modal_dismissable, text_tooltip};
 use seiton_ui::icons::{Icon, icon};
 use seiton_ui::theme::{Theme, layout, wash};
@@ -142,7 +143,7 @@ fn provider_segment(theme: &Theme, label: SharedString, open: bool) -> gpui::Div
         .text_size(ui_size(layout::TEXT_BODY))
         .text_color(theme.text)
         .cursor_pointer()
-        .child(div().min_w_0().truncate().child(label))
+        .child(div().min_w_0().truncate().child(cut_text(label)))
         .child(
             icon(Icon::ChevronDown)
                 .size(px(14.0))
@@ -627,6 +628,7 @@ impl TorrentsPage {
         let theme = Theme::of(cx).clone();
         let d = self.ui.find.as_ref()?;
         let sources = self.search_sources(cx);
+        let on_disk = self.state.read(cx).available_episodes(d.media_id);
         let open = self.ui.open.as_deref();
         let viewport = window.viewport_size();
         // Sections split by hairlines (design: header, search, footer), not boxes in boxes.
@@ -645,7 +647,7 @@ impl TorrentsPage {
                     .py(px(layout::SPACE_LG))
                     .child(query_row(&theme, d, &sources, open, cx))
                     .child(filter_row(&theme, d, &sources, cx))
-                    .child(results_well(&theme, d, &sources, cx)),
+                    .child(results_well(&theme, d, &sources, &on_disk, cx)),
             )
             .child(
                 section(&theme)
@@ -723,11 +725,13 @@ fn drawer_header(theme: &Theme, d: &FindDrawer, cx: &mut Context<TorrentsPage>) 
                 .gap(px(6.0))
                 .child(dialog_title(theme, "Find torrents").flex_none())
                 .child(
-                    dialog_title(theme, format!("· {}", d.title))
+                    div()
                         .min_w_0()
                         .truncate()
+                        .text_size(ui_size(layout::TEXT_TITLE))
                         .font_weight(gpui::FontWeight::MEDIUM)
-                        .text_color(theme.text_muted),
+                        .text_color(theme.text_muted)
+                        .child(cut_text(format!("· {}", d.title)).tip(d.title.clone())),
                 ),
         )
         .child(
@@ -1001,6 +1005,7 @@ fn results_well(
     theme: &Theme,
     d: &FindDrawer,
     sources: &[SearchSource],
+    on_disk: &[u32],
     cx: &mut Context<TorrentsPage>,
 ) -> gpui::Div {
     let selected_keys: Vec<String> = d
@@ -1013,7 +1018,7 @@ fn results_well(
         .flex_col()
         .children(d.results.iter().enumerate().map(|(i, p)| {
             let on = selected_keys.contains(&selection_key(&p.torrent));
-            result_row(theme, i, p, on, cx)
+            result_row(theme, i, p, on, p.all_in(on_disk), cx)
         }));
     let empty = (!d.loading && d.error.is_none() && d.results.is_empty())
         .then(|| no_results(theme, d, sources, cx));
@@ -1099,12 +1104,14 @@ fn search_status(theme: &Theme, d: &FindDrawer, provider_name: &str) -> AnyEleme
     }
 }
 
-/// One result: checkbox, name, group, size and date, badges and seeders.
+/// One result: checkbox, name, group, size and date, badges and seeders. `have`: every episode
+/// in it is on disk already, so it is dimmed.
 fn result_row(
     theme: &Theme,
     i: usize,
     p: &TorrentPreview,
     on: bool,
+    have: bool,
     cx: &mut Context<TorrentsPage>,
 ) -> gpui::Stateful<gpui::Div> {
     let t = &p.torrent;
@@ -1130,11 +1137,12 @@ fn result_row(
                 .min_w_0()
                 .flex()
                 .flex_col()
+                .when(have, |el| el.opacity(0.5))
                 .child(
                     div()
                         .truncate()
                         .text_size(ui_size(layout::TEXT_SMALL))
-                        .child(SharedString::from(t.name.clone())),
+                        .child(cut_text(t.name.clone())),
                 )
                 .child(caption(
                     theme,
@@ -1149,8 +1157,8 @@ fn result_row(
                     .join(" · "),
                 )),
         )
-        .child(result_badges(theme, i, p))
-        .child(seeders_badge(theme, t.seeders))
+        .child(result_badges(theme, i, p).when(have, |el| el.opacity(0.5)))
+        .child(seeders_badge(theme, t.seeders).when(have, |el| el.opacity(0.5)))
         .on_click(cx.listener(move |this, _, _, cx| {
             if let Some(d) = this.ui.find.as_mut() {
                 toggle_selected(&mut d.selected, &pick);
@@ -1400,7 +1408,7 @@ fn file_row(
                 .min_w_0()
                 .truncate()
                 .text_size(ui_size(layout::TEXT_SMALL))
-                .child(SharedString::from(file.path.clone())),
+                .child(cut_text(file.path.clone())),
         )
         .child(caption(theme, seiton_torrent::util::format_size(file.size)))
         .on_click(cx.listener(move |this, _, _, cx| {
@@ -1510,10 +1518,11 @@ fn selected_row(
     i: usize,
     p: &TorrentPreview,
     cx: &mut Context<TorrentsPage>,
-) -> gpui::Div {
+) -> gpui::Stateful<gpui::Div> {
     let t = &p.torrent;
     let pick = p.clone();
     div()
+        .id(("find-sel", i))
         .flex()
         .flex_row()
         .items_center()
@@ -1526,7 +1535,7 @@ fn selected_row(
                 .min_w_0()
                 .truncate()
                 .text_size(ui_size(layout::TEXT_SMALL))
-                .child(SharedString::from(t.name.clone())),
+                .child(cut_text(t.name.clone())),
         )
         .child(caption(theme, t.formatted_size.clone()))
         .child(
@@ -1708,6 +1717,7 @@ mod tests {
         TorrentPreview {
             torrent: t,
             episode: None,
+            range: None,
         }
     }
 

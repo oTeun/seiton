@@ -1,6 +1,6 @@
 //! Season browsing (SEAS-02/05): every anime of one AniList season, fetched page by page and
 //! cached (the ids under a `season:` search-cache key, the metadata in the anime table) so
-//! the Seasons page renders offline. Results are reviewed like Taiga v1's
+//! Browse renders offline. Results are reviewed like Taiga v1's
 //! `SeasonDatabase::Review`: NSFW titles and titles whose start date lies outside the season
 //! are dropped, and cached anime that start in the season (list entries, earlier searches)
 //! are added.

@@ -66,12 +66,7 @@ impl TorrentService {
         source: &FeedSource,
         known: &[TorrentItem],
     ) -> (Vec<TorrentItem>, usize) {
-        let s = self.settings_snapshot();
-        let Some(template) = source
-            .search_url
-            .clone()
-            .filter(|t| s.automatic.group_searches && t.contains("%title%"))
-        else {
+        let Some(template) = source.search_url.clone().filter(|t| t.contains("%title%")) else {
             return (Vec::new(), 0);
         };
         let mut keys: HashSet<String> = known.iter().map(|i| i.key.clone()).collect();
@@ -140,7 +135,7 @@ impl TorrentService {
         let filters = self.filters();
         let now = self.now();
         if !s.automatic.enabled {
-            if !manual && s.automatic.notify {
+            if !manual {
                 self.notify_new(feed, lookup);
             }
             let summary = summarize(&feed.items, None, &[], &filters, lookup, searches, now);
@@ -196,9 +191,7 @@ impl TorrentService {
         summary
             .waiting
             .retain(|(t, _)| !summary.downloaded.contains(t));
-        if s.automatic.notify
-            && let Some(n) = notify::automatic_downloads(&summary.downloaded, summary.held)
-        {
+        if let Some(n) = notify::automatic_downloads(&summary.downloaded, summary.held) {
             self.emit(TorrentEvent::Notify(n));
         }
         self.save_summary(summary);
@@ -246,7 +239,7 @@ impl TorrentService {
                 }
             }
         }
-        sort_for_download(&mut items, &self.settings_snapshot().download);
+        sort_for_download(&mut items);
         let titles = items.iter().map(|it| episode_title(it, lookup)).collect();
         self.enqueue_examined_with(&items, DownloadOrigin::FilterAuto, lookup);
         if !p.steps.is_empty() {
@@ -310,9 +303,7 @@ impl TorrentService {
             summary.held |= held;
             self.save_summary(summary);
         }
-        if self.settings_snapshot().automatic.notify
-            && let Some(n) = notify::automatic_downloads(&titles, held)
-        {
+        if let Some(n) = notify::automatic_downloads(&titles, held) {
             self.emit(TorrentEvent::Notify(n));
         }
     }

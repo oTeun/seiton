@@ -6,6 +6,7 @@ use gpui::{
     prelude::FluentBuilder as _, px,
 };
 use gpui_base::input::{InputEvent, InputState};
+use seiton_ui::cut_text::cut_text;
 use seiton_ui::icons::{Icon, icon};
 use seiton_ui::input::text_input;
 use seiton_ui::menu::{popover_card, select_row, select_trigger};
@@ -42,7 +43,7 @@ pub(crate) fn caption(theme: &Theme, text: impl Into<SharedString>) -> Div {
     div()
         .text_size(ui_size(layout::TEXT_SMALL))
         .text_color(theme.text_muted)
-        .child(text.into())
+        .child(cut_text(text))
 }
 
 /// A small rounded state label; `color` tints text and fill (redesign: state on the right).

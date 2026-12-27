@@ -123,7 +123,7 @@ async fn nothing_is_contacted_until_a_feed_is_chosen() {
     let mut s = svc.settings();
     s.discovery.source_id = "nyaa".into();
     svc.set_settings(s);
-    assert_eq!(svc.feed_search_source().unwrap().0.id, "nyaa");
+    assert_eq!(svc.feed_search_source().unwrap().id, "nyaa");
     assert!(svc.next_check_at().is_some());
     svc.check_feed(false).await;
     assert!(requests.load(std::sync::atomic::Ordering::SeqCst) > 0);
@@ -178,6 +178,36 @@ async fn check_notify_download() {
     assert_eq!(svc.archive().len(), 1);
     svc.reexamine();
     assert_eq!(svc.feed().items[0].state, ItemState::DiscardedNormal);
+}
+
+/// Settings > Clear cache: the feeds and searches go; the archive, the queue and the `.torrent`
+/// file of a download stay.
+#[tokio::test(start_paused = true)]
+async fn clearing_the_cache_keeps_the_archive_and_torrent_files() {
+    let dir = tempfile::tempdir().unwrap();
+    let (svc, _rx) = service(
+        store(),
+        http(),
+        Arc::new(FakeLauncher::default()),
+        dir.path(),
+    );
+    let mut s = svc.settings();
+    s.download.client = ClientKind::External;
+    svc.set_settings(s);
+    svc.startup();
+    svc.check_feed(false).await;
+    svc.download_marked();
+    svc.process_downloads().await;
+    let (archive, downloads) = (svc.archive(), svc.downloads());
+    let file = downloads[0].torrent_file.clone().unwrap();
+    assert!(svc.cache_bytes() > 0);
+
+    svc.clear_cache();
+    assert_eq!(svc.cache_bytes(), 0);
+    assert_eq!(archive.len(), 1);
+    assert_eq!(svc.archive(), archive);
+    assert_eq!(svc.downloads(), downloads);
+    assert!(file.is_file());
 }
 
 /// 8.11 (#165): with automatic downloads on, a check downloads what the filters select, once.
@@ -851,10 +881,9 @@ fn feed_search_query_follows_the_feed_source() {
         },
         fresh: false,
     };
-    let set = |source: &str, url_override: &str| {
+    let set = |source: &str| {
         let mut s = svc.settings();
         s.discovery.search_source_id = source.into();
-        s.discovery.search_url_override = url_override.into();
         svc.set_settings(s);
     };
 
@@ -868,13 +897,11 @@ fn feed_search_query_follows_the_feed_source() {
     assert_eq!(svc.feed_search_query(&req(false, " Frieren ")), "Frieren");
 
     // AnimeTosho has no OR operator: plain terms.
-    set("animetosho", "");
+    set("animetosho");
     assert_eq!(svc.feed_search_query(&req(true, "")), "sousou frieren 07");
 
-    // A search URL override has an unknown syntax; SubsPlease filters locally.
-    set("nyaa", "https://example.org/rss?q=%title%");
-    assert_eq!(svc.feed_search_query(&req(true, "")), "Sousou no Frieren");
-    set("subsplease", "");
+    // SubsPlease filters locally.
+    set("subsplease");
     assert_eq!(svc.feed_search_query(&req(true, "")), "Sousou no Frieren");
 }
 

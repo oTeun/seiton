@@ -8,14 +8,15 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use gpui::{
-    AnyElement, AnyView, App, AppContext as _, Bounds, Context, Div, ElementId, EmptyView, Hsla,
-    ImageSource, InteractiveElement as _, IntoElement, ParentElement as _, Pixels, Render,
+    AnyElement, AnyView, App, AppContext as _, Bounds, Context, Div, ElementId, Empty, EmptyView,
+    Hsla, ImageSource, InteractiveElement as _, IntoElement, ParentElement as _, Pixels, Render,
     SharedString, Stateful, StatefulInteractiveElement as _, Styled as _, Window, anchored, canvas,
     div, linear_color_stop, linear_gradient, point, prelude::FluentBuilder as _, px,
 };
 use seiton_core::preview::Preview;
 use seiton_core::{AnimeId, ListGroup, ScoreFormat};
 
+use crate::cut_text::cut_text;
 use crate::focus::ring;
 use crate::frost::frosted;
 use crate::hover::blend;
@@ -35,8 +36,8 @@ pub const CARD_W: f32 = 140.0;
 pub const ROW_THUMB_W: f32 = 30.0;
 /// Height of a table row: the cover, the title and a second line.
 pub const ROW_H: f32 = 60.0;
-/// Width of a details tile and of its cover.
-pub const DETAILS_W: f32 = 420.0;
+/// Least width of a details tile (a line's tiles share its width), and the width of its cover.
+pub const DETAILS_W: f32 = 360.0;
 pub const DETAILS_POSTER_W: f32 = 84.0;
 /// Width of the checkbox column of a row.
 pub const CHECK_W: f32 = 28.0;
@@ -144,7 +145,7 @@ pub struct RowSlots {
     pub title_tip: Option<SharedString>,
 }
 
-/// The wide Seasons tile (SEAS-04): cover, title, facts, synopsis, genres and studio.
+/// The wide details tile (SEAS-04): cover, title, facts, synopsis, genres and studio.
 #[derive(Clone)]
 pub struct AnimeDetailsModel {
     pub id: AnimeId,
@@ -155,7 +156,7 @@ pub struct AnimeDetailsModel {
     pub score: Option<SharedString>,
     /// "TV · 12 eps · Ep 10 · Fri".
     pub meta: SharedString,
-    /// Plain text, already cut to length.
+    /// Plain text; the tile cuts it to two lines.
     pub synopsis: SharedString,
     /// "Action, Drama · Wit Studio".
     pub foot: SharedString,
@@ -659,7 +660,12 @@ pub fn anime_row(theme: &Theme, m: &AnimeRowModel, slots: RowSlots) -> Stateful<
                 .truncate()
                 .font_weight(gpui::FontWeight::MEDIUM)
                 .when(m.playing, |el| el.text_color(theme.accent))
-                .child(m.title.clone()),
+                // A `title_tip` starts with the whole title.
+                .child(if slots.title_tip.is_some() {
+                    m.title.clone().into_any_element()
+                } else {
+                    cut_text(m.title.clone()).into_any_element()
+                }),
         )
         .children(slots.subline)
         .when_some(slots.title_tip, |el, tip| {
@@ -700,10 +706,11 @@ pub fn anime_row(theme: &Theme, m: &AnimeRowModel, slots: RowSlots) -> Stateful<
         .children(slots.cells)
 }
 
-/// The wide details tile (SEAS-04, Seasons' Details view).
+/// The wide details tile (SEAS-04, Browse's Details view).
 pub fn anime_details(
     theme: &Theme,
     m: &AnimeDetailsModel,
+    width: f32,
     check: Option<AnyElement>,
     preview: Option<PreviewFn>,
 ) -> Stateful<Div> {
@@ -722,8 +729,9 @@ pub fn anime_details(
                 .font_weight(gpui::FontWeight::SEMIBOLD)
                 .line_height(ui_size(17.0))
                 .max_h(ui_size(34.0))
-                .overflow_hidden()
-                .child(m.title.clone()),
+                .line_clamp(2)
+                .text_ellipsis()
+                .child(cut_text(m.title.clone())),
         );
     if let Some(score) = m.score.clone() {
         top = top.child(
@@ -755,7 +763,7 @@ pub fn anime_details(
                 .text_size(ui_size(layout::TEXT_SMALL))
                 .text_color(theme.text_muted)
                 .truncate()
-                .child(m.meta.clone()),
+                .child(cut_text(m.meta.clone())),
         );
     if !m.synopsis.is_empty() {
         body = body.child(
@@ -764,8 +772,14 @@ pub fn anime_details(
                 .line_height(ui_size(18.0))
                 .max_h(ui_size(36.0))
                 .overflow_hidden()
+                .line_clamp(2)
+                .text_ellipsis()
                 .text_color(theme.text_faint)
-                .child(m.synopsis.clone()),
+                // One paragraph, so the clamp counts wrapped lines only.
+                .child(
+                    cut_text(m.synopsis.split_whitespace().collect::<Vec<_>>().join(" "))
+                        .tip(m.synopsis.clone()),
+                ),
         );
     }
     body = body.child(
@@ -781,7 +795,7 @@ pub fn anime_details(
                     .truncate()
                     .text_size(ui_size(layout::TEXT_SMALL))
                     .text_color(theme.text_faint)
-                    .child(m.foot.clone()),
+                    .child(cut_text(m.foot.clone())),
             )
             .when_some(m.list, |el, g| {
                 el.child(
@@ -821,7 +835,7 @@ pub fn anime_details(
     div()
         .id(item_id(m.key, m.id))
         .group(group)
-        .w(px(DETAILS_W))
+        .w(px(width))
         .flex_none()
         .flex()
         .flex_row()
@@ -853,6 +867,10 @@ pub struct AnimePreview(pub Preview, pub Option<Bounds<Pixels>>);
 
 impl Render for AnimePreview {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // A preview already showing makes way for the menu, like `TextTooltip`.
+        if crate::focus::menu_open(cx) {
+            return Empty.into_any_element();
+        }
         PREVIEW_SEEN.with(|seen| seen.set(Some(Instant::now())));
         let theme = Theme::of(cx);
         let p = &self.0;

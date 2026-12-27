@@ -61,7 +61,7 @@ const CARD_PAD: f32 = 4.0;
 /// Space between a day's rail and its cards.
 const RAIL_INSET: f32 = 12.0;
 /// Upcoming episodes closer than this get the accent countdown.
-const SOON_SECS: i64 = 6 * 3600;
+pub(super) const SOON_SECS: i64 = 6 * 3600;
 const STATUS_MENU: &str = "schedule-status";
 
 /// One airing episode as the page shows it.
@@ -476,6 +476,15 @@ fn behind(episode: u32, progress: u32) -> Option<u32> {
         Some(episode - progress)
     } else {
         None
+    }
+}
+
+/// A card with nothing left to do: a watched episode, or an anime not on the list that aired or
+/// shows in All airing. An aired episode you haven't watched stays bright.
+fn is_quiet(episode: u32, aired: bool, progress: Option<u32>, all: bool) -> bool {
+    match progress {
+        Some(p) => aired && episode <= p,
+        None => aired || all,
     }
 }
 
@@ -1287,7 +1296,6 @@ impl SchedulePage {
             .child(crate::searchbox::filter_field(
                 theme,
                 &self.search_box,
-                false,
                 200.0,
                 |_: &mut Self, _, cx| cx.emit(ScheduleEvent::ClearSearchBox),
                 cx,
@@ -1333,7 +1341,7 @@ impl SchedulePage {
                 seiton_core::format::freshness(fetched, now)
             )
         };
-        // The same freshness pill as Seasons' header, so both pages say "how fresh" alike.
+        // The same freshness pill as Browse's header, so both pages say "how fresh" alike.
         div()
             .id("schedule-refresh")
             .flex_none()
@@ -1657,7 +1665,8 @@ impl SchedulePage {
         let fit = week.fit;
         let aired = slot.at <= now;
         let on_list = slot.entry.is_some();
-        let quiet = aired || (all && !on_list);
+        let progress = slot.entry.map(|(progress, _)| progress);
+        let quiet = is_quiet(slot.episode, aired, progress, all);
         let mut meta = div()
             .flex()
             .flex_row()
@@ -1730,7 +1739,7 @@ impl SchedulePage {
             .when(fit != CardFit::Bare, |el| {
                 el.child(
                     self.slot_poster(theme, slot, COVER_W, cx)
-                        .when(aired, |p| p.opacity(0.65))
+                        .when(aired && quiet, |p| p.opacity(0.65))
                         .when(all && on_list, |p| p.border_2().border_color(theme.accent)),
                 )
             })
@@ -1740,6 +1749,9 @@ impl SchedulePage {
 }
 
 impl ItemHost for SchedulePage {
+    /// Dragging sideways is for moving through the days.
+    const DRAGS_ITEMS: bool = false;
+
     fn app_state(&self) -> &Entity<AppState> {
         &self.state
     }
@@ -1876,9 +1888,9 @@ fn airing_between(
 mod tests {
     use super::{
         COLUMN_GAP, CachedTimeGroup, CardFit, DayRowKind, STATUSES, Slot, airing_anime,
-        airing_between, all_airing_due, all_airing_error, behind, card_fit, layout_day_rows,
-        local_date, local_midnight, relative_airing, status_shown, visible_day_rows, week_bounds,
-        week_layout, week_offset,
+        airing_between, all_airing_due, all_airing_error, behind, card_fit, is_quiet,
+        layout_day_rows, local_date, local_midnight, relative_airing, status_shown,
+        visible_day_rows, week_bounds, week_layout, week_offset,
     };
 
     #[test]
@@ -2020,6 +2032,16 @@ mod tests {
         assert_eq!(card_fit(144.0), CardFit::Above);
         assert_eq!(card_fit(110.0), CardFit::Above);
         assert_eq!(card_fit(96.0), CardFit::Bare);
+    }
+
+    #[test]
+    fn only_watched_or_unlisted_episodes_are_quiet() {
+        assert!(is_quiet(5, true, Some(5), false));
+        assert!(!is_quiet(6, true, Some(5), false));
+        assert!(!is_quiet(6, true, Some(5), true));
+        assert!(!is_quiet(6, false, Some(5), true));
+        assert!(is_quiet(6, true, None, true));
+        assert!(is_quiet(6, false, None, true));
     }
 
     #[test]

@@ -7,11 +7,16 @@ use gpui::{
     IntoElement, MouseButton, MouseDownEvent, ParentElement as _, Render, SharedString,
     StatefulInteractiveElement as _, Styled as _, Window, div, prelude::FluentBuilder as _, px,
 };
-use seiton_core::format::{format_date_range, format_name, format_relative_time, format_season};
+use seiton_core::format::{
+    format_date_range, format_duration_minutes, format_name, format_number, format_relative_time,
+    format_season,
+};
 use seiton_core::preview::compact_count;
 use seiton_core::query::{Sort, SortKey};
-use seiton_core::{Anime, ListGroup, ScoreFormat};
+use seiton_core::score::format_average;
+use seiton_core::{Anime, ListEntry, ListGroup, ScoreFormat};
 use seiton_ui::anime::{CHECK_W, RowSlots, anime_row, checkbox, status_dot};
+use seiton_ui::cut_text::cut_text;
 use seiton_ui::dialog::text_tooltip;
 use seiton_ui::icons::{Icon, icon};
 use seiton_ui::menu::{float, menu_heading, menu_list, popover_card, select_row};
@@ -21,10 +26,11 @@ use seiton_ui::typography::ui_size;
 
 use super::columns::{self, Column};
 use super::page::CollectionPage;
-use super::{Item, PAGE_X, ROW_PL, caps, column_layout};
+use super::{Item, PAGE_X, ROW_PL, column_layout};
 use crate::pages::anime_item::{Collection, ItemHost as _, ItemScope};
 use crate::pages::cards::CardHost as _;
-use crate::pages::list_library::highlight_row;
+use crate::pages::list_library::is_next_available;
+use crate::pages::schedule::SOON_SECS;
 use crate::state::{AppState, Row};
 
 const ROW_GAP: f32 = 24.0;
@@ -98,6 +104,41 @@ fn title_tooltip(title: &str, anime: &Anime, row: Option<&Row>) -> String {
     lines.join("\n")
 }
 
+/// The value of `key` as its column writes it, empty when unknown. Progress and score have
+/// cells of their own.
+pub(super) fn sort_text(
+    key: SortKey,
+    anime: &Anime,
+    entry: Option<&ListEntry>,
+    now: i64,
+) -> String {
+    match key {
+        SortKey::Relevance | SortKey::Title | SortKey::Progress | SortKey::Score => String::new(),
+        SortKey::Duration => format_duration_minutes(anime.duration.unwrap_or(0), ""),
+        SortKey::Rewatches => {
+            entry.map_or_else(String::new, |e| format_number(e.repeat as i64, ""))
+        }
+        SortKey::Average => format_average(anime.average_score, ""),
+        SortKey::Popularity => anime
+            .popularity
+            .filter(|p| *p > 0)
+            .map_or_else(String::new, compact_count),
+        SortKey::Type => anime
+            .format
+            .map_or_else(String::new, |f| format_name(Some(f)).to_string()),
+        SortKey::Season => format_season(&anime.season_info(), ""),
+        SortKey::Episodes => anime
+            .total_episodes()
+            .map_or_else(String::new, |n| n.to_string()),
+        SortKey::Started => entry.map_or_else(String::new, |e| e.started_at.display("")),
+        SortKey::Completed => entry.map_or_else(String::new, |e| e.completed_at.display("")),
+        SortKey::Updated => {
+            entry.map_or_else(String::new, |e| format_relative_time(e.updated_at, now, ""))
+        }
+        SortKey::Notes => entry.map_or_else(String::new, |e| e.notes.trim().to_string()),
+    }
+}
+
 /// The list status cell: a coloured dot, the status and progress where it counts.
 fn list_cell(theme: &Theme, row: Option<&Row>, episodes: Option<u32>) -> Div {
     match row {
@@ -121,7 +162,7 @@ fn list_cell(theme: &Theme, row: Option<&Row>, episodes: Option<u32>) -> Div {
                 .text_size(ui_size(layout::TEXT_SMALL))
                 .text_color(theme.text)
                 .child(status_dot(theme, g, false))
-                .child(div().truncate().child(text))
+                .child(div().truncate().child(cut_text(text)))
         }
         None => div()
             .text_size(ui_size(layout::TEXT_SMALL))
@@ -154,7 +195,7 @@ impl CollectionPage {
         cx: &mut Context<Self>,
     ) -> gpui::Stateful<Div> {
         let sort = self.sort_in_force(c);
-        let caps = caps(c);
+        let caps = self.caps(c);
         let columns = columns::visible(&column_layout(self.state.read(cx), c));
         let select_all = self.select_all_cell(c, theme, cx);
         let title_cell = Self::title_head(c, sort, theme, cx);
@@ -280,7 +321,7 @@ impl CollectionPage {
                 .flex_row()
                 .items_center()
                 .gap(px(4.0))
-                .child(div().truncate().child(label.clone())),
+                .child(div().truncate().child(cut_text(label.clone()))),
             k,
             sort,
             theme,
@@ -389,17 +430,23 @@ impl CollectionPage {
             .overflow_hidden()
             .text_size(ui_size(layout::TEXT_SMALL))
             .text_color(theme.text_faint)
-            .child(div().flex_none().child(what.join(" \u{b7} ")))
+            .child(
+                div()
+                    .min_w_0()
+                    .truncate()
+                    .child(cut_text(what.join(" \u{b7} "))),
+            )
             .when(row.is_some_and(|r| r.entry.status.is_rewatching()), |el| {
                 el.child(seiton_ui::badge::badge_accent(theme, "Rewatching"))
             })
             .when_some(
                 anime.next_airing.filter(|n| n.airing_at > now),
                 |el, next| {
+                    let soon = row.is_some() && next.airing_at - now < SOON_SECS;
                     el.child(
                         div()
                             .flex_none()
-                            .text_color(theme.text_muted)
+                            .text_color(if soon { theme.accent } else { theme.text_muted })
                             .child(format!(
                                 "Ep {} {}",
                                 next.episode,
@@ -441,7 +488,7 @@ impl CollectionPage {
                 Item::Remote(_) => state.row(id).cloned(),
             };
             let subline = Self::row_subline(theme, state, anime, row.as_deref(), now);
-            let ready = row.as_ref().is_some_and(|r| highlight_row(state, r));
+            let ready = row.as_ref().is_some_and(|r| is_next_available(state, r));
             let tip = title_tooltip(&m.title, anime, row.as_deref());
             (row, subline, ready, tip)
         };
@@ -476,8 +523,7 @@ impl CollectionPage {
                             seiton_ui::anime::play_pill(theme, next),
                             "row-play",
                             id,
-                            next,
-                            false,
+                            None,
                             cx,
                         )
                     }))
@@ -510,8 +556,10 @@ impl CollectionPage {
                 .flex_none()
                 .truncate()
                 .text_color(theme.text_muted)
-                .child(t)
-                .when_some(tip, |el, tip| el.tooltip(text_tooltip(tip)))
+                .map(|el| match tip {
+                    Some(tip) => el.child(t).tooltip(text_tooltip(tip)),
+                    None => el.child(cut_text(t)),
+                })
                 .into_any_element()
         };
         let entry = row.map(|r| &r.entry);
@@ -524,41 +572,26 @@ impl CollectionPage {
                 Some(r) => self.score_cell(theme, w, r, cx),
                 None => text("\u{2013}".into(), None),
             },
-            Column::Duration => text(
-                seiton_core::format::format_duration_minutes(
-                    anime.duration.unwrap_or(0),
-                    "\u{2013}",
-                ),
-                None,
-            ),
-            Column::Rewatches => text(
-                entry.map_or("\u{2013}".into(), |e| {
-                    seiton_core::format::format_number(e.repeat as i64, "\u{2013}")
-                }),
-                None,
-            ),
-            Column::Average => text(
-                seiton_core::score::format_average(anime.average_score, "\u{2013}"),
-                None,
-            ),
-            Column::Type => text(
-                anime
-                    .format
-                    .map_or("\u{2013}".into(), |f| format_name(Some(f)).to_string()),
-                None,
-            ),
+            Column::Duration
+            | Column::Rewatches
+            | Column::Average
+            | Column::Type
+            | Column::Started
+            | Column::Completed
+            | Column::Episodes
+            | Column::Popularity => {
+                let value = col.sort_key().map(|k| sort_text(k, anime, entry, now));
+                text(
+                    value
+                        .filter(|v| !v.is_empty())
+                        .unwrap_or_else(|| "\u{2013}".into()),
+                    None,
+                )
+            }
             Column::Season => text(
                 format_season(&anime.season_info(), "\u{2013}"),
                 (!anime.start_date.is_empty())
                     .then(|| format_date_range(&anime.start_date, &anime.end_date, "?")),
-            ),
-            Column::Started => text(
-                entry.map_or("\u{2013}".into(), |e| e.started_at.display("\u{2013}")),
-                None,
-            ),
-            Column::Completed => text(
-                entry.map_or("\u{2013}".into(), |e| e.completed_at.display("\u{2013}")),
-                None,
             ),
             Column::Updated => match entry {
                 Some(e) => {
@@ -591,19 +624,6 @@ impl CollectionPage {
                     tip,
                 )
             }
-            Column::Episodes => text(
-                anime
-                    .total_episodes()
-                    .map_or("\u{2013}".into(), |n| n.to_string()),
-                None,
-            ),
-            Column::Popularity => text(
-                anime
-                    .popularity
-                    .filter(|p| *p > 0)
-                    .map_or("\u{2013}".into(), compact_count),
-                None,
-            ),
             Column::MyList => div()
                 .w(px(w))
                 .flex_none()

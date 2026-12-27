@@ -3,13 +3,13 @@
 //! list update triggers (SET-REC-01..03) are under Playback.
 
 use gpui::{
-    AnyElement, Context, ElementId, Entity, InteractiveElement as _, IntoElement as _,
-    ParentElement as _, PathPromptOptions, SharedString, StatefulInteractiveElement as _,
-    Styled as _, Window, div, prelude::FluentBuilder as _, px,
+    Context, ElementId, Entity, InteractiveElement as _, IntoElement as _, ParentElement as _,
+    PathPromptOptions, SharedString, StatefulInteractiveElement as _, Styled as _, Window, div,
+    prelude::FluentBuilder as _, px,
 };
 use gpui_base::input::InputState;
 use seiton_store::Settings;
-use seiton_store::settings::{DEFAULT_NOTIFY_FORMAT, HydrationRule, MatchRule};
+use seiton_store::settings::{HydrationRule, MatchRule};
 use seiton_ui::badge::notice_chip;
 use seiton_ui::button::{btn_ghost, icon_button};
 use seiton_ui::icons::Icon;
@@ -21,11 +21,9 @@ use super::{SettingsView, bind, validate};
 use crate::shell::Shell;
 use crate::state::AppState;
 
-/// Text fields of the page (and the notification text on Playback).
+/// Text fields of the page.
 pub struct LibraryForm {
-    pub rescan: Entity<InputState>,
     pub min_size: Entity<InputState>,
-    pub notify_format: Entity<InputState>,
     pub rule_pattern: Entity<InputState>,
     pub rule_id: Entity<InputState>,
     pub hyd_pattern: Entity<InputState>,
@@ -40,9 +38,7 @@ impl LibraryForm {
     pub fn new(window: &mut Window, cx: &mut Context<SettingsView>) -> Self {
         let mut f = |p: &str| crate::pages::text_field(window, cx, p);
         let form = Self {
-            rescan: f("30"),
             min_size: f("10"),
-            notify_format: f(DEFAULT_NOTIFY_FORMAT),
             rule_pattern: f("(?i)/Mob Psycho 100/Season 3/"),
             rule_id: f("AniList ID"),
             hyd_pattern: f(r"(?i)Mob Psycho 100 - (\d+)"),
@@ -51,14 +47,6 @@ impl LibraryForm {
             hyd_kind: f("main"),
             error: None,
         };
-        bind(
-            window,
-            cx,
-            "Rescan interval",
-            &form.rescan,
-            |t: &str| validate::number(t, 0, 24 * 60),
-            |this, v, _, cx| this.update_settings(cx, |s| s.library.rescan_minutes = v),
-        );
         bind(
             window,
             cx,
@@ -76,50 +64,13 @@ impl LibraryForm {
                 })
             },
         );
-        bind(
-            window,
-            cx,
-            "Notification text",
-            &form.notify_format,
-            validate::trimmed,
-            |this, v, _, cx| {
-                this.update_settings(cx, |s| {
-                    s.recognition.notify_format = if v.is_empty() {
-                        DEFAULT_NOTIFY_FORMAT.into()
-                    } else {
-                        v
-                    }
-                })
-            },
-        );
         form
     }
 
     pub fn sync_from(&self, s: &Settings, window: &mut Window, cx: &mut Context<SettingsView>) {
-        let set = |e: &Entity<InputState>,
-                   v: String,
-                   window: &mut Window,
-                   cx: &mut Context<SettingsView>| {
-            e.update(cx, |i, cx| i.set_value(v, window, cx));
-        };
-        set(
-            &self.rescan,
-            s.library.rescan_minutes.to_string(),
-            window,
-            cx,
-        );
-        set(
-            &self.min_size,
-            s.library.min_file_size_mb.to_string(),
-            window,
-            cx,
-        );
-        set(
-            &self.notify_format,
-            s.recognition.notify_format.clone(),
-            window,
-            cx,
-        );
+        let min_size = s.library.min_file_size_mb.to_string();
+        self.min_size
+            .update(cx, |i, cx| i.set_value(min_size, window, cx));
     }
 }
 
@@ -165,32 +116,6 @@ fn read(e: &Entity<InputState>, cx: &Context<SettingsView>) -> String {
 }
 
 impl SettingsView {
-    /// A library switch: saves, restarts the folder watcher when needed and refreshes what
-    /// depends on the library.
-    pub(super) fn lib_toggle(
-        &mut self,
-        theme: &Theme,
-        key: &'static str,
-        on: bool,
-        set: fn(&mut Settings, bool),
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        toggle_switch(theme, key, on)
-            .id(ElementId::from(SharedString::from(format!("{key}-switch"))))
-            .on_click(cx.listener(move |this, _, _, cx| {
-                this.state.update(cx, |s, cx| {
-                    set(&mut s.settings, !on);
-                    s.save_settings();
-                    if key == "lib-watch" {
-                        s.restart_watcher(cx);
-                    }
-                    s.data_version += 1;
-                    cx.notify();
-                })
-            }))
-            .into_any_element()
-    }
-
     /// Pick folders and add them to the library.
     fn add_library_folder(&mut self, cx: &mut Context<Self>) {
         pick_library_folders(self.state.clone(), false, cx);
@@ -252,7 +177,7 @@ impl SettingsView {
             folders.map(|f| !checks.available(f)).collect()
         };
         let f = &self.library;
-        let (rescan, min_size) = (f.rescan.clone(), f.min_size.clone());
+        let min_size = f.min_size.clone();
         let (rp, ri) = (f.rule_pattern.clone(), f.rule_id.clone());
         let (hp, hi, he, hk) = (
             f.hyd_pattern.clone(),
@@ -306,37 +231,20 @@ impl SettingsView {
         );
 
         // ---- scanning ----
+        let watching = s.library.watch_folders;
+        let watch = toggle_switch(theme, "lib-watch", watching)
+            .id("lib-watch-switch")
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.state.update(cx, |s, cx| {
+                    s.settings.library.watch_folders = !watching;
+                    s.save_settings();
+                    s.restart_watcher(cx);
+                    cx.notify();
+                })
+            }))
+            .into_any_element();
         let scanning = Section::new("Scanning")
-            .row(
-                theme,
-                "Scan at startup",
-                "",
-                self.lib_toggle(
-                    theme,
-                    "lib-startup",
-                    s.library.scan_at_startup,
-                    |s, v| s.library.scan_at_startup = v,
-                    cx,
-                ),
-            )
-            .row(
-                theme,
-                "Watch folders for changes",
-                "",
-                self.lib_toggle(
-                    theme,
-                    "lib-watch",
-                    s.library.watch_folders,
-                    |s, v| s.library.watch_folders = v,
-                    cx,
-                ),
-            )
-            .row(
-                theme,
-                "Rescan interval (minutes)",
-                "",
-                self.field(theme, &rescan, Some(90.0)).into_any_element(),
-            )
+            .row(theme, "Watch folders for changes", "", watch)
             .row(
                 theme,
                 "Minimum file size (MB)",

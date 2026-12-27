@@ -17,7 +17,7 @@ pub mod queue;
 mod seed;
 pub mod settings;
 
-pub use cache::{CacheKind, CacheSize, CacheTtls, is_stale};
+pub use cache::{CacheKind, CacheTtls, is_stale};
 pub use caches::{
     AiringRow, CachedMapping, CachedSearch, FileAction, ImageMeta, LocalDirRow, LocalFileRow,
 };

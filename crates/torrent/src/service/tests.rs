@@ -1037,7 +1037,7 @@ async fn providers_are_searched_side_by_side() {
         ..FakeHttp::with(Box::new(|req: &HttpRequest| {
             if req.url.contains("nyaa.si") {
                 Some(resp(200, &[], NYAA))
-            } else if req.url.contains("animetosho.org") {
+            } else if req.url.contains("animetosho.net") {
                 Some(resp(200, &[], EMPTY))
             } else {
                 None
@@ -1067,7 +1067,7 @@ async fn providers_are_searched_side_by_side() {
     assert_eq!(r.torrents.len(), 1);
     let urls: Vec<String> = fake.requests().into_iter().map(|r| r.url).collect();
     assert_eq!(urls.len(), 2, "{urls:#?}");
-    assert!(urls[0].contains("nyaa.si") && urls[1].contains("animetosho.org"));
+    assert!(urls[0].contains("nyaa.si") && urls[1].contains("animetosho.net"));
 }
 
 /// A smart search that finds nothing is retried once as the plain title search, flagged
@@ -1136,6 +1136,175 @@ async fn smart_search_falls_back_to_plain_search() {
     );
     let r = svc.search_torrents(req).await.unwrap();
     assert!(!r.broadened);
+    assert_eq!(r.torrents.len(), 1);
+}
+
+fn tosho(titles: &[&str]) -> String {
+    let items: String = titles
+        .iter()
+        .enumerate()
+        .map(|(n, t)| {
+            format!(
+                "<item><title>{t}</title><link>https://animetosho.net/view/{n}</link>\
+                 <enclosure url=\"magnet:?xt=urn:btih:{n:040x}\" length=\"1\"/></item>"
+            )
+        })
+        .collect();
+    format!(
+        "<rss version=\"2.0\"><channel><title>Tosho</title>\
+         <link>https://animetosho.net/</link>{items}</channel></rss>"
+    )
+}
+
+/// The app's part: fetches the mapping of the anime into the store.
+fn fetch_mapping(svc: &TorrentService, store: &Store) {
+    let store = store.clone();
+    svc.set_mapping_fetch(Arc::new(move |id| {
+        let store = store.clone();
+        Box::pin(async move {
+            let mapping = serde_json::json!({
+                "episodes": {"12": {
+                    "episodeNumber": 12, "seasonNumber": 1,
+                    "absoluteEpisodeNumber": 12, "anidbEid": 274441,
+                }},
+                "episodeCount": 28,
+                "mappings": {"anidb_id": 17617, "thetvdb_id": 424536},
+            });
+            store.mapping_put(id, &mapping, 0).unwrap();
+        })
+    }));
+}
+
+fn episode_search(provider: &str) -> SearchRequest {
+    SearchRequest {
+        media_id: AnimeId(154587),
+        providers: vec![provider.into()],
+        smart: true,
+        options: SmartSearchOptions {
+            episode_number: 12,
+            ..Default::default()
+        },
+        fresh: true,
+    }
+}
+
+/// #460: AnimeTosho is asked for the episode by its id. The name of a result only has a veto.
+#[tokio::test(start_paused = true)]
+async fn animetosho_is_searched_by_episode_id() {
+    let dir = tempfile::tempdir().unwrap();
+    let fake = Arc::new(FakeHttp::with(Box::new(|req: &HttpRequest| {
+        let body = tosho(&[
+            "[G] Sousou no Frieren - 12 (1080p)",
+            "[G] Zzyzx Quux - 40 (1080p)",
+            "[G] Sousou no Frieren - 04 (1080p)",
+            "[G] Zzyzx Quux (01-28) (1080p)",
+        ]);
+        req.url
+            .contains("eid=274441")
+            .then(|| resp(200, &[], &body))
+    })));
+    let store = store();
+    let launcher = Arc::new(FakeLauncher::default());
+    let (svc, _rx) = service(store.clone(), fake.clone(), launcher, dir.path());
+    fetch_mapping(&svc, &store);
+    let r = svc
+        .search_torrents(episode_search("animetosho"))
+        .await
+        .unwrap();
+    let urls: Vec<String> = fake.requests().into_iter().map(|r| r.url).collect();
+    assert_eq!(
+        urls,
+        ["https://feed.animetosho.net/rss2?magnet_only=1&eid=274441"]
+    );
+    let of = |name: &str| {
+        let p = r.torrents.iter().find(|p| p.torrent.name.contains(name));
+        let p = p.unwrap();
+        (p.torrent.confirmed, p.episode, p.range)
+    };
+    assert_eq!(of("Frieren - 12"), (true, Some(12), Some((12, 12))));
+    // Nothing in the name can be placed: the site knows.
+    assert_eq!(of("Quux - 40"), (true, Some(12), Some((12, 12))));
+    // Clearly another episode, filed wrongly.
+    let wrong = of("Frieren - 04");
+    assert!(!wrong.0 && wrong.2 == Some((4, 4)), "{wrong:?}");
+    // More than the one episode.
+    assert_eq!(of("(01-28)"), (false, None, None));
+}
+
+/// Without results for the id, and where an id says nothing, the title is searched.
+#[tokio::test(start_paused = true)]
+async fn the_title_is_searched_when_the_episode_id_finds_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let fake = Arc::new(FakeHttp::with(Box::new(|req: &HttpRequest| {
+        if req.url.contains("eid=") {
+            // The site fails on it: not a failed search.
+            return Some(resp(500, &[], ""));
+        }
+        let body = tosho(&[
+            "[G] Sousou no Frieren - 12 (1080p)",
+            "[G] Zzyzx Quux - 40 (1080p)",
+        ]);
+        Some(resp(200, &[], &body))
+    })));
+    let store = store();
+    let launcher = Arc::new(FakeLauncher::default());
+    let (svc, _rx) = service(store.clone(), fake.clone(), launcher, dir.path());
+    let by_id = |from: usize| -> Vec<bool> {
+        let requests = fake.requests();
+        let urls = requests[from..].iter().map(|r| &r.url);
+        urls.map(|u| u.contains("eid=")).collect()
+    };
+    // No mapping yet.
+    let req = episode_search("animetosho");
+    svc.search_torrents(req.clone()).await.unwrap();
+    assert_eq!(by_id(0), [false]);
+
+    fetch_mapping(&svc, &store);
+    let r = svc.search_torrents(req.clone()).await.unwrap();
+    assert_eq!(by_id(1), [true, false]);
+    // Found by title, so a name that cannot be placed stays unconfirmed.
+    let confirmed: Vec<_> = r.torrents.iter().filter(|p| p.torrent.confirmed).collect();
+    assert_eq!(confirmed.len(), 1);
+    assert!(confirmed[0].torrent.name.contains("Frieren - 12"));
+
+    // A batch, and a title the user typed.
+    let mut batch = req.clone();
+    batch.options.batch = true;
+    svc.search_torrents(batch).await.unwrap();
+    let mut typed = req;
+    typed.options.query = "Frieren".into();
+    svc.search_torrents(typed).await.unwrap();
+    assert_eq!(by_id(3), [false, false]);
+}
+
+/// NekoBT files releases under the TVDB series; the episode is part of the name.
+#[tokio::test(start_paused = true)]
+async fn nekobt_is_searched_by_series_too() {
+    let dir = tempfile::tempdir().unwrap();
+    let fake = Arc::new(FakeHttp::with(Box::new(|_: &HttpRequest| {
+        Some(resp(200, &[], &tosho(&[])))
+    })));
+    let store = store();
+    let launcher = Arc::new(FakeLauncher::default());
+    let (svc, _rx) = service(store.clone(), fake.clone(), launcher, dir.path());
+    fetch_mapping(&svc, &store);
+    svc.search_torrents(episode_search("nekobt")).await.unwrap();
+    let urls: Vec<String> = fake.requests().into_iter().map(|r| r.url).collect();
+    assert_eq!(
+        urls[0],
+        "https://nekobt.to/api/torznab/api?t=tvsearch&limit=100&tvdbid=424536&q=S01E12"
+    );
+    assert!(urls[1].contains("t=search"), "{urls:#?}");
+}
+
+/// A mapping that does not come in time does not hold up the search.
+#[tokio::test(start_paused = true)]
+async fn a_search_does_not_wait_forever_for_the_mapping() {
+    let dir = tempfile::tempdir().unwrap();
+    let launcher = Arc::new(FakeLauncher::default());
+    let (svc, _rx) = service(store(), http(), launcher, dir.path());
+    svc.set_mapping_fetch(Arc::new(|_| Box::pin(std::future::pending())));
+    let r = svc.search_torrents(episode_search("nyaa")).await.unwrap();
     assert_eq!(r.torrents.len(), 1);
 }
 

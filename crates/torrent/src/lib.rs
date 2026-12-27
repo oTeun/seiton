@@ -17,6 +17,7 @@
 //!
 //! Wiring the app must do: `set_online` on `SyncEvent::Connectivity`, `list_changed` after
 //! list edits/pulls, `set_library(LibraryInfo)` after indexing,
+//! `set_mapping_fetch` once (a search fetches a missing episode mapping through it),
 //! `set_config` when the title language or user changes.
 //!
 //! # Public API for the UI

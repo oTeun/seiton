@@ -29,7 +29,7 @@ Conventions: "MUST/SHOULD/MAY" are normative. `T1:file:function` cites Taiga, `S
 2. ~~Add Seanime's auto-downloader as a second, independent automation path~~ (removed in #165; since #438 automatic downloads follow the Schedule, 8.11). Originally: per-anime rules (title comparison contains/likely, season check, episode type recent/selected, resolutions, release groups, additional terms, excluded terms, constraints, destination, providers, profiles with scoring and delay) with Seanime's exact matching logic (section 13).
 3. Match torrent names to episodes with Seiton's port of Seanime matching (habari parser + matcher + hydrator + episode mapping provider), not with Taiga's Anitomy/trigram code (sections 7 and 12).
 4. Download through: OS default handler or a custom application (magnet or `.torrent`), the built-in client (15.6), qBittorrent Web API v2, Transmission RPC (sections 14, 15).
-5. Feeds supported: Nyaa.si, AnimeTosho, SubsPlease, TokyoTosho, AniDex, plus user-defined generic RSS URLs (section 5).
+5. Feeds supported: Nyaa.si, NekoBT, AnimeTosho, SubsPlease, TokyoTosho, AniDex, plus user-defined generic RSS URLs (section 5).
 6. Offline-first (DATA-09): search results, the download queue and the state of each followed episode are persisted in SQLite and render without network; nothing is lost across restarts; queued downloads resume when the network or the client returns (section 19).
 7. Pure-core testability: parsing, identification, release choice, query building and format variables are pure Rust with no IO or gpui (architecture principle 3). Ported fixtures from Taiga and Seanime tests run headless (section 22).
 8. Lightweight: zero background work when the feature is disabled; one timer task per enabled scheduler; no polling while the Torrents page is hidden.
@@ -75,10 +75,10 @@ Types live in `model/`. All derive `Clone, Debug, Serialize, Deserialize` unless
 
 ```rust
 #[derive(Copy, Clone, Eq, PartialEq, Hash)]
-pub enum SourceKind { NyaaSi, AnimeTosho, SubsPlease, TokyoTosho, AniDex, Generic }
+pub enum SourceKind { NyaaSi, NekoBt, AnimeTosho, SubsPlease, TokyoTosho, AniDex, Generic }
 
 pub struct FeedSource {
-    pub id: String,             // "nyaa" | "animetosho" | "subsplease" | "tokyotosho" | "anidex" | "custom:<uuid>"
+    pub id: String,             // "nyaa" | "nekobt" | "animetosho" | "subsplease" | "tokyotosho" | "anidex" | "custom:<uuid>"
     pub name: String,
     pub kind: SourceKind,       // auto-detected from host for custom URLs, overridable
     pub latest_url: String,     // full RSS URL
@@ -383,24 +383,25 @@ Validation on load: unknown/invalid enum strings fall back to defaults. Keys tha
 
 ### 5.1 Built-in sources
 
-Kept: Nyaa.si, AnimeTosho, SubsPlease, TokyoTosho, AniDex. Dropped (TOR-11): nyaa.net, Pantsu (`nyaa.pantsu`, `nyaa.pt`), minglong, ShanaProject, acgnx, AnimeBytes (and its title-rewrite hack in `T1:track/feed_aggregator.cpp:ExamineData`). The dropped presets exist in `T1:ui/dlg/dlg_settings_page.cpp:325-336`.
+Kept: Nyaa.si, AnimeTosho, SubsPlease, TokyoTosho, AniDex. Added: NekoBT (#452). Dropped (TOR-11): nyaa.net, Pantsu (`nyaa.pantsu`, `nyaa.pt`), minglong, ShanaProject, acgnx, AnimeBytes (and its title-rewrite hack in `T1:track/feed_aggregator.cpp:ExamineData`). The dropped presets exist in `T1:ui/dlg/dlg_settings_page.cpp:325-336`.
 
 | id | Name | Latest URL (preset) | Search URL (`%title%`) | Smart search | Notes |
 |---|---|---|---|---|---|
 | `nyaa` | Nyaa | `https://nyaa.si/?page=rss&c=1_2&f=0` | `https://nyaa.si/?page=rss&c=1_2&f=0&q=%title%` | episode, resolution, batch, best (trusted) | `c=1_2` = Anime - English-translated; `f=0` no filter (1 = no remakes, 2 = trusted only). Provides seeders/leechers/downloads/infoHash. No magnet in feed (built, 5.6). |
-| `animetosho` | AnimeTosho (archive) | `https://animetosho.org/feed/rss2?only_tor=1` | `https://animetosho.org/feed/rss2?only_tor=1&q=%title%` | episode, resolution, batch; AniDB `aid`/`eid` when mapping has them | **Ships disabled** (frozen since 2026-05-09, see the live check below): left out of the Torrents page source dropdown unless it is the current source; still selectable in Settings > Torrents > Feeds and searched by Find torrents. `feed.animetosho.org` no longer exists; saved sources on it are rewritten on load (`feed::upgrade_feed_url`). `only_tor=1` items: link = view page, enclosure = the Nyaa `.torrent`, description is only `<strong>Total Size</strong>: 7.153 GB` (no magnet, no hash). The feed without `only_tor` has the magnet (base32) in the description. |
+| `nekobt` | NekoBT | `https://nekobt.to/api/torznab/api?t=search&limit=100` | the same with `&q=%title%` | episode, batch | Torznab; 100 items is the most it returns. Only magnet links. Titles end in language tags (5.4); the preset keeps releases with English audio or subtitles, as `c=1_2` does for Nyaa. A custom feed on the same host keeps everything. |
+| `animetosho` | AnimeTosho | `https://feed.animetosho.net/rss2?magnet_only=1` | the same with `&q=%title%` | episode, batch | animetosho.net, the successor of animetosho.org, whose feed answers `403 Feed disabled` (#453). No API key. At most 75 items. Its search also looks at file names, so a batch can match an episode. Saved sources on the old hosts are rewritten on load (`feed::upgrade_feed_url`). |
 | `subsplease` | SubsPlease (1080p) | `https://subsplease.org/rss/?t&r=1080` | none | none (client-side filtering of latest only) | `t` = torrent links (`https://nyaa.si/view/<id>/torrent`; without it links are magnets). The `isPermaLink="false"` guid is the info hash (base32 with `t`), so hash and magnet come from it. `category` is `<Show> - 1080`. Other resolutions offered as separate presets: `r=720`, `r=480`, `r=all`. One group only, so Prefer-by-group filters are moot. |
 | `tokyotosho` | TokyoTosho | `https://www.tokyotosho.info/rss.php?filter=1,11&zwnj=0` | `https://www.tokyotosho.info/rss.php?filter=1,11&zwnj=0&terms=%title%&searchName=true` | none | Taiga's default source. Category filter `1,11` as in Taiga (1 = Anime, 11 = Batch per Taiga default; verify). |
-| `anidex` | AniDex | `https://anidex.info/rss/?cat=1&lang_id=1` | `https://anidex.info/rss/?cat=1&lang_id=1&q=%title%` | none | Marked "may be unavailable" in the UI. **Ships disabled** (502 on 2026-10-14), like AnimeTosho. |
+| `anidex` | AniDex | `https://anidex.info/rss/?cat=1&lang_id=1` | `https://anidex.info/rss/?cat=1&lang_id=1&q=%title%` | none | Marked "may be unavailable" in the UI. **Ships disabled** (502 on 2026-10-14): left out of the Torrents page source dropdown unless it is the current source. |
 | `custom:*` | user URL | user | optional user template | none | `SourceKind::Generic` unless the user picks a kind. |
 
 Liveness note (uncertainty, U-1): outbound network access was blocked in the research sandbox (HTTP 403 from the egress proxy), so none of the URLs above could be fetched live. Assessment is by reputation as of the research cutoff: Nyaa.si (very active, occasional Cloudflare challenges, mirrors exist), AnimeTosho (active, stable feed host `feed.animetosho.org`), SubsPlease (active, the de-facto release group RSS at `subsplease.org/rss`), TokyoTosho (alive but historically slow and intermittently unreachable), AniDex (repeatedly offline or moved domains between 2022 and 2025; treat as least reliable). Implementation MUST therefore (a) treat every source failure as a normal state (section 19), (b) allow editing URLs and adding custom feeds, (c) ship an `#[ignore]`d online smoke test (`cargo test -p seiton-torrent -- --ignored feeds_alive`) and a documented `cargo xtask check-feeds` that fetches each preset and validates it parses to >= 1 item, so preset rot is caught by maintainers, not users. Preset URLs live in one table (`presets.rs`) so they can be updated without touching parsing code.
 
-Live check 2026-10-14 (#5, `cargo test -p seiton-torrent --test feeds_alive -- --ignored --nocapture`, plus curl): Nyaa, SubsPlease and TokyoTosho latest and search feeds parse as expected (`terms=`/`searchName=` work). AnimeTosho froze all updates on 2026-05-09 and shut its storage/feed server in October 2026: `feed.animetosho.org` is NXDOMAIN at its authoritative name servers (not a local DNS problem), while `animetosho.org/feed/rss2` still answers with the frozen data, so the preset moved there and ships disabled (archive search only; expect it to stop working). AniDex answers 502 and ships disabled; `feeds_alive` skips it (`KNOWN_DOWN`). A generic RSS feed (AniRena, `https://www.anirena.com/rss`) is checked too. Trimmed live captures are in `crates/torrent/tests/fixtures/live/` with tests in `feed.rs`. Presets in this table are in `feed::builtin_sources`; disabled ones in `feed::DISABLED_PRESETS`.
+Live check 2026-10-14 (#5, `cargo test -p seiton-torrent --test feeds_alive -- --ignored --nocapture`, plus curl): Nyaa, SubsPlease and TokyoTosho latest and search feeds parse as expected (`terms=`/`searchName=` work). AnimeTosho froze all updates on 2026-05-09 and shut its storage/feed server in October 2026: `feed.animetosho.org` is NXDOMAIN at its authoritative name servers (not a local DNS problem), while `animetosho.org/feed/rss2` still answers with the frozen data, so the preset moved there and ships disabled (archive search only; expect it to stop working). AniDex answers 502 and ships disabled; `feeds_alive` skips it (`KNOWN_DOWN`). A generic RSS feed (AniRena, `https://www.anirena.com/rss`) is checked too. Trimmed live captures are in `crates/torrent/tests/fixtures/live/` with tests in `feed.rs`. Presets in this table are in `feed::builtin_sources`; disabled ones in `feed::DISABLED_PRESETS`. Since then AnimeTosho moved to animetosho.net (#453).
 
 ### 5.2 Source detection
 
-`detect_source(channel_link: &str) -> SourceKind` (`T1:track/feed_source.cpp:GetFeedSource`): parse the URL host, lowercase; return the first match by substring in this order: `anidex` -> AniDex; `animetosho` -> AnimeTosho; `nyaa.si` -> NyaaSi; `subsplease` -> SubsPlease; `tokyotosho` -> TokyoTosho; otherwise Generic. Detection input is the RSS `<channel><link>`; if that is empty fall back to the request URL host (D-6; Taiga only used channel link, and AnimeTosho/Nyaa always fill it). A `FeedSource` with an explicit `kind` skips detection. Removed hosts (`acgnx`, `animebytes`, `minglong`, `nyaa.net`, `nyaa.pantsu`, `nyaa.pt`) are no longer recognized and parse as Generic.
+`detect_source(channel_link: &str) -> SourceKind` (`T1:track/feed_source.cpp:GetFeedSource`): parse the URL host, lowercase; return the first match by substring in this order: `anidex` -> AniDex; `animetosho` -> AnimeTosho; `nyaa.si` -> NyaaSi; `nekobt` -> NekoBt; `subsplease` -> SubsPlease; `tokyotosho` -> TokyoTosho; otherwise Generic. Detection input is the RSS `<channel><link>`; if that is empty fall back to the request URL host (D-6; Taiga only used channel link, and AnimeTosho/Nyaa always fill it). A `FeedSource` with an explicit `kind` skips detection. Removed hosts (`acgnx`, `animebytes`, `minglong`, `nyaa.net`, `nyaa.pantsu`, `nyaa.pt`) are no longer recognized and parse as Generic.
 
 ### 5.3 RSS 2.0 parsing (`T1:base/rss.cpp`, `T1:track/feed.cpp:Feed::Load`)
 
@@ -428,7 +429,8 @@ All extractors operate on the entity-decoded, not-yet-tidied item. Helpers: `bet
 | Source | Extraction |
 |---|---|
 | **NyaaSi** | `info_link = guid.value`. `size = parse_size(ns["nyaa:size"])` (e.g. "1.1 GiB"). `seeders/leechers/downloads = ns["nyaa:seeders"|"nyaa:leechers"|"nyaa:downloads"]` parsed as ints when the keys exist (absent = `None`). Seiton additions (D-7): `info_hash = ns["nyaa:infoHash"]` (40 hex); `magnet` built from hash (5.6) because the feed has none; `feed_category = ns["nyaa:category"]`; `extra["nyaa:trusted"]`, `extra["nyaa:remake"]`, `extra["nyaa:categoryId"]` copied. `link` stays the `.torrent` download URL from `<link>`. |
-| **AnimeTosho** | If `link` contains `/view/` and `enclosure.url` is non-empty then `link = enclosure.url` (so the download link is the `.torrent`, not the HTML page). `info_link = guid.value`. `size = parse_size(between(description, "<strong>Total Size</strong>: ", "<"))`. `magnet = parse_magnet_link()`. |
+| **NekoBt** | `{Tags:...}` is cut from the end of `title` (`A` audio, `F` fansub and `S` official subtitle languages). `info_link = guid.value`, `size = enclosure.length`, `magnet = parse_magnet_link()`. `seeders/leechers/downloads` from `Seeders: `, `Leechers: ` and `Completed: ` in the description: the `torznab:attr` elements repeat one name, which `ns` cannot hold. |
+| **AnimeTosho** | If `link` contains `/view/` and `enclosure.url` is non-empty then `link = enclosure.url` (so the download link is the `.torrent`, not the HTML page). `info_link = guid.value`. `size = parse_size(between(description, "<strong>Total Size</strong>: ", "<"))`. `magnet = parse_magnet_link()`. Without that text (animetosho.net) `size = enclosure.length`. |
 | **SubsPlease** | `size = parse_size(ns["subsplease:size"])`. `feed_category = category.value` (e.g. "1080p"). Seiton addition: if `link` starts with `magnet:` set `magnet = link` and derive `info_hash`. `info_link` none. |
 | **TokyoTosho** | `size = parse_size(between(description, "Size: ", "<"))`. `magnet = parse_magnet_link()`. `description = between(description, "Comment: ", "")` (rest of string after "Comment: ", empty if the marker is missing). `info_link = guid.value`. |
 | **AniDex** | `size = parse_size(between(description, "Size: ", " |"))`. If `description` contains `" Batch "` (case-sensitive) set `hint_category = Batch`. `magnet = parse_magnet_link()`. Seiton addition: `info_link = guid.value` when `guid.is_permalink`. |
@@ -753,7 +755,7 @@ pub trait TorrentProvider: Send + Sync {
 }
 pub enum SmartFilter { Batch, EpisodeNumber, Query }   // Resolution/BestReleases dropped with their drawer controls (#50)
 pub struct SmartSearchOptions { query: String, batch: bool, episode_number: u32 }
-pub enum QuerySyntax { Nyaa, AnimeTosho }   // smart_query(media, options, syntax), 12.4
+pub enum QuerySyntax { Nyaa, NekoBt }   // smart_query(media, options, syntax), 12.4
 pub struct SearchMedia { id, id_mal, status: String, format: String, english_title: Option<String>, romaji_title: String,
                          episode_count: i32 /* -1 unknown */, absolute_season_offset: u32, synonyms: Vec<String> /* only those with a season */,
                          is_adult: bool, start_date: Option<FuzzyDate> }
@@ -771,7 +773,8 @@ pub struct ProviderTorrent {                        // = hibiketorrent.AnimeTorr
 | Provider | can_smart_search | smart filters | search |
 |---|---|---|---|
 | nyaa | yes | Query, EpisodeNumber, Batch | `q=` |
-| animetosho | yes | Query, EpisodeNumber, Batch (+ AniDB ids P2) | `q=` (+ `aid=`/`eid=`) |
+| nekobt | yes | Query, EpisodeNumber, Batch | `q=`, every word required and no OR: one search with the romaji title and one with the English title. Episodes also by TVDB series, 12.4 |
+| animetosho | yes | Query, EpisodeNumber, Batch | `q=`; episodes by AniDB episode first (`eid=`), 12.4 |
 | tokyotosho | no | - | `terms=` simple |
 | anidex | no | - | `q=` simple |
 | subsplease | no | - | none: "search" filters the cached latest feed client-side (case-insensitive substring of the query in the title) |
@@ -784,7 +787,7 @@ providers = ids from options.provider (comma list), first = MAIN; unknown ids sk
 if type==Smart and MAIN cannot smart search -> error "provider {id} does not support smart search" (fatal)
 secondary providers that cannot smart search fall back to simple search
 simple search with empty query: query = clean_media_title(media.romaji)         // 12.4
-animeMetadata = mapping.metadata(media.id)  (cached; may be None offline)
+animeMetadata = mapping.metadata(media.id)  (cached; fetched first when missing or old, for at most 8 s (`set_mapping_fetch`, #460); may be None offline)
 queryMedia.absolute_season_offset = animeMetadata.offset() (0 if none); anidb_aid = mappings.anidb_id; anidb_eid = episodes[str(episode)].anidb_eid
 run all providers concurrently; ONLY an error from the main provider fails the search; secondary errors are ignored
 torrents = concat(provider results), each with provider id filled
@@ -834,15 +837,22 @@ batch_expr: (batch|complete|BD|BluRay|BDRip)
 final query = join non-empty of [title_expr, batch ? batch_expr : episode_expr] with single spaces
 user query non-empty -> it REPLACES title_expr (the user is refining the title); other expressions still apply
 
-AnimeTosho (QuerySyntax::AnimeTosho, #50): no OR operator; every term is required, so "(a|b)" means a AND b
+NekoBT (QuerySyntax::NekoBt, #452): no OR operator; every term is required, so "(a|b)" means a AND b
 and both the quoted-title group and "(04|05)" match nothing. Plain term lists instead:
    title = user query, else sanitized base_title(romaji) (drops season words and stopwords)
-   main  = title + (batch ? "batch" : "{nn}" when episode n known)
+   main  = title + "{nn}" when episode n known and not batch (names there rarely say "batch")
+   english = the same with the English title, always as a second search
    absolute pass = base title + "{abs_nn}"
 ```
-URL: Nyaa `https://nyaa.si/?page=rss&c=1_2&f=0&q={pct(query)}`; AnimeTosho `https://feed.animetosho.org/rss2?only_tor=1&q={pct(query)}`. Result count is capped by the source (Nyaa ~75 per page: paging unsupported by RSS; the query must be selective).
 
-After fetching, results that cannot plausibly be the target are demoted client-side: `confirmed = true` when `identifier` maps the parsed name to `media.id` (and, for episode search, the parsed/redirected episode equals the requested one); others are kept but sorted after confirmed ones when smart search is on (`Show only matching` toggle default on; filter = confirmed OR distance <= 3).
+**Search by episode id (Seiton, #460).** For one episode (no batch, no title typed by the user), with the ids of the AniZip mapping:
+
+- AnimeTosho: `https://feed.animetosho.net/rss2?magnet_only=1&eid={anidb_eid}`, the releases filed under that AniDB episode, whatever number their names use (`Spy x Family - 42` is season 3 episode 5). Nothing found, no id, or an error: the smart query above.
+- NekoBT: `t=tvsearch&tvdbid={thetvdb_id}&q=S{season}E{episode}`, next to the title searches. The site ignores Torznab's `season`, `ep` and `anilistid`, and files few releases under a series, so it does not replace them.
+
+URL: Nyaa `https://nyaa.si/?page=rss&c=1_2&f=0&q={pct(query)}`; AnimeTosho `https://feed.animetosho.net/rss2?magnet_only=1&q={pct(query)}`. Result count is capped by the source (Nyaa ~75 per page: paging unsupported by RSS; the query must be selective).
+
+After fetching, results that cannot plausibly be the target are demoted client-side: a result found by AniDB episode id (`FOUND_BY_EPISODE_ID`) is the requested episode unless its name is identified as another episode or anime, or can hold more than one episode. For the rest, `confirmed = true` when `identifier` maps the parsed name to `media.id` (and, for episode search, the parsed/redirected episode equals the requested one); others are kept but sorted after confirmed ones when smart search is on (`Show only matching` toggle default on; filter = confirmed OR distance <= 3).
 
 ### 12.5 Preview and batch detection (`createAnimeTorrentPreview`)
 

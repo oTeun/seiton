@@ -70,7 +70,7 @@ async fn feeds_alive() {
     assert!(failures.is_empty(), "{failures:#?}");
 }
 
-/// Live check of the smart queries (issue #50): both providers answer a query they cannot
+/// Live check of the smart queries (issue #50): the providers answer a query they cannot
 /// match with an empty feed, so only a real request shows whether the syntax still works.
 /// `cargo test -p seiton-torrent --test feeds_alive smart -- --ignored --nocapture`
 #[tokio::test]
@@ -78,7 +78,8 @@ async fn feeds_alive() {
 async fn smart_search_alive() {
     use seiton_core::{AiringStatus, MediaFormat};
     use seiton_torrent::search::{
-        QuerySyntax, SearchMedia, SmartSearchOptions, animetosho_url, nyaa_url, smart_query,
+        QuerySyntax, SearchMedia, SmartSearchOptions, animetosho_episode_url, animetosho_url,
+        nekobt_episode_url, nekobt_url, nyaa_url, smart_query,
     };
     let http = ReqwestHttp(
         reqwest::Client::builder()
@@ -106,15 +107,28 @@ async fn smart_search_alive() {
         ..Default::default()
     };
     let mut failures = Vec::new();
-    for id in ["nyaa", "animetosho"] {
+    for id in ["nyaa", "nekobt", "animetosho"] {
         let source = sources.iter().find(|s| s.id == id).unwrap();
         let syntax = QuerySyntax::for_provider(id);
-        for o in [&episode, &batch] {
-            let (q, _) = smart_query(&frieren, o, syntax);
-            let url = match syntax {
-                QuerySyntax::Nyaa => nyaa_url(&q),
-                QuerySyntax::AnimeTosho => animetosho_url(&q),
-            };
+        let mut searches: Vec<(String, String)> = [&episode, &batch]
+            .into_iter()
+            .map(|o| {
+                let (q, _) = smart_query(&frieren, o, syntax);
+                let url = match id {
+                    "nyaa" => nyaa_url(&q),
+                    "nekobt" => nekobt_url(&q),
+                    _ => animetosho_url(&q),
+                };
+                (q, url)
+            })
+            .collect();
+        // Season 2 episode 5, by its ids (#460).
+        match id {
+            "nekobt" => searches.push(("TVDB".into(), nekobt_episode_url((424536, 2, 5)))),
+            "animetosho" => searches.push(("AniDB".into(), animetosho_episode_url(307401))),
+            _ => {}
+        }
+        for (q, url) in searches {
             let count = match fetch_feed(&http as &dyn Http, &url, None, None).await {
                 Ok(FeedFetch::Body { body, .. }) => match parse_rss(&body) {
                     Ok(f) => extract_all(&f, source, &url, &[]).len(),

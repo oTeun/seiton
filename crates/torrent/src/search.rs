@@ -7,7 +7,7 @@ use crate::util::{format_rfc3339, format_size, levenshtein_ci, url_encode};
 use seiton_core::{AiringStatus, FuzzyDate, ListStatus, MediaFormat};
 use seiton_matching::{extract_part_number, extract_season_number, normalize_title};
 use serde::{Deserialize, Serialize};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 /// Replace `%title%` in a search template with the URL-encoded query (6.3). Templates
 /// without `%title%` are returned unchanged.
@@ -35,7 +35,7 @@ pub struct ProviderSettings {
 pub fn provider_settings(source_id: &str, has_search_url: bool) -> ProviderSettings {
     use SmartFilter::*;
     match source_id {
-        "nyaa" | "animetosho" => ProviderSettings {
+        "nyaa" | "nekobt" | "animetosho" => ProviderSettings {
             can_smart_search: true,
             smart_filters: vec![Query, EpisodeNumber, Batch],
             can_search: true,
@@ -236,25 +236,25 @@ pub struct SmartSearchOptions {
     pub episode_number: u32,
 }
 
-/// The search syntax a smart-search provider understands (issue #50). Both return an empty
+/// The search syntax a smart-search provider understands (issue #50). All return an empty
 /// feed (HTTP 200, no items) for a query they cannot match, so the builders below only emit
 /// forms checked against the live sites.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum QuerySyntax {
-    /// Nyaa: `"phrases"` and `(a|b)` OR groups. A quoted hyphenated phrase (`"Blu-ray"`,
+    /// Nyaa and AnimeTosho: `"phrases"` and `(a|b)` OR groups. A quoted hyphenated phrase (`"Blu-ray"`,
     /// `"01-28"`) or an ordinal term (`3rd Season`, `2nd Cour`) inside an OR group empties
     /// or guts the whole result, so none are emitted.
     Nyaa,
-    /// AnimeTosho: every term is required and there is no OR operator. `(a|b)` is read as
-    /// "a and b", so `(04|05)` and `("title a"|"title b")` match nothing. Queries are plain
-    /// term lists: one title, then the episode number or `batch`.
-    AnimeTosho,
+    /// NekoBT: every term is required and there is no OR operator. `(a|b)` is read as "a and
+    /// b", so queries are plain term lists: one title, then the episode number. Release names
+    /// there rarely say `batch`, so a batch search is the title alone.
+    NekoBt,
 }
 
 impl QuerySyntax {
     pub fn for_provider(source_id: &str) -> Self {
-        if source_id == "animetosho" {
-            QuerySyntax::AnimeTosho
+        if source_id == "nekobt" {
+            QuerySyntax::NekoBt
         } else {
             QuerySyntax::Nyaa
         }
@@ -270,7 +270,7 @@ fn pad_episode(n: u32) -> String {
     }
 }
 
-/// The smart query for Nyaa/AnimeTosho (12.4, Seiton design U-3), in the provider's syntax.
+/// The smart query (12.4, Seiton design U-3), in the provider's syntax.
 /// Second element: the absolute-number fallback query, if any.
 pub fn smart_query(
     media: &SearchMedia,
@@ -295,9 +295,9 @@ pub fn smart_query(
     let absolute_n = (media.absolute_season_offset > 0 && n > 0 && !o.batch)
         .then(|| n + media.absolute_season_offset);
 
-    if syntax == QuerySyntax::AnimeTosho {
+    if syntax == QuerySyntax::NekoBt {
         // One title as plain words (all required), so no OR group is needed. The base title
-        // also drops season words, which AnimeTosho would otherwise require literally.
+        // also drops season words, which the site would otherwise require literally.
         let title = if !typed.is_empty() {
             typed
         } else if !base.is_empty() {
@@ -305,9 +305,7 @@ pub fn smart_query(
         } else {
             st.titles.first().cloned().unwrap_or_default()
         };
-        let filter = if o.batch {
-            "batch".to_string()
-        } else if n > 0 {
+        let filter = if n > 0 && !o.batch {
             pad_episode(n)
         } else {
             String::new()
@@ -355,6 +353,17 @@ pub fn smart_query(
     (main, absolute)
 }
 
+/// The NekoBT query for the English title. Releases there often carry only one of the two
+/// titles, and without OR each needs a search of its own. `None` when it would ask the same.
+pub fn nekobt_english_query(media: &SearchMedia, o: &SmartSearchOptions) -> Option<String> {
+    let english = SearchMedia {
+        romaji_title: media.english_title.clone()?,
+        ..media.clone()
+    };
+    let query = |m| smart_query(m, o, QuerySyntax::NekoBt).0;
+    Some(query(&english)).filter(|q| *q != query(media))
+}
+
 /// Nyaa search URL (category Anime - English-translated, no filter).
 pub fn nyaa_url(query: &str) -> String {
     format!(
@@ -365,11 +374,36 @@ pub fn nyaa_url(query: &str) -> String {
 
 pub fn animetosho_url(query: &str) -> String {
     format!(
-        "{}?only_tor=1&q={}",
+        "{}?magnet_only=1&q={}",
         crate::feed::ANIMETOSHO_FEED,
         url_encode(query)
     )
 }
+
+/// The releases AnimeTosho files under an AniDB episode, whatever number their names use.
+pub fn animetosho_episode_url(anidb_episode: u32) -> String {
+    format!(
+        "{}?magnet_only=1&eid={anidb_episode}",
+        crate::feed::ANIMETOSHO_FEED
+    )
+}
+
+pub fn nekobt_url(query: &str) -> String {
+    format!("{}&q={}", crate::feed::NEKOBT_FEED, url_encode(query))
+}
+
+/// The releases NekoBT files under a TVDB series, named after one episode. The site ignores
+/// Torznab's `season` and `ep`, so the episode is a search word.
+pub fn nekobt_episode_url((series, season, episode): (u32, u32, u32)) -> String {
+    format!(
+        "{}&tvdbid={series}&q=S{season:02}E{episode:02}",
+        crate::feed::NEKOBT_FEED.replace("t=search", "t=tvsearch")
+    )
+}
+
+/// Item `extra` key of a result the site files under the episode asked for; the value is its
+/// number. Seiton sets it, never a feed.
+pub const FOUND_BY_EPISODE_ID: &str = "seiton:episode";
 
 /// A search result (Seanime `AnimeTorrent`).
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -453,9 +487,24 @@ pub fn merge_results(
             .min()
             .unwrap_or(1000);
     }
+    // The copy that stays can be from a source that does not know the episode.
+    let by_id: HashMap<String, String> = all
+        .iter()
+        .filter_map(|t| {
+            let episode = t.item.extra.get(FOUND_BY_EPISODE_ID)?;
+            Some((t.info_hash.to_ascii_lowercase(), episode.clone()))
+        })
+        .collect();
     all.sort_by_key(|t| !t.is_best_release);
     let mut seen = HashSet::new();
     all.retain(|t| seen.insert(t.info_hash.to_ascii_lowercase()));
+    for t in &mut all {
+        if let Some(episode) = by_id.get(&t.info_hash.to_ascii_lowercase()) {
+            t.item
+                .extra
+                .insert(FOUND_BY_EPISODE_ID.into(), episode.clone());
+        }
+    }
     sort_results(&mut all);
     all
 }
@@ -680,6 +729,30 @@ mod tests {
     use super::*;
     use seiton_core::AnimeId;
 
+    // The same torrent on two sites: the kept copy still knows its episode (#460).
+    #[test]
+    fn merging_keeps_the_episode_a_site_knows() {
+        let copy = |source: &str, episode: Option<&str>| {
+            let mut t = ProviderTorrent {
+                provider: source.into(),
+                info_hash: "ab".into(),
+                ..Default::default()
+            };
+            if let Some(e) = episode {
+                t.item.extra.insert(FOUND_BY_EPISODE_ID.into(), e.into());
+            }
+            t
+        };
+        let lists = vec![
+            vec![copy("nyaa", None)],
+            vec![copy("animetosho", Some("5"))],
+        ];
+        let merged = merge_results(lists, &SearchMedia::default());
+        assert_eq!(merged.len(), 1);
+        assert_eq!(merged[0].provider, "nyaa");
+        assert_eq!(merged[0].item.extra[FOUND_BY_EPISODE_ID], "5");
+    }
+
     #[test]
     fn query_builders() {
         assert_eq!(
@@ -794,43 +867,53 @@ mod tests {
         }
     }
 
-    /// The exact strings sent to AnimeTosho: no OR groups at all, since it reads `(a|b)` as
-    /// "a and b" (issue #50).
+    /// The exact strings sent to NekoBT, checked against nekobt.to: no OR groups at all, since
+    /// it reads `(a|b)` as "a and b".
     #[test]
-    fn smart_queries_animetosho() {
-        let at = QuerySyntax::AnimeTosho;
+    fn smart_queries_nekobt() {
+        let neko = QuerySyntax::for_provider("nekobt");
+        assert_eq!(neko, QuerySyntax::NekoBt);
+        for id in ["nyaa", "animetosho"] {
+            assert_eq!(QuerySyntax::for_provider(id), QuerySyntax::Nyaa);
+        }
+        let m = SearchMedia {
+            english_title: Some("Frieren: Beyond Journey's End".into()),
+            ..media()
+        };
+        assert_eq!(smart_query(&m, &ep(5), neko).0, "sousou frieren 05");
+        assert_eq!(smart_query(&m, &batch(), neko).0, "sousou frieren");
         assert_eq!(
-            smart_query(&media(), &ep(5), at),
-            ("sousou frieren 05".to_string(), None)
+            nekobt_english_query(&m, &ep(5)).as_deref(),
+            Some("frieren beyond journey end 05")
         );
+        // Nothing to add: no other title, or the user typed what to look for.
+        let same = SearchMedia {
+            english_title: Some(m.romaji_title.clone()),
+            ..media()
+        };
+        assert_eq!(nekobt_english_query(&same, &ep(5)), None);
+        let typed = SmartSearchOptions {
+            query: "Frieren".into(),
+            ..ep(5)
+        };
+        assert_eq!(nekobt_english_query(&m, &typed), None);
+        assert_eq!(smart_query(&m, &typed, neko).0, "Frieren 05");
         assert_eq!(
-            smart_query(&media(), &batch(), at).0,
-            "sousou frieren batch"
-        );
-        assert_eq!(smart_query(&media(), &ep(0), at).0, "sousou frieren");
-        assert_eq!(
-            smart_query(&mushoku_s3(), &ep(13), at).0,
+            smart_query(&mushoku_s3(), &ep(13), neko).0,
             "mushoku tensei isekai ittara honki dasu 13"
         );
-        let typed = SmartSearchOptions {
-            query: "\"Frieren\"".into(),
-            ..batch()
-        };
-        assert_eq!(smart_query(&media(), &typed, at).0, "Frieren batch");
-        let mut m = media();
-        m.absolute_season_offset = 12;
+        let mut offset = media();
+        offset.absolute_season_offset = 12;
         assert_eq!(
-            smart_query(&m, &ep(1), at).1.as_deref(),
+            smart_query(&offset, &ep(1), neko).1.as_deref(),
             Some("sousou frieren 13")
         );
         for o in [ep(5), batch()] {
             for m in [media(), mushoku_s3()] {
-                let q = smart_query(&m, &o, at).0;
+                let q = smart_query(&m, &o, neko).0;
                 assert!(!q.contains(['(', '|', '"']), "{q}");
             }
         }
-        assert_eq!(QuerySyntax::for_provider("animetosho"), at);
-        assert_eq!(QuerySyntax::for_provider("nyaa"), QuerySyntax::Nyaa);
     }
 
     fn pt(name: &str, hash: &str, seeders: i64, best: bool) -> ProviderTorrent {

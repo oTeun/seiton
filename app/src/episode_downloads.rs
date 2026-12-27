@@ -4,7 +4,7 @@
 
 use gpui::{Context, EventEmitter};
 use seiton_core::AnimeId;
-use seiton_torrent::clients::{ClientTorrent, TorrentStatus};
+use seiton_torrent::clients::{ClientError, ClientTorrent, TorrentStatus};
 use seiton_torrent::download::{DownloadRequest, DownloadState};
 use seiton_torrent::follow::Show;
 use seiton_torrent::pick::Want;
@@ -223,7 +223,7 @@ impl AppState {
         let task = gpui_tokio::Tokio::spawn(cx, async move {
             svc.transfer_action(client, hashes, action).await?;
             forget.into_iter().for_each(|id| svc.remove_download(id));
-            svc.transfers(client).await
+            svc.transfers(client).await.map_err(|e| e.to_string())
         });
         cx.spawn(async move |this, cx| {
             let result = task.await;
@@ -290,7 +290,7 @@ impl AppState {
     fn set_transfers(
         &mut self,
         client: ClientKind,
-        list: Result<Vec<ClientTorrent>, String>,
+        list: Result<Vec<ClientTorrent>, ClientError>,
         cx: &mut Context<Self>,
     ) {
         // The built-in client sends its own, and another one can be selected by now.
@@ -365,7 +365,7 @@ impl AppState {
                 let list = match task.await {
                     Ok(Ok(list)) => Ok(list.unwrap_or_default()),
                     Ok(Err(e)) => Err(e),
-                    Err(e) => Err(e.to_string()),
+                    Err(e) => Err(ClientError::Other(e.to_string())),
                 };
                 let _ = this.update(cx, |s, cx| s.set_transfers(client, list, cx));
                 cx.background_executor().timer(POLL).await;

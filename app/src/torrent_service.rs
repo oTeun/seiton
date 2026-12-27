@@ -9,7 +9,7 @@ use std::sync::Arc;
 
 use gpui::{App, Context, Entity};
 use seiton_core::{AnimeId, TitleLanguage};
-use seiton_torrent::clients::ClientTorrent;
+use seiton_torrent::clients::{ClientError, ClientTorrent};
 use seiton_torrent::download::{DownloadRequest, DownloadState};
 use seiton_torrent::follow::Show;
 use seiton_torrent::repo::RulesNotice;
@@ -123,7 +123,7 @@ pub struct TorrentRuntime {
     /// What the selected API client said last about its transfers (15.4), `None` until it did.
     pub transfers: Option<Vec<ClientTorrent>>,
     /// Why it does not answer now.
-    pub out_of_reach: Option<String>,
+    pub out_of_reach: Option<ClientError>,
     /// Transfers of the built-in client, which sends them when they change. Kept whichever
     /// client is selected: they go on after a switch.
     pub builtin_transfers: Vec<ClientTorrent>,

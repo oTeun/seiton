@@ -650,7 +650,7 @@ Seiton's own torrents (#438): the download queue (14.7) and what the client does
 
 A queue row and the client's torrent with the same info hash are one row. The client's other torrents, which Seiton did not add, are not shown. Every torrent of the built-in client is: one without a download gets one when Seiton starts (15.6). A torrent that was removed in the client goes from the list too. A download through an external application is under Finished: Seiton does not see how it goes. Shows for adults are here too while "Show adult content" is off: no torrent is hidden.
 
-When the client does not answer, a notice says so with **Start** and the gear, and its rows are dimmed. The built-in client has one of its own, without Start, while a torrent needs its engine and that cannot start (a port in use), whichever client is selected; the reason is the tooltip.
+When the client does not answer, a notice says so with **Start** and the gear, and its rows are dimmed. The built-in client has one of its own, without Start, while a torrent needs its engine and that cannot start (a port in use), whichever client is selected. Each is one line: "qBittorrent unreachable", or the client and the reason (a wrong password, a port in use). No reason is in a tooltip.
 
 The sidebar badge counts the downloads that failed or are on hold.
 

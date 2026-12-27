@@ -7,8 +7,9 @@ use crate::clients::{
 use crate::download::{
     CandidateDownload, DownloadIntent, DownloadOrigin, DownloadPlan, DownloadRequest,
     DownloadState, ExistingDownload, FileSelection, JobError, RemovalAction,
-    is_forbidden_destination, is_magnet, missing_root, pending_removal_action, plan_download,
-    retry_delay, torrent_file_name, validate_torrent_response,
+    builtin_pending_removal_action, is_forbidden_destination, is_magnet, missing_root,
+    pending_removal_action, plan_download, retry_delay, torrent_file_name,
+    validate_torrent_response,
 };
 use crate::lookup::{analyzer_media, episodes_of_files, smart_select};
 use crate::magnet::{TorrentFileEntry, TorrentMeta, build_magnet, extract_info_hash};
@@ -549,36 +550,32 @@ impl TorrentService {
                     );
                     continue;
                 }
-                let Some(t) = self.inner.db.builtin_torrent(&hash).ok().flatten() else {
-                    self.report(
-                        self.inner
-                            .db
-                            .remove_pending_removal(ClientKind::Builtin, &hash),
-                    );
-                    continue;
-                };
-                if t.done_at.is_some() {
-                    self.report(
-                        self.inner
-                            .db
-                            .remove_pending_removal(ClientKind::Builtin, &hash),
-                    );
-                    continue;
-                }
-                if t.error.is_some() || (t.size > 0 && t.have >= t.size) {
-                    continue;
-                }
-                match client.remove(vec![hash.clone()], true).await {
-                    Ok(()) => {
+                let t = self.inner.db.builtin_torrent(&hash).ok().flatten();
+                let drive_offline = t.as_ref().is_some_and(|t| {
+                    let st = self.inner.state.lock().unwrap();
+                    missing_root(&t.folder, &st.settings.download, &st.library.roots).is_some()
+                });
+                match builtin_pending_removal_action(t.as_ref(), drive_offline) {
+                    RemovalAction::Drop => {
                         self.report(
                             self.inner
                                 .db
                                 .remove_pending_removal(ClientKind::Builtin, &hash),
                         );
                     }
-                    Err(e) => {
-                        tracing::warn!("could not remove replaced torrent {hash}: {e}");
-                    }
+                    RemovalAction::Defer => {}
+                    RemovalAction::Remove => match client.remove(vec![hash.clone()], true).await {
+                        Ok(()) => {
+                            self.report(
+                                self.inner
+                                    .db
+                                    .remove_pending_removal(ClientKind::Builtin, &hash),
+                            );
+                        }
+                        Err(e) => {
+                            tracing::warn!("could not remove replaced torrent {hash}: {e}");
+                        }
+                    },
                 }
             }
         }

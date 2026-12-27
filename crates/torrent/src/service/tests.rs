@@ -4092,3 +4092,93 @@ async fn unknown_episodes_with_only_extras_are_checked_once_per_session() {
         "client.files() must be called only once per torrent per session when files have no episodes"
     );
 }
+
+#[cfg(feature = "builtin-client")]
+#[tokio::test(start_paused = true)]
+async fn builtin_pending_removal_deletes_errored_partial_unless_missing_or_drive_away() {
+    let dir = tempfile::tempdir().unwrap();
+    let online_drive = dir.path().join("online");
+    let offline_drive = dir.path().join("offline");
+    std::fs::create_dir_all(&online_drive).unwrap();
+
+    let (svc, _rx) = TorrentService::new(
+        store(),
+        http(),
+        http(),
+        Arc::new(FakeLauncher::default()),
+        Arc::new(TokioClock::new(NOW)),
+        ServiceConfig {
+            data_dir: dir.path().to_path_buf(),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let mut s = svc.settings();
+    s.download.client = ClientKind::Builtin;
+    svc.set_settings(s);
+    svc.set_library(LibraryInfo {
+        roots: vec![online_drive.clone(), offline_drive.clone()],
+        ..Default::default()
+    });
+
+    let h = |c: char| c.to_string().repeat(40);
+    let mk = |c: char, folder: &std::path::Path, error: Option<&str>| crate::repo::BuiltinTorrent {
+        hash: h(c),
+        name: format!("Show {c}"),
+        folder: folder.to_path_buf(),
+        size: 1000,
+        have: 620,
+        error: error.map(str::to_string),
+        ..Default::default()
+    };
+
+    // a: disk full at 62% on online drive -> must be removed.
+    // b: files missing at 62% on online drive -> must wait (defer).
+    // c: disk full at 62% on disconnected drive -> must wait (defer).
+    for (c, folder, err) in [
+        (
+            'a',
+            online_drive.join("ShowA"),
+            Some("No space left on device"),
+        ),
+        (
+            'b',
+            online_drive.join("ShowB"),
+            Some("The files were moved or deleted."),
+        ),
+        (
+            'c',
+            offline_drive.join("ShowC"),
+            Some("No space left on device"),
+        ),
+    ] {
+        let t = mk(c, &folder, err);
+        svc.db().add_builtin_torrent(&t, None).unwrap();
+        svc.db()
+            .add_pending_removal(ClientKind::Builtin, &t.hash)
+            .unwrap();
+    }
+
+    svc.drain_builtin_pending_removals().await;
+
+    assert!(
+        svc.db().builtin_torrent(&h('a')).unwrap().is_none(),
+        "errored partial on online drive must be removed"
+    );
+    assert!(
+        svc.db().builtin_torrent(&h('b')).unwrap().is_some(),
+        "files missing must keep waiting"
+    );
+    assert!(
+        svc.db().builtin_torrent(&h('c')).unwrap().is_some(),
+        "disconnected drive must keep waiting"
+    );
+    let pending: Vec<String> = svc
+        .db()
+        .pending_removals(Some(ClientKind::Builtin))
+        .unwrap()
+        .into_iter()
+        .map(|(_, hash)| hash)
+        .collect();
+    assert_eq!(pending, vec![h('b'), h('c')]);
+}

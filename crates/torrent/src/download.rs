@@ -361,20 +361,66 @@ pub enum RemovalAction {
     Defer,
 }
 
+/// Whether a client error says the torrent's files or folder are missing (which can happen for a
+/// finished torrent whose drive was disconnected).
+pub(crate) fn is_missing_files_error(err: &str) -> bool {
+    let lower = err.to_ascii_lowercase();
+    lower.contains("files missing")
+        || lower.contains("moved or deleted")
+        || lower.contains("no such file or directory")
+        || lower.contains("no data found")
+        || lower.contains("folder not found")
+        || lower.contains("is not connected")
+}
+
 /// Decide whether a pending removal can safely delete `transfer` from the client.
 ///
-/// Only torrents the client explicitly reports as downloading, waiting to download, or stopped as
-/// a download (with progress < 1.0 and no error) are certainly unfinished.
+/// Only torrents the client explicitly reports as downloading, waiting to download, stopped as
+/// a download, or errored below 100% (other than missing files) are certainly unfinished.
 pub fn pending_removal_action(transfer: Option<&crate::clients::ClientTorrent>) -> RemovalAction {
     use crate::clients::TorrentStatus;
     let Some(t) = transfer else {
         return RemovalAction::Drop;
     };
-    if t.error.is_some() || t.status == TorrentStatus::Other {
+    if let Some(err) = t.error.as_deref() {
+        return if t.progress < 1.0 && !is_missing_files_error(err) {
+            RemovalAction::Remove
+        } else {
+            RemovalAction::Defer
+        };
+    }
+    if t.status == TorrentStatus::Other {
         return RemovalAction::Defer;
     }
     if t.progress >= 1.0 || matches!(t.status, TorrentStatus::Seeding | TorrentStatus::Stopped) {
         return RemovalAction::Drop;
+    }
+    RemovalAction::Remove
+}
+
+/// Decide whether a pending removal can safely delete a built-in torrent `t`.
+///
+/// An error with `done_at` empty and `have < size` is unfinished unless its files are missing or
+/// its drive is disconnected (`drive_offline`).
+pub fn builtin_pending_removal_action(
+    t: Option<&crate::repo::BuiltinTorrent>,
+    drive_offline: bool,
+) -> RemovalAction {
+    let Some(t) = t else {
+        return RemovalAction::Drop;
+    };
+    if t.done_at.is_some() {
+        return RemovalAction::Drop;
+    }
+    if t.size > 0 && t.have >= t.size {
+        return RemovalAction::Defer;
+    }
+    if let Some(err) = t.error.as_deref() {
+        return if !drive_offline && !is_missing_files_error(err) {
+            RemovalAction::Remove
+        } else {
+            RemovalAction::Defer
+        };
     }
     RemovalAction::Remove
 }
@@ -1412,8 +1458,52 @@ mod tests {
             pending_removal_action(Some(&mk(transmission_status(2, false), 0.4, None))),
             RemovalAction::Defer
         );
+        // Missing files can be a finished torrent on a disconnected drive: defer.
         assert_eq!(
             pending_removal_action(Some(&mk(TorrentStatus::Paused, 0.4, Some("Files missing")))),
+            RemovalAction::Defer
+        );
+        assert_eq!(
+            pending_removal_action(Some(&mk(
+                qbit_status("missingFiles"),
+                0.62,
+                Some("Files missing")
+            ))),
+            RemovalAction::Defer
+        );
+        assert_eq!(
+            pending_removal_action(Some(&mk(
+                TorrentStatus::Paused,
+                0.62,
+                Some("No data found! Ensure your drives are connected")
+            ))),
+            RemovalAction::Defer
+        );
+
+        // Other errors below 100% are certainly unfinished: remove.
+        assert_eq!(
+            pending_removal_action(Some(&mk(
+                qbit_status("error"),
+                0.62,
+                Some("No space left on device")
+            ))),
+            RemovalAction::Remove
+        );
+        assert_eq!(
+            pending_removal_action(Some(&mk(qbit_status("error"), 0.0, Some("Error")))),
+            RemovalAction::Remove
+        );
+        assert_eq!(
+            pending_removal_action(Some(&mk(
+                transmission_status(0, false),
+                0.62,
+                Some("Disk full")
+            ))),
+            RemovalAction::Remove
+        );
+        // An errored torrent at 100% is not unfinished: defer.
+        assert_eq!(
+            pending_removal_action(Some(&mk(qbit_status("error"), 1.0, Some("Disk full")))),
             RemovalAction::Defer
         );
 
@@ -1433,6 +1523,65 @@ mod tests {
         assert_eq!(
             pending_removal_action(Some(&mk(transmission_status(0, true), 1.0, None))),
             RemovalAction::Drop
+        );
+    }
+
+    #[test]
+    fn builtin_pending_removal_action_handles_errors_and_missing_files() {
+        use crate::repo::BuiltinTorrent;
+        let mk = |have: u64, size: u64, done_at: Option<i64>, error: Option<&str>| BuiltinTorrent {
+            hash: "abc".into(),
+            have,
+            size,
+            done_at,
+            error: error.map(str::to_string),
+            ..Default::default()
+        };
+
+        assert_eq!(
+            builtin_pending_removal_action(None, false),
+            RemovalAction::Drop
+        );
+        assert_eq!(
+            builtin_pending_removal_action(Some(&mk(100, 100, Some(10), Some("Disk full"))), false),
+            RemovalAction::Drop
+        );
+        // Unfinished error (disk full at 62%): remove.
+        assert_eq!(
+            builtin_pending_removal_action(
+                Some(&mk(62, 100, None, Some("No space left on device"))),
+                false
+            ),
+            RemovalAction::Remove
+        );
+        // Unfinished error at 0% before metadata: remove.
+        assert_eq!(
+            builtin_pending_removal_action(Some(&mk(0, 0, None, Some("Permission denied"))), false),
+            RemovalAction::Remove
+        );
+        // Files missing or folder missing or drive away: defer.
+        assert_eq!(
+            builtin_pending_removal_action(
+                Some(&mk(62, 100, None, Some("The files were moved or deleted."))),
+                false
+            ),
+            RemovalAction::Defer
+        );
+        assert_eq!(
+            builtin_pending_removal_action(
+                Some(&mk(62, 100, None, Some("Folder not found: /mnt/usb/Show"))),
+                false
+            ),
+            RemovalAction::Defer
+        );
+        assert_eq!(
+            builtin_pending_removal_action(Some(&mk(62, 100, None, Some("I/O error"))), true),
+            RemovalAction::Defer
+        );
+        // Already has all bytes (have >= size) without done_at: defer.
+        assert_eq!(
+            builtin_pending_removal_action(Some(&mk(100, 100, None, Some("Disk full"))), false),
+            RemovalAction::Defer
         );
     }
 }

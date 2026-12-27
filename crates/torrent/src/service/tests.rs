@@ -406,7 +406,7 @@ async fn a_renamed_folder_is_followed() {
 #[test]
 fn only_an_existing_folder_becomes_the_animes() {
     let dir = tempfile::tempdir().unwrap();
-    let (svc, _rx) = service(
+    let (svc, rx) = service(
         store(),
         http(),
         Arc::new(FakeLauncher::default()),
@@ -425,6 +425,7 @@ fn only_an_existing_folder_becomes_the_animes() {
     };
     svc.on_handed_off(&job);
     assert_eq!(saved(), "");
+    assert!(drain(&rx).is_empty());
     std::fs::create_dir_all(&folder).unwrap();
     svc.on_handed_off(&job);
     assert_eq!(saved(), folder.to_string_lossy());
@@ -1837,8 +1838,13 @@ async fn two_starting_clients_keep_their_own_wait() {
     s.clients.qbittorrent.path = "qbittorrent".into();
     s.clients.transmission.path = "transmission".into();
     svc.set_settings(s);
-    qbit.up.store(false, SeqCst);
+    // Already in qBittorrent waiting for its file list, so switching clients leaves it there.
+    qbit.files_after.store(usize::MAX, SeqCst);
     queue_magnet(&svc, dir.path());
+    svc.process_downloads().await;
+    assert_eq!(svc.downloads()[0].state, DownloadState::AwaitingFiles);
+    qbit.up.store(false, SeqCst);
+    tokio::time::advance(Duration::from_secs(1)).await;
     let mut s = svc.settings();
     s.download.client = ClientKind::Transmission;
     svc.set_settings(s);
@@ -1883,7 +1889,7 @@ async fn two_starting_clients_keep_their_own_wait() {
     assert_eq!(
         j,
         [
-            (ClientKind::QBittorrent, DownloadState::Queued, 0),
+            (ClientKind::QBittorrent, DownloadState::AwaitingFiles, 0),
             (ClientKind::Transmission, DownloadState::Queued, 0)
         ]
     );
@@ -1909,6 +1915,298 @@ async fn two_starting_clients_keep_their_own_wait() {
         svc.state()
             .client_down
             .contains_key(&ClientKind::Transmission)
+    );
+}
+
+/// Waiting downloads (`queued`, `held`) follow a client switch (and leftovers follow at startup),
+/// retrying a failed download uses the selected client, and anything already at the old client
+/// stays there.
+#[cfg(feature = "builtin-client")]
+#[tokio::test(start_paused = true)]
+async fn waiting_and_retried_downloads_follow_the_selected_client() {
+    use crate::download::DownloadRequest;
+    use std::sync::atomic::Ordering::SeqCst;
+
+    let dir = tempfile::tempdir().unwrap();
+    let default_folder = dir.path().join("Downloads");
+    let (svc, rx, qbit, local, _launcher) = qbit_service(dir.path());
+    svc.set_config(ServiceConfig {
+        data_dir: dir.path().to_path_buf(),
+        default_folder: Some(default_folder.clone()),
+        ..Default::default()
+    });
+    let mut s = svc.settings();
+    s.download.start_client = false;
+    svc.set_settings(s);
+
+    // 1. One download already handed off to qBittorrent stays on qBittorrent.
+    queue_plain_magnet(&svc, 1);
+    svc.process_downloads().await;
+    let handed_off = svc.downloads()[0].id;
+    assert_eq!(
+        svc.db().download(handed_off).unwrap().unwrap().state,
+        DownloadState::HandedOff
+    );
+
+    // 2. A queued download (without a destination) waits for closed qBittorrent.
+    qbit.up.store(false, SeqCst);
+    let hash_q = "0000000000000000000000000000000000000002";
+    let mut req_q = DownloadRequest::from_item(
+        &TorrentItem {
+            title: "Queued show - 02".into(),
+            link: format!("magnet:?xt=urn:btih:{hash_q}"),
+            magnet: Some(format!("magnet:?xt=urn:btih:{hash_q}")),
+            info_hash: Some(hash_q.into()),
+            ..Default::default()
+        },
+        None,
+        None,
+        DownloadOrigin::Manual,
+    );
+    req_q.client = ClientKind::QBittorrent;
+    let queued = svc.enqueue(req_q, svc.now()).unwrap();
+    svc.process_downloads().await;
+    assert!(
+        svc.db()
+            .download(queued)
+            .unwrap()
+            .unwrap()
+            .next_attempt_at
+            .is_some()
+    );
+
+    // 3. A held download made while qBittorrent was selected.
+    let mut s = svc.settings();
+    s.download.queue_start = crate::settings::QueueStart::Manual;
+    svc.set_settings(s);
+    queue_plain_magnet(&svc, 3);
+    let held = svc.downloads().last().unwrap().id;
+    assert_eq!(
+        svc.db().download(held).unwrap().unwrap().state,
+        DownloadState::Held
+    );
+
+    // 4. A failed download on qBittorrent.
+    queue_plain_magnet(&svc, 4);
+    let failed = svc.downloads().last().unwrap().id;
+    let mut f = svc.db().download(failed).unwrap().unwrap();
+    f.state = DownloadState::Failed;
+    f.last_error = Some("old error".into());
+    svc.db().update_download(&f, svc.now()).unwrap();
+
+    // Switch to built-in: queued and held move right away (with retry time cleared), handed-off
+    // and failed stay on qBittorrent until failed is retried.
+    let qbit_adds_before = paths(&local, 0)
+        .iter()
+        .filter(|p| *p == "/torrents/add")
+        .count();
+    drain(&rx);
+    let mut s = svc.settings();
+    s.download.client = ClientKind::Builtin;
+    svc.set_settings(s);
+    assert!(drain(&rx).contains(&TorrentEvent::DownloadsChanged));
+
+    let dl = |id| svc.db().download(id).unwrap().unwrap();
+    assert_eq!(dl(handed_off).client, ClientKind::QBittorrent);
+    assert_eq!(dl(queued).client, ClientKind::Builtin);
+    assert_eq!(dl(queued).next_attempt_at, None);
+    assert_eq!(dl(held).client, ClientKind::Builtin);
+    assert_eq!(dl(failed).client, ClientKind::QBittorrent);
+    assert!(svc.client_wait().is_none());
+
+    // Queued starts immediately on built-in and gets its default folder.
+    svc.process_downloads().await;
+    assert_eq!(dl(queued).state, DownloadState::HandedOff);
+    let builtin_q = svc.db().builtin_torrent(hash_q).unwrap().unwrap();
+    assert_eq!(builtin_q.folder, default_folder);
+
+    // Starting the held download and retrying the failed download both use built-in.
+    svc.start_download(held);
+    svc.retry_download(failed);
+    assert_eq!(dl(failed).client, ClientKind::Builtin);
+    svc.process_downloads().await;
+    assert_eq!(dl(held).state, DownloadState::HandedOff);
+    assert_eq!(dl(failed).state, DownloadState::HandedOff);
+    let qbit_adds_after = paths(&local, 0)
+        .iter()
+        .filter(|p| *p == "/torrents/add")
+        .count();
+    assert_eq!(qbit_adds_after, qbit_adds_before);
+
+    // Leftovers from an older run (already saved with another client) move once at startup.
+    let insert_old = |n: u32, state: DownloadState, next: Option<i64>| {
+        let hash = format!("{n:040x}");
+        let mut req = DownloadRequest::from_item(
+            &TorrentItem {
+                title: format!("Leftover - {n}"),
+                link: format!("magnet:?xt=urn:btih:{hash}"),
+                magnet: Some(format!("magnet:?xt=urn:btih:{hash}")),
+                info_hash: Some(hash),
+                ..Default::default()
+            },
+            None,
+            None,
+            DownloadOrigin::Manual,
+        );
+        req.client = ClientKind::QBittorrent;
+        req.state = state;
+        let id = svc.db().enqueue_download(&req, svc.now()).unwrap().unwrap();
+        if let Some(at) = next {
+            let mut row = dl(id);
+            row.next_attempt_at = Some(at);
+            svc.db().update_download(&row, svc.now()).unwrap();
+        }
+        id
+    };
+    let old_queued = insert_old(5, DownloadState::Queued, Some(svc.now() + 300));
+    let old_held = insert_old(6, DownloadState::Held, None);
+    let old_awaiting = insert_old(7, DownloadState::Queued, None);
+    let mut aw = dl(old_awaiting);
+    aw.state = DownloadState::AwaitingFiles;
+    svc.db().update_download(&aw, svc.now()).unwrap();
+
+    svc.startup();
+    assert_eq!(dl(old_queued).client, ClientKind::Builtin);
+    assert_eq!(dl(old_queued).next_attempt_at, None);
+    assert_eq!(dl(old_held).client, ClientKind::Builtin);
+    assert_eq!(dl(old_awaiting).client, ClientKind::QBittorrent);
+    assert_eq!(dl(handed_off).client, ClientKind::QBittorrent);
+
+    svc.close().await;
+}
+
+/// Switching clients while `process_downloads` is waiting on the old client (whether it then
+/// answers or is unreachable) or while a `Fetching` job fails and returns to `Queued` moves the
+/// download straight to the new client with no wait left from the old one.
+#[cfg(feature = "builtin-client")]
+#[tokio::test(start_paused = true)]
+async fn client_switch_while_asking_old_client_moves_download_to_new_client() {
+    use std::sync::atomic::Ordering::SeqCst;
+
+    // 1 & 2: switching to Built-in while `client_ready(qBittorrent).await` is waiting, both when
+    // qBittorrent is closed and when it answers.
+    for up in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let (svc, _rx, qbit, local, _launcher) = qbit_service(dir.path());
+        svc.set_config(ServiceConfig {
+            data_dir: dir.path().to_path_buf(),
+            default_folder: Some(dir.path().join("Downloads")),
+            ..Default::default()
+        });
+        let mut s = svc.settings();
+        s.download.start_client = false;
+        svc.set_settings(s);
+        qbit.up.store(up, SeqCst);
+
+        queue_plain_magnet(&svc, 1);
+        let id = svc.downloads()[0].id;
+        let switch = svc.clone();
+        *qbit.on_request.lock().unwrap() = Some(Box::new(move || {
+            let mut s = switch.settings();
+            s.download.client = ClientKind::Builtin;
+            switch.set_settings(s);
+        }));
+
+        svc.process_downloads().await;
+        let d = svc.db().download(id).unwrap().unwrap();
+        assert_eq!(d.client, ClientKind::Builtin, "client up: {up}");
+        assert_eq!(d.state, DownloadState::HandedOff, "client up: {up}");
+        assert_eq!(d.next_attempt_at, None, "client up: {up}");
+        assert!(
+            !local
+                .requests()
+                .iter()
+                .any(|r| r.url.contains("/torrents/add")),
+            "nothing was sent to qBittorrent (up: {up})"
+        );
+        assert!(svc.client_wait().is_none(), "client up: {up}");
+        assert_eq!(svc.db().builtin_torrents().unwrap().len(), 1);
+        svc.close().await;
+    }
+
+    // 3: a job already in `Fetching` whose add fails (qBittorrent went down mid-add) returns to
+    // `Queued`; if the user switched to Built-in meanwhile, it moves to Built-in with no wait.
+    let dir = tempfile::tempdir().unwrap();
+    let (svc, _rx, qbit, _local, _launcher) = qbit_service(dir.path());
+    svc.set_config(ServiceConfig {
+        data_dir: dir.path().to_path_buf(),
+        default_folder: Some(dir.path().join("Downloads")),
+        ..Default::default()
+    });
+    let mut s = svc.settings();
+    s.download.start_client = false;
+    svc.set_settings(s);
+    queue_plain_magnet(&svc, 3);
+    let id = svc.downloads()[0].id;
+    let switch = svc.clone();
+    let down = qbit.clone();
+    *qbit.on_add.lock().unwrap() = Some(Box::new(move || {
+        down.up.store(false, SeqCst);
+        let mut s = switch.settings();
+        s.download.client = ClientKind::Builtin;
+        switch.set_settings(s);
+    }));
+    svc.process_downloads().await;
+    let d = svc.db().download(id).unwrap().unwrap();
+    assert_eq!(d.client, ClientKind::Builtin);
+    assert_eq!(d.state, DownloadState::HandedOff, "{:?}", d.last_error);
+    assert_eq!(d.next_attempt_at, None);
+    assert!(svc.client_wait().is_none());
+    assert_eq!(svc.db().builtin_torrents().unwrap().len(), 1);
+    svc.close().await;
+}
+
+/// Without a user-chosen folder, files indexed on a disconnected library drive still keep that
+/// folder as the destination (waiting for the drive) even when a second library folder is online.
+#[tokio::test(start_paused = true)]
+async fn missing_library_drive_waits_even_without_user_folder() {
+    let dir = tempfile::tempdir().unwrap();
+    let missing_root = dir.path().join("DisconnectedDrive");
+    let missing_folder = missing_root.join("Sousou no Frieren");
+    let online_root = dir.path().join("OnlineLibrary");
+    std::fs::create_dir_all(&online_root).unwrap();
+
+    let (svc, _rx) = service(
+        store(),
+        http(),
+        Arc::new(FakeLauncher::default()),
+        dir.path(),
+    );
+    let mut s = svc.settings();
+    s.download.client = ClientKind::External;
+    svc.set_settings(s);
+    // No user folder set; the library index reports the anime's files on the missing drive.
+    assert!(
+        svc.db()
+            .store()
+            .get_anime_user(FRIEREN)
+            .unwrap()
+            .unwrap_or_default()
+            .folder
+            .is_empty()
+    );
+    svc.set_library(LibraryInfo {
+        folders: HashMap::from([(FRIEREN, missing_folder.clone())]),
+        roots: vec![missing_root.clone(), online_root],
+        ..Default::default()
+    });
+
+    assert_eq!(
+        svc.destination(svc.anime_view(FRIEREN).as_ref(), ""),
+        Some((missing_folder.clone(), false))
+    );
+    let want = crate::pick::Want::Episode(12);
+    assert_eq!(svc.download_episode(FRIEREN, want).await, Ok(true));
+    svc.process_downloads().await;
+    let d = svc.downloads().remove(0);
+    assert_eq!(d.destination, Some(missing_folder));
+    assert_eq!(d.state, DownloadState::Queued);
+    assert!(
+        d.last_error
+            .as_deref()
+            .is_some_and(|e| e.contains("is not connected")),
+        "{:?}",
+        d.last_error
     );
 }
 

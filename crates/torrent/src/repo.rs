@@ -593,6 +593,19 @@ impl TorrentDb {
         })
     }
 
+    /// Move waiting downloads (`queued`, `held`) that no client has yet to `client`, clearing
+    /// any retry time that waited for the old client. Returns how many changed.
+    pub fn move_waiting_downloads(&self, client: ClientKind, now: i64) -> Result<usize> {
+        self.store.write(|tx| {
+            Ok(tx.execute(
+                "UPDATE torrent_download
+                 SET client = ?1, next_attempt_at = NULL, updated_at = ?2
+                 WHERE state IN ('queued', 'held') AND client != ?1",
+                params![client.as_str(), now],
+            )?)
+        })
+    }
+
     /// The jobs of `client` (queued or waiting for their file list) wait until at least
     /// `until`: the client was found closed or starting, and one check per pass is enough
     /// (#285). Later retry times stay.
@@ -637,18 +650,23 @@ impl TorrentDb {
         self.store.write(|tx| Self::write_download(tx, d, now))
     }
 
-    /// [`Self::update_download`], but only while the row is in state `from`. `false`: it is not
-    /// (any more), and was left alone.
+    /// [`Self::update_download`], but only while the row is still in state `from` (and, when
+    /// `from` is `Queued`, still on `from_client`). `false`: somebody changed it since, and it
+    /// was left alone.
     pub fn update_download_from(
         &self,
         d: &DownloadRequest,
         from: DownloadState,
+        from_client: ClientKind,
         now: i64,
     ) -> Result<bool> {
         self.store.write(|tx| {
             let same = tx.query_row(
-                "SELECT EXISTS(SELECT 1 FROM torrent_download WHERE id = ?1 AND state = ?2)",
-                params![d.id, from.as_str()],
+                "SELECT EXISTS(
+                    SELECT 1 FROM torrent_download
+                    WHERE id = ?1 AND state = ?2 AND (?2 != 'queued' OR client = ?3)
+                )",
+                params![d.id, from.as_str(), from_client.as_str()],
                 |r| r.get(0),
             )?;
             if same {
@@ -660,12 +678,13 @@ impl TorrentDb {
 
     fn write_download(c: &rusqlite::Connection, d: &DownloadRequest, now: i64) -> Result<()> {
         c.execute(
-            "UPDATE torrent_download SET state=?2, attempts=?3, last_error=?4, next_attempt_at=?5,
-                   torrent_file=?6, info_hash=?7, magnet=?8, updated_at=?9,
-                   handed_off_at = CASE WHEN ?2 = 'handed_off' THEN ?9 ELSE handed_off_at END
+            "UPDATE torrent_download SET client=?2, state=?3, attempts=?4, last_error=?5,
+                   next_attempt_at=?6, torrent_file=?7, info_hash=?8, magnet=?9, updated_at=?10,
+                   handed_off_at = CASE WHEN ?3 = 'handed_off' THEN ?10 ELSE handed_off_at END
                  WHERE id = ?1",
             params![
                 d.id,
+                d.client.as_str(),
                 d.state.as_str(),
                 d.attempts,
                 d.last_error,
@@ -1387,6 +1406,51 @@ mod tests {
         assert_eq!(db.client_job_count(ClientKind::QBittorrent).unwrap(), 2);
         assert_eq!(db.wake_client_jobs(ClientKind::QBittorrent, 20).unwrap(), 1);
         assert_eq!(db.next_download(20).unwrap().unwrap().id, id);
+
+        // Moving waiting downloads updates only queued/held jobs from other clients and clears
+        // their retry time; active/finished jobs keep their client.
+        let held_id = db
+            .enqueue_download(
+                &DownloadRequest {
+                    state: DownloadState::Held,
+                    ..req(3)
+                },
+                20,
+            )
+            .unwrap()
+            .unwrap();
+        let fetching_id = db.enqueue_download(&req(4), 20).unwrap().unwrap();
+        let mut fetching = db.download(fetching_id).unwrap().unwrap();
+        fetching.state = DownloadState::Fetching;
+        db.update_download(&fetching, 20).unwrap();
+        let awaiting_id = db.enqueue_download(&req(5), 20).unwrap().unwrap();
+        let mut awaiting = db.download(awaiting_id).unwrap().unwrap();
+        awaiting.state = DownloadState::AwaitingFiles;
+        db.update_download(&awaiting, 20).unwrap();
+        let handed_id = db.enqueue_download(&req(6), 20).unwrap().unwrap();
+        let mut handed = db.download(handed_id).unwrap().unwrap();
+        handed.state = DownloadState::HandedOff;
+        db.update_download(&handed, 20).unwrap();
+
+        assert_eq!(
+            db.move_waiting_downloads(ClientKind::Builtin, 25).unwrap(),
+            3
+        );
+        assert_eq!(
+            db.move_waiting_downloads(ClientKind::Builtin, 26).unwrap(),
+            0
+        );
+        for moved in [id, other, held_id] {
+            let row = db.download(moved).unwrap().unwrap();
+            assert_eq!(row.client, ClientKind::Builtin);
+            assert_eq!(row.next_attempt_at, None);
+        }
+        for kept in [fetching_id, awaiting_id, handed_id] {
+            assert_eq!(
+                db.download(kept).unwrap().unwrap().client,
+                ClientKind::QBittorrent
+            );
+        }
     }
 
     #[test]

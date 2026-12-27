@@ -352,8 +352,18 @@ impl TorrentService {
         }
         #[cfg(feature = "builtin-client")]
         self.inner.builtin.set_settings(s.clients.builtin);
+        let moved = self
+            .report(
+                self.inner
+                    .db
+                    .move_waiting_downloads(s.download.client, self.now()),
+            )
+            .unwrap_or(0);
         // A path typed while downloads wait makes "Start" possible at once (#285).
         self.refresh_can_start();
+        if moved > 0 {
+            self.emit(TorrentEvent::DownloadsChanged);
+        }
         self.emit(TorrentEvent::SettingsChanged);
         self.wake();
     }
@@ -442,6 +452,14 @@ impl TorrentService {
         }
         if !s.automatic.filters_migrated {
             self.carry_filters(s);
+        }
+        let client = self.settings_snapshot().download.client;
+        if self
+            .report(self.inner.db.move_waiting_downloads(client, self.now()))
+            .unwrap_or(0)
+            > 0
+        {
+            self.emit(TorrentEvent::DownloadsChanged);
         }
         self.report(self.inner.db.prune_tracked(self.now()));
         self.report(self.inner.db.prune_downloads(self.now()));

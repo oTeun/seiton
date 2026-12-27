@@ -59,7 +59,9 @@ impl TorrentService {
 
     pub fn retry_download(&self, id: i64) {
         if let Some(mut d) = self.inner.db.download(id).ok().flatten() {
+            d.client = self.state().settings.download.client;
             d.state = DownloadState::Queued;
+            d.last_error = None;
             d.next_attempt_at = None;
             d.attempts = 0;
             self.report(self.inner.db.update_download(&d, self.now()));
@@ -89,7 +91,7 @@ impl TorrentService {
         {
             let from = std::mem::replace(&mut d.state, DownloadState::Cancelled);
             // Again when the queue took the job a step further in between.
-            if self.update_from(&d, from) {
+            if self.update_from(&mut d, from) {
                 self.state().files_deadline.remove(&id);
                 self.remove_unchosen(&d);
                 return true;
@@ -98,9 +100,22 @@ impl TorrentService {
         false
     }
 
-    /// Save a job that was read in state `from`. `false`: somebody else changed it since.
-    fn update_from(&self, d: &DownloadRequest, from: DownloadState) -> bool {
-        let saved = self.inner.db.update_download_from(d, from, self.now());
+    /// Save a job that was read in state `from`. `false`: somebody else changed it since
+    /// (cancelled, held, or moved to another client while waiting). A job returning to `Queued`
+    /// follows the currently selected client, clearing any wait time for its old client.
+    fn update_from(&self, d: &mut DownloadRequest, from: DownloadState) -> bool {
+        let from_client = d.client;
+        if d.state == DownloadState::Queued {
+            let selected = self.state().settings.download.client;
+            if d.client != selected {
+                d.client = selected;
+                d.next_attempt_at = None;
+            }
+        }
+        let saved = self
+            .inner
+            .db
+            .update_download_from(d, from, from_client, self.now());
         // A failed write is not a change: it was reported.
         self.report(saved) != Some(false)
     }
@@ -215,7 +230,7 @@ impl TorrentService {
                 let news = job.last_error.as_ref() != Some(&waits);
                 job.last_error = Some(waits);
                 job.next_attempt_at = Some(now + FOLDER_WAIT_SECS);
-                self.update_from(&job, from);
+                self.update_from(&mut job, from);
                 if news {
                     self.emit(TorrentEvent::DownloadsChanged);
                 }
@@ -228,8 +243,8 @@ impl TorrentService {
                 match self.client_ready(job.client).await {
                     Ok(None) => {
                         job.state = DownloadState::Fetching;
-                        // Held, cancelled or removed while the client was asked: leave it.
-                        if !self.update_from(&job, from) {
+                        // Held, cancelled, removed or switched to another client while asked: leave it.
+                        if !self.update_from(&mut job, from) {
                             continue;
                         }
                         from = job.state;
@@ -262,7 +277,7 @@ impl TorrentService {
                     job.last_error = None;
                     // A `.torrent` has its files at once: look in this pass, then once a second.
                     job.next_attempt_at = Some(if first { now } else { now + 1 });
-                    if !self.update_from(&job, from) {
+                    if !self.update_from(&mut job, from) {
                         self.take_back(&job, added).await;
                         continue;
                     }
@@ -280,19 +295,20 @@ impl TorrentService {
                         JobStep::ClientStarting => 1,
                         _ => CLIENT_WAIT_SECS,
                     };
+                    let tried = job.client;
                     let quiet = from != DownloadState::Fetching && job.last_error.is_none();
                     if from != DownloadState::AwaitingFiles {
                         job.state = DownloadState::Queued;
                     }
                     job.last_error = None;
                     job.next_attempt_at = Some(now + delay);
-                    if !self.update_from(&job, from) {
+                    if !self.update_from(&mut job, from) {
                         self.take_back(&job, added).await;
                         continue;
                     }
-                    self.report(self.inner.db.defer_client_jobs(job.client, now + delay));
-                    self.restart_file_waits(job.client);
-                    if quiet {
+                    self.report(self.inner.db.defer_client_jobs(tried, now + delay));
+                    self.restart_file_waits(tried);
+                    if quiet && job.client == tried {
                         // The rows follow `client_wait()`; nothing else has changed.
                         continue;
                     }
@@ -305,7 +321,7 @@ impl TorrentService {
                     }
                     job.last_error = None;
                     job.next_attempt_at = None;
-                    if !self.update_from(&job, from) {
+                    if !self.update_from(&mut job, from) {
                         self.take_back(&job, added).await;
                         continue;
                     }
@@ -333,7 +349,7 @@ impl TorrentService {
                         }
                         None => job.state = DownloadState::Failed,
                     }
-                    if !self.update_from(&job, from) {
+                    if !self.update_from(&mut job, from) {
                         self.take_back(&job, added).await;
                         continue;
                     }
@@ -488,6 +504,9 @@ impl TorrentService {
                     Ok(o) => o,
                     // Closed in the meantime: wait for it like any other job (#285).
                     Err(ClientError::Unreachable(_)) => {
+                        if self.state().settings.download.client != kind {
+                            return Ok(JobStep::ClientWaiting);
+                        }
                         return Ok(self.client_unreachable(kind, client.name()));
                     }
                     Err(e) => return Err(client_job_error(e)),
@@ -540,6 +559,9 @@ impl TorrentService {
                 Err(JobError::Permanent("Invalid username or password.".into()))
             }
             Err(ClientError::Unreachable(_)) => {
+                if self.state().settings.download.client != kind {
+                    return Ok(Some(JobStep::Dropped));
+                }
                 Ok(Some(self.client_unreachable(kind, client.name())))
             }
             Err(e) => Err(JobError::Transient(e.to_string())),

@@ -53,7 +53,8 @@ impl EpisodeDownload {
             Self::Searching => EpisodeAction::Searching,
             Self::Waiting | Self::Complete => EpisodeAction::Wait,
             Self::Failed(_) => EpisodeAction::Retry,
-            Self::Held(_) | Self::Running { paused: true, .. } => EpisodeAction::Resume,
+            Self::Held(_) => EpisodeAction::Held,
+            Self::Running { paused: true, .. } => EpisodeAction::Resume,
             Self::Running { .. } => EpisodeAction::Pause,
         }
     }
@@ -61,8 +62,8 @@ impl EpisodeDownload {
     /// For the bar along the picture; `None`: no bar.
     pub fn progress(&self) -> Option<f32> {
         match self {
-            Self::Searching | Self::Failed(_) => None,
-            Self::Waiting | Self::Held(_) => Some(0.0),
+            Self::Searching | Self::Failed(_) | Self::Held(_) => None,
+            Self::Waiting => Some(0.0),
             Self::Running { progress, .. } => Some(*progress),
             Self::Complete => Some(1.0),
         }
@@ -488,11 +489,11 @@ mod tests {
             of(&[job(1, (1, 1), Held)], None, 1),
             Some(EpisodeDownload::Held(1))
         );
-        // Like a paused download that has nothing yet.
+        // Its own icon, and no bar: nothing is on its way.
         let held = EpisodeDownload::Held(1);
         assert_eq!(
             (held.action(), held.progress()),
-            (EpisodeAction::Resume, Some(0.0))
+            (EpisodeAction::Held, None)
         );
         assert_eq!(of(&[job(1, (1, 1), Cancelled)], None, 1), None);
 

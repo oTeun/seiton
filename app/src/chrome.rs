@@ -768,7 +768,7 @@ impl Shell {
             let on = !s.settings.recognition.detection_enabled;
             s.settings.recognition.detection_enabled = on;
             s.save_settings();
-            cx.notify();
+            s.detection_changed(cx);
         });
     }
 

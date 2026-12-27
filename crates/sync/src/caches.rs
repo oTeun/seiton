@@ -420,7 +420,7 @@ impl SyncService {
 
     /// Episode mapping for an anime (AniZip), cached offline for the mapping TTL: the short one
     /// while the anime airs (#177), so a new episode's card fills in. `None` when the provider
-    /// has no data. Errors only when nothing is cached and the fetch fails.
+    /// has no data and nothing is cached. Errors only when nothing is cached and the fetch fails.
     pub async fn mapping(&self, id: AnimeId) -> Result<Option<AnimeMapping>> {
         let store = self.store();
         let ttls = self.state().config.ttls.clone();
@@ -463,9 +463,19 @@ impl SyncService {
                 Ok(Some(mapping))
             }
             Err(MappingError::NotFound(_)) => {
-                // Remember the miss for the TTL so it is not refetched on every scan.
-                store.mapping_put(id, &serde_json::json!({}), now)?;
-                Ok(None)
+                // Remember the miss for the TTL so it is not refetched on every scan. A good
+                // cached mapping is kept with a renewed fetch time instead (#376): a miss on
+                // refetch must not wipe the titles, stills and numbering it had.
+                match cached.and_then(|c| parse(&c.data).map(|m| (m, c.data))) {
+                    Some((old, data)) => {
+                        store.mapping_put(id, &data, now)?;
+                        Ok(Some(old))
+                    }
+                    None => {
+                        store.mapping_put(id, &serde_json::json!({}), now)?;
+                        Ok(None)
+                    }
+                }
             }
             Err(e) => match cached {
                 Some(c) => Ok(parse(&c.data)),

@@ -1,8 +1,8 @@
 //! Settings > Torrents (SET-TOR-01..03, SET-ADV-02 torrent part, DATA-07 torrent part): one
-//! page with the usual settings and an Advanced fold for the rest (11). Its Filters row opens
-//! the filter list (11.3, `torrents/filters.rs`) in place of the page. The torrent caches
-//! (11.6) are cleared under Network & Storage. Everything saves as it changes; text fields
-//! when Enter is pressed or they lose focus (#36).
+//! page with the usual settings and a block for the chosen client (#437), each with an Advanced
+//! fold for the rest (11). Its Filters row opens the filter list (11.3, `torrents/filters.rs`)
+//! in place of the page. The torrent caches (11.6) are cleared under Network & Storage.
+//! Everything saves as it changes; text fields when Enter is pressed or they lose focus (#36).
 
 use std::cell::Cell;
 use std::path::Path;
@@ -35,8 +35,11 @@ use crate::torrent_service::{QBT_SECRET, TRANSMISSION_SECRET};
 
 /// Horizontal padding of settings rows (matches `settings::kit::ROW_PAD_X`, #348).
 const SETTINGS_ROW_PAD_X: f32 = 20.0;
-/// The page's Advanced fold (see `SettingsView::fold_trigger`).
-const ADVANCED: &str = "tor-advanced";
+/// The Advanced folds of the page's blocks, in page order (see `SettingsView::fold_trigger`):
+/// the general settings, then the client's own.
+pub(super) const ADVANCED: [&str; 2] = [GENERAL_ADVANCED, CLIENT_ADVANCED];
+const GENERAL_ADVANCED: &str = "tor-advanced";
+const CLIENT_ADVANCED: &str = "tor-client-advanced";
 
 #[derive(Clone)]
 pub struct TorSettingsForm {
@@ -72,8 +75,8 @@ pub struct TorSettingsForm {
     tr_found: Option<String>,
     /// Open select popover (key), as in `select_box`.
     pub open: Option<String>,
-    /// Scroll to the Advanced fold the next time it is drawn (see `scroll_here`).
-    reveal: Rc<Cell<bool>>,
+    /// Scroll to this Advanced fold the next time it is drawn (see `scroll_here`).
+    reveal: Rc<Cell<Option<&'static str>>>,
 }
 
 fn masked(
@@ -598,9 +601,9 @@ impl SettingsView {
         cx.notify();
     }
 
-    /// Settings > Torrents (11): what decides whether and where something downloads, then
-    /// everything else in one Advanced fold.
-    pub(super) fn torrents_page(&mut self, theme: &Theme, cx: &mut Context<Self>) -> Section {
+    /// Settings > Torrents (11): what decides whether and where something downloads, then the
+    /// chosen client's own settings in a block of their own (#437).
+    pub(super) fn torrents_page(&mut self, theme: &Theme, cx: &mut Context<Self>) -> Vec<Section> {
         let (s, sources) = {
             let t = &self.state.read(cx).torrent;
             (t.settings.clone(), t.sources.clone())
@@ -635,32 +638,59 @@ impl SettingsView {
                     .into_any_element(),
             )
             .found_by("select prefer rank skip discard resolution release group");
-        let page = self.client_rows(page, theme, &s, cx);
         let page = self.download_to_row(page, theme, &s, cx);
+        // Last: the block below is about the client picked here.
+        let page = self.client_row(page, theme, &s, cx);
 
         let more = Section::new("").heading(theme, "Automatic downloads");
         let more = self.automatic_rows(more, theme, &s, cx);
         let more = self.feed_rows(more.heading(theme, "Feeds"), theme, &s, &sources, cx);
         let more = self.download_rows(more.heading(theme, "Downloads"), theme, &s, cx);
-        let more = more.heading(theme, s.download.client.label());
-        let more = match s.download.client {
-            ClientKind::Builtin => self.builtin_rows(more, theme, &s, cx),
-            ClientKind::QBittorrent => self.qbt_rows(more, theme, &s, cx),
-            ClientKind::Transmission => self.start_client_row(more, theme, &s, cx),
-            ClientKind::External => self.external_rows(more, theme, &s, cx),
+        let (open, trigger) = self.fold_trigger(GENERAL_ADVANCED, cx);
+        let trigger = trigger.relative().child(self.scroll_here(GENERAL_ADVANCED));
+        let page = page
+            .advanced_rows(more)
+            .fold(open, "Advanced", None, trigger);
+        vec![page, self.client_block(theme, &s, cx)]
+    }
+
+    /// Everything that only concerns the chosen client, under its name (#437).
+    fn client_block(
+        &mut self,
+        theme: &Theme,
+        s: &TorrentSettings,
+        cx: &mut Context<Self>,
+    ) -> Section {
+        let client = s.download.client;
+        let block = Section::new(client.label());
+        let (block, more) = match client {
+            ClientKind::Builtin => (
+                self.builtin_rows(block, theme, s, cx),
+                self.builtin_network_rows(theme, s, cx),
+            ),
+            ClientKind::QBittorrent => (
+                self.qbt_connection(block, theme, s, cx),
+                self.qbt_rows(theme, s, cx),
+            ),
+            ClientKind::Transmission => {
+                return self.transmission_connection(block, theme, s, cx);
+            }
+            ClientKind::External => return self.external_rows(block, theme, s, cx),
         };
-        let (open, trigger) = self.fold_trigger(ADVANCED, cx);
-        let trigger = trigger.relative().child(self.scroll_here());
-        page.advanced_rows(more)
+        let (open, trigger) = self.fold_trigger(CLIENT_ADVANCED, cx);
+        let trigger = trigger.relative().child(self.scroll_here(CLIENT_ADVANCED));
+        block
+            .advanced_rows(more)
             .fold(open, "Advanced", None, trigger)
     }
 
-    /// Scrolls the page to its parent once, after [`TorSettingsForm::reveal`] was set.
-    fn scroll_here(&self) -> impl gpui::IntoElement + use<> {
+    /// Scrolls the page to its parent once, after [`TorSettingsForm::reveal`] was set to `fold`.
+    fn scroll_here(&self, fold: &'static str) -> impl gpui::IntoElement + use<> {
         let (reveal, scroll) = (self.tor.reveal.clone(), self.scroll.clone());
         canvas(
             move |bounds, window, _| {
-                if reveal.take() {
+                if reveal.get() == Some(fold) {
+                    reveal.set(None);
                     let mut offset = scroll.offset();
                     offset.y -= bounds.top() - scroll.bounds().top() - px(layout::SPACE_2XL);
                     scroll.set_offset(offset);
@@ -674,10 +704,12 @@ impl SettingsView {
         .size_full()
     }
 
-    /// Open the Advanced fold, and scroll to it when `reveal`.
-    pub(super) fn open_torrent_advanced(&mut self, reveal: bool) {
-        self.form.folds.insert(ADVANCED);
-        self.tor.reveal.set(reveal);
+    /// Open these Advanced folds, and scroll to the first when `reveal`.
+    pub(super) fn open_torrent_advanced(&mut self, folds: &[&'static str], reveal: bool) {
+        self.form.folds.extend(folds);
+        self.tor
+            .reveal
+            .set(folds.first().copied().filter(|_| reveal));
     }
 
     /// The feed for new releases with its Test button and result (11.1).
@@ -729,8 +761,8 @@ impl SettingsView {
             }))
     }
 
-    /// Which client downloads, and how Seiton reaches it (11.4).
-    fn client_rows(
+    /// Which client downloads (11.4).
+    fn client_row(
         &mut self,
         section: Section,
         theme: &Theme,
@@ -751,15 +783,9 @@ impl SettingsView {
             |this, v, _, cx| this.tor_set(cx, |s| s.download.client = v),
             cx,
         );
-        let section = section
+        section
             .row(theme, "BitTorrent client", "", client_sel)
-            .found_by("built-in qbittorrent transmission external app");
-        match client {
-            ClientKind::Builtin => section,
-            ClientKind::QBittorrent => self.qbt_connection(section, theme, s, cx),
-            ClientKind::Transmission => self.transmission_connection(section, theme, s, cx),
-            ClientKind::External => self.external_connection(section, theme, s, cx),
-        }
+            .found_by("built-in qbittorrent transmission external app")
     }
 
     /// When automatic downloads start and how often the feed is checked (8.11).
@@ -986,7 +1012,7 @@ impl SettingsView {
         .detach();
     }
 
-    /// "Start qBittorrent automatically" (#285): off, downloads wait until it runs.
+    /// "Start automatically" (#285): off, downloads wait until the client runs.
     fn start_client_row(
         &mut self,
         section: Section,
@@ -997,7 +1023,7 @@ impl SettingsView {
         section
             .row(
                 theme,
-                &format!("Start {} automatically", s.download.client.label()),
+                "Start automatically",
                 "",
                 self.tor_toggle(
                     theme,
@@ -1010,7 +1036,7 @@ impl SettingsView {
             .found_by("launch executable")
     }
 
-    /// The built-in client (15.6, #361): limits, seeding and how others reach it.
+    /// The built-in client (15.6, #361): limits and seeding.
     fn builtin_rows(
         &mut self,
         section: Section,
@@ -1060,6 +1086,17 @@ impl SettingsView {
                     cx,
                 ),
             )
+    }
+
+    /// How others reach the built-in client.
+    fn builtin_network_rows(
+        &mut self,
+        theme: &Theme,
+        s: &TorrentSettings,
+        cx: &mut Context<Self>,
+    ) -> Section {
+        let port = self.tor.bi_port.clone();
+        Section::new("")
             .row(
                 theme,
                 "Open a port on the router (UPnP)",
@@ -1072,7 +1109,7 @@ impl SettingsView {
                     .child(self.tor_toggle(
                         theme,
                         "st-bi-upnp",
-                        b.upnp,
+                        s.clients.builtin.upnp,
                         |s, v| s.clients.builtin.upnp = v,
                         cx,
                     ))
@@ -1082,8 +1119,7 @@ impl SettingsView {
                 theme,
                 "Port",
                 "",
-                self.field(theme, &f.bi_port, Some(110.0))
-                    .into_any_element(),
+                self.field(theme, &port, Some(110.0)).into_any_element(),
             )
     }
 
@@ -1144,7 +1180,7 @@ impl SettingsView {
         cx: &mut Context<Self>,
     ) -> Section {
         let f = self.tor.clone();
-        section
+        let section = section
             .row(
                 theme,
                 "Web UI address",
@@ -1166,7 +1202,8 @@ impl SettingsView {
                 &found_hint(&s.clients.qbittorrent.path, &f.qbt_found),
                 self.path_field(theme, &f.qbt_path, cx).into_any_element(),
             )
-            .found_by("qbittorrent path")
+            .found_by("qbittorrent path");
+        self.start_client_row(section, theme, s, cx)
             .row(
                 theme,
                 "Test connection",
@@ -1197,15 +1234,9 @@ impl SettingsView {
     }
 
     /// What qBittorrent does with a torrent it gets.
-    fn qbt_rows(
-        &mut self,
-        section: Section,
-        theme: &Theme,
-        s: &TorrentSettings,
-        cx: &mut Context<Self>,
-    ) -> Section {
+    fn qbt_rows(&mut self, theme: &Theme, s: &TorrentSettings, cx: &mut Context<Self>) -> Section {
         let qbt = &s.clients.qbittorrent;
-        self.start_client_row(section, theme, s, cx)
+        Section::new("")
             .row(
                 theme,
                 "Category",
@@ -1262,7 +1293,7 @@ impl SettingsView {
     ) -> Section {
         let f = self.tor.clone();
         let tr = &s.clients.transmission;
-        section
+        let section = section
             .row(
                 theme,
                 "RPC address",
@@ -1296,7 +1327,8 @@ impl SettingsView {
                 &found_hint(&tr.path, &f.tr_found),
                 self.path_field(theme, &f.tr_path, cx).into_any_element(),
             )
-            .found_by("transmission path")
+            .found_by("transmission path");
+        self.start_client_row(section, theme, s, cx)
             .row(
                 theme,
                 "Test connection",
@@ -1311,8 +1343,8 @@ impl SettingsView {
             .found_by("transmission")
     }
 
-    /// The application that opens torrents.
-    fn external_connection(
+    /// The application that opens torrents, and what it gets (11.5).
+    fn external_rows(
         &mut self,
         section: Section,
         theme: &Theme,
@@ -1332,9 +1364,10 @@ impl SettingsView {
             |this, v, _, cx| this.tor_set(cx, |s| s.download.external.mode = v),
             cx,
         );
-        section.row(theme, "Application", "", mode_sel).when(
-            s.download.external.mode == ExternalMode::Custom,
-            |el| {
+        let custom = s.download.external.mode == ExternalMode::Custom;
+        section
+            .row(theme, "Application", "", mode_sel)
+            .when(custom, |el| {
                 el.stacked(
                     theme,
                     "Application path",
@@ -1342,19 +1375,14 @@ impl SettingsView {
                     self.path_field(theme, &self.tor.app_path, cx)
                         .into_any_element(),
                 )
-            },
-        )
-    }
-
-    /// What the external application gets (11.5).
-    fn external_rows(
-        &mut self,
-        section: Section,
-        theme: &Theme,
-        s: &TorrentSettings,
-        cx: &mut Context<Self>,
-    ) -> Section {
-        section
+                .row(
+                    theme,
+                    "Extra arguments",
+                    "",
+                    self.field(theme, &self.tor.app_args, None)
+                        .into_any_element(),
+                )
+            })
             .row(
                 theme,
                 "Open downloaded .torrent files",
@@ -1379,15 +1407,6 @@ impl SettingsView {
                     cx,
                 ),
             )
-            .when(s.download.external.mode == ExternalMode::Custom, |el| {
-                el.row(
-                    theme,
-                    "Extra arguments",
-                    "",
-                    self.field(theme, &self.tor.app_args, None)
-                        .into_any_element(),
-                )
-            })
     }
 }
 

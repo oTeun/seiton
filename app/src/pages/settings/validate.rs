@@ -12,15 +12,6 @@ pub(crate) fn number(text: &str, lo: u32, hi: u32) -> Result<u32, String> {
     }
 }
 
-/// Like [`number`], but empty means "off".
-pub(crate) fn optional_number(text: &str, lo: u32, hi: u32) -> Result<Option<u32>, String> {
-    if text.trim().is_empty() {
-        Ok(None)
-    } else {
-        number(text, lo, hi).map(Some)
-    }
-}
-
 /// A TCP port, 1-65535.
 pub(crate) fn port(text: &str) -> Result<u16, String> {
     number(text, 1, 65535)
@@ -148,9 +139,6 @@ mod tests {
         assert!(number("61", 1, 60).is_err());
         assert!(number("1.5", 1, 60).is_err());
         assert!(number("-1", 0, 60).is_err());
-        assert_eq!(optional_number("", 0, 3600), Ok(None));
-        assert_eq!(optional_number("0", 0, 3600), Ok(Some(0)));
-        assert!(optional_number("4000", 0, 3600).is_err());
     }
 
     #[test]

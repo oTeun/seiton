@@ -707,7 +707,7 @@ The choice is stored in `use_anime_folder` and `fallback_folder` (`download::Dow
 
 | Client | Below the picker | Under Advanced |
 |---|---|---|
-| Built-in (15.6) | nothing | Download and upload limit, **Stop seeding at** (don't seed, a ratio, never), **Stop seeding when watched**, **Open a port on the router (UPnP)** (default off), **Port** |
+| Built-in (15.6) | nothing | Download and upload limit (MiB/s), **Seeding ratio** (0 = no seeding, empty = no limit), **Stop seeding when watched**, **Open a port on the router (UPnP)** (default off), **Port** |
 | qBittorrent | **Web UI address** (`127.0.0.1`, `8080`), **Login** (password in the keyring), **Executable**, **Test connection** with **Check setup…** (#291) | **Start qBittorrent automatically**, Category, Tags, **Add paused**, **Automatic torrent management** (default off, 15.1), **Sequential download** (off) |
 | Transmission | **RPC address** (`127.0.0.1`, `9091`), **Use HTTPS**, **Login**, **Executable**, **Test connection** | **Start Transmission automatically** |
 | External app | **Application** (`System default` or `Custom application`), and **Application path** for a custom one (no default path, D-3) | **Open downloaded .torrent files** (default on), **Use magnet links if available** (default off), **Extra arguments** for a custom one |

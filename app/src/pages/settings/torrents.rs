@@ -59,10 +59,11 @@ pub struct TorSettingsForm {
     tr_user: Entity<InputState>,
     tr_pass: Entity<InputState>,
     tr_path: Entity<InputState>,
-    /// The built-in client's numbers; empty is 0, "automatic" or "no limit".
+    /// The built-in client's numbers; empty is "Automatic" (port) or "No limit" (limits, ratio).
     bi_port: Entity<InputState>,
     bi_down: Entity<InputState>,
     bi_up: Entity<InputState>,
+    bi_seed: Entity<InputState>,
     qbt_test: Option<String>,
     tr_test: Option<String>,
     message: Option<String>,
@@ -155,6 +156,7 @@ impl TorSettingsForm {
             bi_port: text_field(window, cx, "Automatic"),
             bi_down: text_field(window, cx, "No limit"),
             bi_up: text_field(window, cx, "No limit"),
+            bi_seed: text_field(window, cx, "No limit"),
             qbt_test: None,
             tr_test: None,
             message: None,
@@ -303,28 +305,41 @@ impl TorSettingsForm {
             validate::optional_port,
             |this, v, _, cx| this.tor_set(cx, |s| s.clients.builtin.listen_port = v),
         );
-        let limit = |t: &str| {
-            if t.trim() == "0" {
-                return Ok(0);
-            }
-            validate::optional_number(t, BuiltinSettings::MIN_LIMIT_KIB, 1_000_000)
-                .map(Option::unwrap_or_default)
-        };
         bind(
             window,
             cx,
             "Download limit",
             &self.bi_down,
-            limit,
-            |this, v, _, cx| this.tor_set(cx, |s| s.clients.builtin.down_limit_kib = v),
+            parse_limit_mib,
+            |this, v, window, cx| {
+                this.tor_set(cx, |s| s.clients.builtin.down_limit_kib = v);
+                if v == 0 {
+                    let input = this.tor.bi_down.clone();
+                    set_input(&input, "", window, cx);
+                }
+            },
         );
         bind(
             window,
             cx,
             "Upload limit",
             &self.bi_up,
-            limit,
-            |this, v, _, cx| this.tor_set(cx, |s| s.clients.builtin.up_limit_kib = v),
+            parse_limit_mib,
+            |this, v, window, cx| {
+                this.tor_set(cx, |s| s.clients.builtin.up_limit_kib = v);
+                if v == 0 {
+                    let input = this.tor.bi_up.clone();
+                    set_input(&input, "", window, cx);
+                }
+            },
+        );
+        bind(
+            window,
+            cx,
+            "Seeding ratio",
+            &self.bi_seed,
+            parse_seed_ratio,
+            |this, v, _, cx| this.tor_set(cx, |s| s.clients.builtin.seed_ratio_percent = v),
         );
     }
 }
@@ -365,8 +380,15 @@ impl SettingsView {
                 &f.bi_port,
                 unless_zero(u32::from(s.clients.builtin.listen_port)),
             ),
-            (&f.bi_down, unless_zero(s.clients.builtin.down_limit_kib)),
-            (&f.bi_up, unless_zero(s.clients.builtin.up_limit_kib)),
+            (
+                &f.bi_down,
+                format_limit_mib(s.clients.builtin.down_limit_kib),
+            ),
+            (&f.bi_up, format_limit_mib(s.clients.builtin.up_limit_kib)),
+            (
+                &f.bi_seed,
+                format_seed_ratio(s.clients.builtin.seed_ratio_percent),
+            ),
         ];
         let pairs: Vec<_> = pairs.into_iter().map(|(e, v)| (e.clone(), v)).collect();
         for (e, v) in pairs {
@@ -1014,36 +1036,34 @@ impl SettingsView {
         s: &TorrentSettings,
         cx: &mut Context<Self>,
     ) -> Section {
+        const BUILTIN_FIELD_W: f32 = 160.0;
         let f = self.tor.clone();
         let b = &s.clients.builtin;
-        let seed_sel = select_box(
-            theme,
-            f.open.as_deref(),
-            "st-bi-seed",
-            200.0,
-            &b.seed_ratio_percent,
-            seed_ratios(b.seed_ratio_percent),
-            |this, v, _, cx| this.tor_set(cx, |s| s.clients.builtin.seed_ratio_percent = v),
-            cx,
-        );
         section
             .row(
                 theme,
-                "Download limit (KiB/s)",
+                "Download limit",
                 "",
-                self.field(theme, &f.bi_down, Some(110.0))
+                self.field_with_unit(theme, &f.bi_down, Some(BUILTIN_FIELD_W), Some("MiB/s"))
                     .into_any_element(),
             )
             .found_by("speed bandwidth")
             .row(
                 theme,
-                "Upload limit (KiB/s)",
+                "Upload limit",
                 "",
-                self.field(theme, &f.bi_up, Some(110.0)).into_any_element(),
+                self.field_with_unit(theme, &f.bi_up, Some(BUILTIN_FIELD_W), Some("MiB/s"))
+                    .into_any_element(),
             )
             .found_by("speed bandwidth")
-            .row(theme, "Stop seeding at", "", seed_sel)
-            .found_by("ratio upload")
+            .row(
+                theme,
+                "Seeding ratio",
+                "",
+                self.field(theme, &f.bi_seed, Some(BUILTIN_FIELD_W))
+                    .into_any_element(),
+            )
+            .found_by("ratio upload stop")
             .row(
                 theme,
                 "Stop seeding when watched",
@@ -1408,15 +1428,6 @@ fn unless_zero(n: u32) -> String {
     if n == 0 { String::new() } else { n.to_string() }
 }
 
-/// `usual` in order, with the saved value when it is none of them.
-fn with_saved(usual: &[u32], saved: u32) -> Vec<u32> {
-    let mut all = usual.to_vec();
-    all.push(saved);
-    all.sort_unstable();
-    all.dedup();
-    all
-}
-
 /// The choices for "Quality", with the saved one when it is none of them.
 fn quality_choices(saved: &str) -> Vec<(String, SharedString)> {
     let mut all = vec![(String::new(), "Highest".into())];
@@ -1427,17 +1438,94 @@ fn quality_choices(saved: &str) -> Vec<(String, SharedString)> {
     all
 }
 
-/// The choices for "Stop seeding at", with the saved one when it is none of them.
-fn seed_ratios(saved: Option<u32>) -> Vec<(Option<u32>, SharedString)> {
-    let label = |p: u32| match p {
-        0 => "Don't seed".into(),
-        p => SharedString::from(format!("Ratio {}", f64::from(p) / 100.0)),
+const MAX_LIMIT_MIB: f64 = 1000.0;
+const MAX_SEED_RATIO: f64 = 1000.0;
+
+/// Format a non-negative number with at most two decimal places, dropping trailing zeroes.
+fn format_decimal(v: f64) -> String {
+    let s = format!("{v:.2}");
+    s.trim_end_matches('0').trim_end_matches('.').to_owned()
+}
+
+/// Parse a non-negative decimal with `.` or `,` (rejects signs, exponents, NaN/inf).
+fn parse_decimal(text: &str) -> Option<f64> {
+    let text = text.trim();
+    if text.is_empty() {
+        return None;
+    }
+    let mut sep = false;
+    let mut digit = false;
+    for b in text.bytes() {
+        match b {
+            b'0'..=b'9' => digit = true,
+            b'.' | b',' if !sep => sep = true,
+            _ => return None,
+        }
+    }
+    if !digit {
+        return None;
+    }
+    let v: f64 = text.replace(',', ".").parse().ok()?;
+    v.is_finite().then_some(v)
+}
+
+/// Stored KiB/s (0 = no limit) as short MiB/s text for the built-in limit fields.
+fn format_limit_mib(kib: u32) -> String {
+    if kib == 0 {
+        String::new()
+    } else {
+        format_decimal(f64::from(kib) / 1024.0)
+    }
+}
+
+/// MiB/s text (empty or 0 = no limit) to stored KiB/s, enforcing `MIN_LIMIT_KIB`.
+fn parse_limit_mib(text: &str) -> Result<u32, String> {
+    let text = text.trim();
+    if text.is_empty() {
+        return Ok(0);
+    }
+    let Some(mib) = parse_decimal(text) else {
+        return Err("Enter a number in MiB/s.".into());
     };
-    with_saved(&[0, 100, 200], saved.unwrap_or_default())
-        .into_iter()
-        .map(|p| (Some(p), label(p)))
-        .chain([(None, "Never".into())])
-        .collect()
+    if mib == 0.0 {
+        return Ok(0);
+    }
+    if mib > MAX_LIMIT_MIB {
+        return Err(format!("At most {} MiB/s.", format_decimal(MAX_LIMIT_MIB)));
+    }
+    let kib = (mib * 1024.0).round() as u32;
+    if kib < BuiltinSettings::MIN_LIMIT_KIB {
+        let min_mib = (f64::from(BuiltinSettings::MIN_LIMIT_KIB) / 1024.0 * 100.0).ceil() / 100.0;
+        return Err(format!("At least {} MiB/s.", format_decimal(min_mib)));
+    }
+    Ok(kib)
+}
+
+/// Stored `seed_ratio_percent` (`None` = no limit, `Some(0)` = no seeding) as ratio text.
+fn format_seed_ratio(percent: Option<u32>) -> String {
+    match percent {
+        None => String::new(),
+        Some(p) => format_decimal(f64::from(p) / 100.0),
+    }
+}
+
+/// Ratio text (empty = no limit, 0 = no seeding) to stored `seed_ratio_percent`.
+fn parse_seed_ratio(text: &str) -> Result<Option<u32>, String> {
+    let text = text.trim();
+    if text.is_empty() {
+        return Ok(None);
+    }
+    let Some(ratio) = parse_decimal(text) else {
+        return Err("Enter 0 or more.".into());
+    };
+    if ratio > MAX_SEED_RATIO {
+        return Err(format!("At most {}.", format_decimal(MAX_SEED_RATIO)));
+    }
+    let pct = (ratio * 100.0).round() as u32;
+    if ratio > 0.0 && pct == 0 {
+        return Err("At least 0.01.".into());
+    }
+    Ok(Some(pct))
 }
 
 /// #285, TOR-13: with no path typed, the executable found on this computer is used.
@@ -1501,21 +1589,58 @@ mod tests {
     }
 
     #[test]
-    fn seed_ratio_choices_keep_a_saved_value() {
-        let labels = |saved| {
-            seed_ratios(saved)
-                .into_iter()
-                .map(|(_, l)| l.to_string())
-                .collect::<Vec<_>>()
-        };
-        assert_eq!(
-            labels(Some(100)),
-            ["Don't seed", "Ratio 1", "Ratio 2", "Never"]
-        );
-        assert_eq!(
-            labels(Some(150)),
-            ["Don't seed", "Ratio 1", "Ratio 1.5", "Ratio 2", "Never"]
-        );
-        assert_eq!(labels(None).len(), 4);
+    fn speed_limit_conversions_round_trip_and_validate() {
+        assert_eq!(format_limit_mib(0), "");
+        assert_eq!(format_limit_mib(512), "0.5");
+        assert_eq!(format_limit_mib(1024), "1");
+        assert_eq!(format_limit_mib(1500), "1.46");
+        assert_eq!(format_limit_mib(5 * 1024), "5");
+        assert_eq!(format_limit_mib(BuiltinSettings::MIN_LIMIT_KIB), "0.02");
+
+        assert_eq!(parse_limit_mib(""), Ok(0));
+        assert_eq!(parse_limit_mib("   "), Ok(0));
+        assert_eq!(parse_limit_mib("0"), Ok(0));
+        assert_eq!(parse_limit_mib("0.0"), Ok(0));
+        assert_eq!(parse_limit_mib("0,0"), Ok(0));
+        assert_eq!(parse_limit_mib("0.5"), Ok(512));
+        assert_eq!(parse_limit_mib("2,5"), Ok(2560));
+        assert_eq!(parse_limit_mib("5"), Ok(5120));
+        assert_eq!(parse_limit_mib("1.46"), Ok(1495));
+        assert_eq!(parse_limit_mib("0.02"), Ok(20));
+        assert_eq!(parse_limit_mib("0.016"), Ok(16));
+
+        let too_low = parse_limit_mib("0.01").unwrap_err();
+        assert_eq!(too_low, "At least 0.02 MiB/s.");
+        assert!(parse_limit_mib("0.015").is_err());
+        assert!(parse_limit_mib("-1").is_err());
+        assert!(parse_limit_mib("abc").is_err());
+        assert!(parse_limit_mib("1.2.3").is_err());
+        assert!(parse_limit_mib("1001").is_err());
+    }
+
+    #[test]
+    fn seed_ratio_conversions_round_trip_and_validate() {
+        assert_eq!(format_seed_ratio(None), "");
+        assert_eq!(format_seed_ratio(Some(0)), "0");
+        assert_eq!(format_seed_ratio(Some(100)), "1");
+        assert_eq!(format_seed_ratio(Some(150)), "1.5");
+        assert_eq!(format_seed_ratio(Some(125)), "1.25");
+        assert_eq!(format_seed_ratio(Some(200)), "2");
+
+        assert_eq!(parse_seed_ratio(""), Ok(None));
+        assert_eq!(parse_seed_ratio("  "), Ok(None));
+        assert_eq!(parse_seed_ratio("0"), Ok(Some(0)));
+        assert_eq!(parse_seed_ratio("0.0"), Ok(Some(0)));
+        assert_eq!(parse_seed_ratio("0,0"), Ok(Some(0)));
+        assert_eq!(parse_seed_ratio("1"), Ok(Some(100)));
+        assert_eq!(parse_seed_ratio("1.5"), Ok(Some(150)));
+        assert_eq!(parse_seed_ratio("1,5"), Ok(Some(150)));
+        assert_eq!(parse_seed_ratio("2"), Ok(Some(200)));
+        assert_eq!(parse_seed_ratio("1.256"), Ok(Some(126)));
+
+        assert!(parse_seed_ratio("0.004").is_err());
+        assert!(parse_seed_ratio("-1").is_err());
+        assert!(parse_seed_ratio("abc").is_err());
+        assert!(parse_seed_ratio("1001").is_err());
     }
 }

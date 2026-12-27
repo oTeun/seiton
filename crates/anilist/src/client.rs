@@ -52,6 +52,30 @@ impl ProxyConfig {
     }
 }
 
+impl ProxyConfig {
+    /// Whether a client can be built with it.
+    pub fn check(&self) -> Result<()> {
+        self.proxy().map(|_| ())
+    }
+
+    fn proxy(&self) -> Result<Option<reqwest::Proxy>> {
+        let (
+            Some(url),
+            ProxyConfig::Custom {
+                username, password, ..
+            },
+        ) = (self.url(), self)
+        else {
+            return Ok(None);
+        };
+        let mut p = reqwest::Proxy::all(url).map_err(|e| Error::Config(e.to_string()))?;
+        if let Some(u) = username.as_deref().filter(|u| !u.is_empty()) {
+            p = p.basic_auth(u, password.as_deref().unwrap_or(""));
+        }
+        Ok(Some(p))
+    }
+}
+
 /// Transport settings shared with other HTTP consumers (AniZip, images).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct HttpConfig {
@@ -79,19 +103,10 @@ impl HttpConfig {
             .user_agent(&self.user_agent)
             .connect_timeout(self.connect_timeout)
             .timeout(self.timeout);
-        match &self.proxy {
-            ProxyConfig::System => {}
-            ProxyConfig::Disabled => b = b.no_proxy(),
-            c @ ProxyConfig::Custom {
-                username, password, ..
-            } => {
-                let url = c.url().unwrap_or_default();
-                let mut p = reqwest::Proxy::all(url).map_err(|e| Error::Config(e.to_string()))?;
-                if let Some(u) = username.as_deref().filter(|u| !u.is_empty()) {
-                    p = p.basic_auth(u, password.as_deref().unwrap_or(""));
-                }
-                b = b.proxy(p);
-            }
+        if self.proxy == ProxyConfig::Disabled {
+            b = b.no_proxy();
+        } else if let Some(p) = self.proxy.proxy()? {
+            b = b.proxy(p);
         }
         b.build().map_err(|e| Error::Config(e.to_string()))
     }

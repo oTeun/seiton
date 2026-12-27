@@ -47,6 +47,24 @@ pub(crate) fn host(text: &str) -> Result<String, String> {
     Ok(text.to_string())
 }
 
+/// The host of a proxy: a name or address by itself; the type and the port have their own
+/// fields. Empty is allowed (no proxy).
+pub(crate) fn proxy_host(text: &str) -> Result<String, String> {
+    let host = host(text)?;
+    if host.contains("://") {
+        return Err("Leave out http://.".into());
+    }
+    // A bare IPv6 address has colons too: it needs its brackets.
+    let bracketed = host.starts_with('[') && host.ends_with(']');
+    if host.contains(':') && !bracketed {
+        return Err("Enter the port in the Port field.".into());
+    }
+    if host.contains(['/', '@', '?', '#']) {
+        return Err("Enter a host name or address.".into());
+    }
+    Ok(host)
+}
+
 /// An `http://` or `https://` address with a host.
 pub(crate) fn http_url(text: &str) -> Result<String, String> {
     let text = text.trim();
@@ -146,6 +164,23 @@ mod tests {
         assert_eq!(host(" http://nas.local "), Ok("http://nas.local".into()));
         assert_eq!(host(""), Ok(String::new()));
         assert!(host("my host").is_err());
+    }
+
+    #[test]
+    fn a_proxy_host_is_only_a_host() {
+        for ok in ["", "127.0.0.1", " proxy.lan ", "[::1]"] {
+            assert_eq!(proxy_host(ok), Ok(ok.trim().to_string()));
+        }
+        for bad in [
+            "127.0.0.1:8080",
+            "http://proxy.lan",
+            "::1",
+            "a b",
+            "me@proxy",
+            "p/x",
+        ] {
+            assert!(proxy_host(bad).is_err(), "{bad}");
+        }
     }
 
     #[test]

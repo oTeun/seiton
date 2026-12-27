@@ -14,8 +14,8 @@ use std::time::{Duration, Instant};
 
 use gpui::{
     AnimationExt as _, AnyElement, App, Context, Div, ElementId, Entity, EventEmitter,
-    InteractiveElement as _, IntoElement as _, MouseButton, MouseDownEvent, ObjectFit,
-    ParentElement as _, Pixels, Point, Render, ScrollHandle, SharedString,
+    Focusable as _, InteractiveElement as _, IntoElement as _, MouseButton, MouseDownEvent,
+    ObjectFit, ParentElement as _, Pixels, Point, Render, ScrollHandle, SharedString,
     StatefulInteractiveElement as _, Styled as _, StyledImage as _, Window, canvas, div, img,
     linear_color_stop, linear_gradient, prelude::FluentBuilder as _, px,
 };
@@ -81,6 +81,31 @@ struct AnimeForm {
     synonyms: Entity<InputState>,
     folder: Entity<InputState>,
     notes: Entity<InputState>,
+}
+
+/// Which Title & files fields have text that is not saved yet.
+#[derive(Clone, Copy, Debug, Default)]
+struct TypedFields {
+    title: bool,
+    synonyms: bool,
+    folder: bool,
+}
+
+impl TypedFields {
+    /// `saved` with the typed fields of `form`.
+    fn over(self, saved: &AnimeUserSettings, form: AnimeUserSettings) -> AnimeUserSettings {
+        let mut s = saved.clone();
+        if self.title {
+            s.display_title = form.display_title;
+        }
+        if self.synonyms {
+            s.synonyms = form.synonyms;
+        }
+        if self.folder {
+            s.folder = form.folder;
+        }
+        s
+    }
 }
 
 /// What the anime page asks of the [`Shell`] (#301). Emitted rather than called, so the page
@@ -163,10 +188,12 @@ pub struct AnimePage {
     notes_dirty: Option<AnimeId>,
     /// Bumped on every notes keystroke; only the last pending save runs.
     notes_generation: u64,
-    /// Anime whose Title & files fields were typed in but not saved yet.
-    recognition_dirty: Option<AnimeId>,
+    /// Anime whose Title & files fields were typed in but not saved yet, and which ones.
+    recognition_dirty: Option<(AnimeId, TypedFields)>,
     /// Bumped on every Title & files keystroke; only the last pending save runs.
     recognition_generation: u64,
+    /// `AppState::list_version` the form was filled from.
+    form_version: u64,
 }
 
 impl EventEmitter<AnimePageEvent> for AnimePage {}
@@ -196,7 +223,7 @@ impl AnimePage {
                 display_title: {
                     let field = text_field(window, cx, "Default");
                     cx.subscribe_in(&field, window, |this, _, ev: &InputEvent, _, cx| match ev {
-                        InputEvent::Change => this.recognition_changed(cx),
+                        InputEvent::Change => this.recognition_changed(|t| t.title = true, cx),
                         InputEvent::Blur | InputEvent::PressEnter { .. } => {
                             this.flush_recognition(cx)
                         }
@@ -208,7 +235,7 @@ impl AnimePage {
                 synonyms: {
                     let field = text_field(window, cx, "Separate with ;");
                     cx.subscribe_in(&field, window, |this, _, ev: &InputEvent, _, cx| match ev {
-                        InputEvent::Change => this.recognition_changed(cx),
+                        InputEvent::Change => this.recognition_changed(|t| t.synonyms = true, cx),
                         InputEvent::Blur | InputEvent::PressEnter { .. } => {
                             this.flush_recognition(cx)
                         }
@@ -220,7 +247,7 @@ impl AnimePage {
                 folder: {
                     let field = text_field(window, cx, "Folder path");
                     cx.subscribe_in(&field, window, |this, _, ev: &InputEvent, _, cx| match ev {
-                        InputEvent::Change => this.recognition_changed(cx),
+                        InputEvent::Change => this.recognition_changed(|t| t.folder = true, cx),
                         InputEvent::Blur | InputEvent::PressEnter { .. } => {
                             this.flush_recognition(cx)
                         }
@@ -274,6 +301,7 @@ impl AnimePage {
             notes_generation: 0,
             recognition_dirty: None,
             recognition_generation: 0,
+            form_version: 0,
         }
     }
 
@@ -357,8 +385,8 @@ impl AnimePage {
             self.entry_open = false;
             self.recognition_open = false;
             self.relations_open = false;
-            self.fill_anime_form(id, window, cx);
         }
+        self.fill_anime_form(id, window, cx);
         if self.page_anime(id, cx).is_none() {
             let cached = self
                 .state
@@ -382,7 +410,11 @@ impl AnimePage {
         cx.notify();
     }
 
+    /// Show the saved values, except in a field that is being typed in.
     fn fill_anime_form(&mut self, id: AnimeId, window: &mut Window, cx: &mut Context<Self>) {
+        let typed = self.recognition_dirty.map(|(_, t)| t).unwrap_or_default();
+        let notes_typed = self.notes_dirty.is_some();
+        self.form_version = self.state.read(cx).list_version();
         let (user, notes): (AnimeUserSettings, String) = {
             let s = self.state.read(cx);
             (
@@ -391,14 +423,31 @@ impl AnimePage {
             )
         };
         let f = &self.form;
-        let set =
-            |e: &Entity<InputState>, v: String, window: &mut Window, cx: &mut Context<Self>| {
+        let set = |e: &Entity<InputState>,
+                   typed: bool,
+                   v: String,
+                   window: &mut Window,
+                   cx: &mut Context<Self>| {
+            if !typed && !e.focus_handle(cx).is_focused(window) && e.read(cx).value() != v {
                 e.update(cx, |i, cx| i.set_value(v, window, cx))
-            };
-        set(&f.display_title, user.display_title, window, cx);
-        set(&f.synonyms, user.synonyms.join("; "), window, cx);
-        set(&f.folder, user.folder, window, cx);
-        set(&f.notes, notes, window, cx);
+            }
+        };
+        set(
+            &f.display_title,
+            typed.title,
+            user.display_title,
+            window,
+            cx,
+        );
+        set(
+            &f.synonyms,
+            typed.synonyms,
+            user.synonyms.join("; "),
+            window,
+            cx,
+        );
+        set(&f.folder, typed.folder, user.folder, window, cx);
+        set(&f.notes, notes_typed, notes, window, cx);
     }
 
     /// Refetch the anime from AniList (page open, F5); offline the
@@ -460,8 +509,14 @@ impl AnimePage {
     }
 
     /// MEDIA-11: Title & files fields save once typing pauses, or right away on blur/Enter.
-    fn recognition_changed(&mut self, cx: &mut Context<Self>) {
-        self.recognition_dirty = self.shown;
+    fn recognition_changed(&mut self, typed: fn(&mut TypedFields), cx: &mut Context<Self>) {
+        let Some(id) = self.shown else { return };
+        typed(
+            &mut self
+                .recognition_dirty
+                .get_or_insert((id, TypedFields::default()))
+                .1,
+        );
         self.recognition_generation += 1;
         let generation = self.recognition_generation;
         cx.spawn(async move |this, cx| {
@@ -475,9 +530,10 @@ impl AnimePage {
         .detach();
     }
 
-    /// Save display title, recognition synonyms and folder if changed since the last save.
+    /// Save what was typed of display title, recognition synonyms and folder since the last
+    /// save. The other fields may have changed elsewhere: they stay.
     pub(crate) fn flush_recognition(&mut self, cx: &mut App) {
-        let Some(id) = self.recognition_dirty.take() else {
+        let Some((id, typed)) = self.recognition_dirty.take() else {
             return;
         };
         let f = &self.form;
@@ -492,13 +548,14 @@ impl AnimePage {
             .map(str::to_owned)
             .collect();
         let folder = f.folder.read(cx).value().trim().to_string();
-        let settings = AnimeUserSettings {
+        let form = AnimeUserSettings {
             display_title,
             synonyms,
             folder,
         };
         self.state.update(cx, |s, cx| {
             let current = s.user.get(&id).cloned().unwrap_or_default();
+            let settings = typed.over(&current, form);
             if current == settings {
                 return;
             }
@@ -1058,7 +1115,13 @@ impl AnimePage {
 impl Render for AnimePage {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl gpui::IntoElement {
         match self.shown {
-            Some(id) => self.anime_page(id, window, cx),
+            Some(id) => {
+                // A sync or another page may have changed what the fields show.
+                if self.form_version != self.state.read(cx).list_version() {
+                    self.fill_anime_form(id, window, cx);
+                }
+                self.anime_page(id, window, cx)
+            }
             None => div().into_any_element(),
         }
     }
@@ -1289,7 +1352,8 @@ fn rewatch_button(
             };
             let title = s.display_title(id);
             let text = if rewatching {
-                e.status = ListStatus::Completed;
+                // Watched to the end once already: progress goes back to the total.
+                s.apply_status(&mut e, ListStatus::Completed);
                 format!("Stopped rewatching {title}")
             } else {
                 // Rewatch resets progress (MEDIA-10).
@@ -2211,6 +2275,24 @@ fn main_column_w(page_w: f32) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// #429: what was changed elsewhere meanwhile is not saved over.
+    #[test]
+    fn only_typed_fields_are_saved() {
+        let user = |title: &str, folder: &str| AnimeUserSettings {
+            display_title: title.into(),
+            synonyms: vec![title.into()],
+            folder: folder.into(),
+        };
+        let typed = TypedFields {
+            title: true,
+            ..Default::default()
+        };
+        let saved = typed.over(&user("old", "/new"), user("typed", "/stale"));
+        assert_eq!(saved.display_title, "typed");
+        assert_eq!(saved.synonyms, ["old"]);
+        assert_eq!(saved.folder, "/new");
+    }
 
     #[test]
     fn related_entries_put_the_story_line_first() {

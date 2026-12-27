@@ -152,8 +152,8 @@ everything. No crate below `app` depends on gpui.
   NetworkManager over D-Bus on Linux, nothing elsewhere) runs that probe at once when the network
   comes back or goes away. It stays a hint: the probe's answer decides the state.
 - TTLs (stale-while-revalidate, never evict to satisfy offline use): metadata 1 h airing /
-  7 d finished; list pull on startup + manual; schedule 1 h; search 1 d; mapping 7 d;
-  images revalidated with If-Modified-Since after 7 d.
+  7 d finished; list pull on startup, manual, after a reconnect, and when the window becomes
+  active more than 1 h after the last one (#429); schedule 1 h; search 1 d; mapping 7 d; images revalidated with If-Modified-Since after 7 d.
 
 ## Matching pipeline (Seanime port)
 

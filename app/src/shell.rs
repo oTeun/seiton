@@ -162,6 +162,7 @@ impl Shell {
                 s.window_active = active;
                 // A drive may have been plugged in or out meanwhile.
                 if active {
+                    s.services.sync.window_activated();
                     s.recheck_shown_folders(cx);
                 }
             });

@@ -64,6 +64,9 @@ impl Default for SyncConfig {
     }
 }
 
+/// A list read longer ago than this is read again when the user comes back to the window.
+const REREAD_SECS: i64 = 3600;
+
 pub(crate) struct State {
     pub config: SyncConfig,
     pub conn: ConnectivityTracker,
@@ -71,6 +74,8 @@ pub(crate) struct State {
     pub viewer: Option<Viewer>,
     /// A list pull is wanted at or after this time.
     pub pull_at: Option<i64>,
+    /// When the list was last read, or the engine started.
+    pub list_read_at: i64,
     /// Refresh stale metadata on the next online tick (after a reconnect).
     pub refresh_stale: bool,
     /// Rate limit or server trouble: no queue pushes before this time.
@@ -174,6 +179,7 @@ impl SyncService {
                     auth: AuthState::LoggedOut,
                     viewer,
                     pull_at: None,
+                    list_read_at: 0,
                     refresh_stale: false,
                     hold_until: None,
                     login_pending: false,
@@ -454,6 +460,26 @@ impl SyncService {
         self.wake();
     }
 
+    /// The user came back to the window: read the list again when that was long ago, so an edit
+    /// here does not undo what was watched elsewhere (#429).
+    pub fn window_activated(&self) {
+        let now = self.now();
+        if now - self.state().list_read_at > REREAD_SECS {
+            self.read_again();
+        }
+    }
+
+    /// Read the list again when it follows AniList by itself.
+    fn read_again(&self) {
+        let now = self.now();
+        let mut s = self.state();
+        if s.config.sync_enabled {
+            s.pull_at = Some(s.pull_at.map_or(now, |at| at.min(now)));
+            drop(s);
+            self.wake();
+        }
+    }
+
     /// Tell the engine a local edit was queued (`Store::apply_edit`); it re-plans its wake-up.
     pub fn queue_changed(&self, anime_id: AnimeId) {
         if !self.inner.api.has_token() {
@@ -521,6 +547,7 @@ impl SyncService {
         let recovered = self.state().conn.on_success();
         if recovered {
             self.state().refresh_stale = true;
+            self.read_again();
             self.emit(SyncEvent::Connectivity(Connectivity::Online));
         }
     }
@@ -530,6 +557,7 @@ impl SyncService {
         let recovered = self.state().conn.on_probe_ok();
         if recovered {
             self.state().refresh_stale = true;
+            self.read_again();
             self.emit(SyncEvent::Connectivity(Connectivity::Online));
         }
     }
@@ -594,6 +622,7 @@ impl SyncService {
             let now = self.now();
             let mut s = self.state();
             let has_account = self.inner.api.has_token() || !s.config.username.is_empty();
+            s.list_read_at = now;
             if s.config.sync_at_startup && s.config.sync_enabled && has_account {
                 s.pull_at = Some(now);
             }
@@ -836,7 +865,8 @@ impl SyncService {
             }
             s.account_epoch
         };
-        let logged_in = self.state().auth == AuthState::LoggedIn && self.inner.api.has_token();
+        let auth = self.auth_state();
+        let logged_in = auth == AuthState::LoggedIn && self.inner.api.has_token();
         let username = self.state().config.username.clone();
 
         let pull_first = self.state().pull_first;
@@ -855,7 +885,8 @@ impl SyncService {
                 Ok(v) => UserRef::Id(v.id),
                 Err(e) => return self.pull_failed(&e, epoch),
             }
-        } else if !username.is_empty() {
+        } else if auth == AuthState::LoggedOut && !username.is_empty() {
+            // Never with an expired login: the list is still that account's.
             UserRef::Name(username)
         } else {
             self.state().pull_at = None;
@@ -886,6 +917,7 @@ impl SyncService {
                 .upsert_animes(&animes, now)
                 .and_then(|()| store.replace_list_from_server(&entries));
             s.pull_at = None;
+            s.list_read_at = now;
             if logged_in && res.is_ok() {
                 s.pull_first = false;
             }
@@ -930,6 +962,7 @@ impl SyncService {
         }
         s.pull_at = retry;
         if retry.is_none() {
+            s.list_read_at = now;
             // #243: do not hold the queue forever. The old entry ids are gone, so pushes go
             // by media id and cannot touch another account's list.
             s.pull_first = false;

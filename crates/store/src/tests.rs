@@ -1824,3 +1824,49 @@ fn test_build_seeds_when_other_scope_has_higher_version_than_store() {
     assert_eq!(copy.schema_version().unwrap(), migrations::latest_version());
     assert_eq!(copy.schema_version_for("plugin").unwrap(), 99);
 }
+
+/// #429: an anime added here before the first login, that is further along on AniList.
+#[test]
+fn an_add_does_not_undo_what_the_server_has_seen() {
+    let entry = |id: u32, status, progress| {
+        let mut e = ListEntry::new(AnimeId(id));
+        e.status = status;
+        e.progress = progress;
+        e
+    };
+    let s = Store::open_in_memory().unwrap();
+    use ListStatus::{Completed, Current, Planning, Repeating};
+    // Local add, what AniList has, what stays.
+    let cases = [
+        ((Current, 5), (Completed, 28), (Completed, 28)),
+        ((Current, 5), (Repeating, 2), (Repeating, 2)),
+        ((Planning, 0), (Current, 3), (Current, 3)),
+        ((Current, 5), (Current, 3), (Current, 5)),
+        ((Completed, 12), (Current, 3), (Completed, 12)),
+        ((Current, 3), (Current, 3), (Current, 3)),
+    ];
+    let mut server = Vec::new();
+    for (id, (local, remote, _)) in (1u32..).zip(cases) {
+        s.upsert_anime(&Anime::new(AnimeId(id)), 1).unwrap();
+        s.apply_edit(AnimeId(id), &entry(id, local.0, local.1), 1)
+            .unwrap();
+        let mut e = entry(id, remote.0, remote.1);
+        e.remote_id = Some(seiton_core::EntryId(100 + u64::from(id)));
+        server.push(e);
+    }
+    s.replace_list_from_server(&server).unwrap();
+    for (id, (_, _, after)) in (1u32..).zip(cases) {
+        let e = s.get_entry(AnimeId(id)).unwrap().unwrap();
+        assert_eq!((e.status, e.progress), after, "anime {id}");
+        assert_eq!(e.remote_id, Some(seiton_core::EntryId(100 + u64::from(id))));
+    }
+    // What the server won is not sent any more.
+    assert_eq!(s.queue_len().unwrap(), 3);
+
+    // An edit of an entry that was synced before is not an add: it stays.
+    let mut e = s.get_entry(AnimeId(1)).unwrap().unwrap();
+    (e.status, e.progress) = (Current, 4);
+    s.apply_edit(AnimeId(1), &e, 1).unwrap();
+    s.replace_list_from_server(&server).unwrap();
+    assert_eq!(s.get_entry(AnimeId(1)).unwrap().unwrap().progress, 4);
+}

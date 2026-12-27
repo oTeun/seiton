@@ -43,15 +43,15 @@ impl Group {
         }
     }
 
-    /// What the button of a row, and of the whole group, does.
-    pub fn action(self) -> Action {
+    /// What the buttons of a row, and of the whole group, do.
+    pub fn actions(self) -> &'static [Action] {
         match self {
-            Group::Failed => Action::Retry,
-            Group::OnHold => Action::Start,
-            Group::Downloading => Action::Pause,
-            Group::Seeding => Action::Stop,
-            Group::Paused => Action::Resume,
-            Group::Finished => Action::Remove,
+            Group::Failed => &[Action::Retry],
+            Group::OnHold => &[Action::Start, Action::Remove],
+            Group::Downloading => &[Action::Pause],
+            Group::Seeding => &[Action::Stop],
+            Group::Paused => &[Action::Resume],
+            Group::Finished => &[Action::Remove],
         }
     }
 }
@@ -155,7 +155,7 @@ impl Row {
             }
             Action::Remove => true,
             Action::RemoveWithFiles => self.transfer.is_some(),
-            action => self.group != Group::Finished && self.group.action() == action,
+            action => self.group != Group::Finished && self.group.actions().contains(&action),
         }
     }
 
@@ -398,6 +398,16 @@ mod tests {
         assert!(seeding.takes(Action::Stop) && seeding.takes(Action::RemoveWithFiles));
         assert!(!seeding.takes(Action::Pause));
         assert_eq!(seeding.progress(), None);
+
+        let held = row(DownloadState::Held, &[]);
+        assert_eq!(Group::OnHold.actions(), [Action::Start, Action::Remove]);
+        assert!(held.takes(Action::Start) && held.takes(Action::Remove));
+        assert!(!held.takes(Action::RemoveWithFiles));
+        assert_eq!(Group::Failed.actions(), [Action::Retry]);
+        assert_eq!(Group::Downloading.actions(), [Action::Pause]);
+        assert_eq!(Group::Seeding.actions(), [Action::Stop]);
+        assert_eq!(Group::Paused.actions(), [Action::Resume]);
+        assert_eq!(Group::Finished.actions(), [Action::Remove]);
     }
 
     #[test]

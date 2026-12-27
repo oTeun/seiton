@@ -670,6 +670,13 @@ impl Releases {
     }
 }
 
+/// Open an http(s) URL in the browser.
+pub(super) fn open_web_url(url: &str, cx: &mut App) {
+    if url.starts_with("http") {
+        cx.open_url(url);
+    }
+}
+
 /// Text that opens `url` in the browser, underlined under the pointer; plain without one.
 pub(super) fn web_link(
     id: impl Into<gpui::ElementId>,
@@ -687,7 +694,7 @@ pub(super) fn web_link(
                 .hover(|s| s.underline())
                 .on_click(move |_, _, cx| {
                     cx.stop_propagation();
-                    cx.open_url(&url);
+                    open_web_url(&url, cx);
                 })
         })
 }

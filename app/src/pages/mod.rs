@@ -20,6 +20,7 @@ mod play_menu;
 pub(crate) mod schedule;
 mod selection;
 pub(crate) mod settings;
+mod slider;
 pub(crate) mod statistics;
 pub(crate) mod torrents;
 pub(crate) mod up_next;

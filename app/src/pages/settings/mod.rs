@@ -15,7 +15,6 @@ mod network;
 mod playback;
 mod reset;
 mod shortcuts;
-mod slider;
 mod torrents;
 mod validate;
 

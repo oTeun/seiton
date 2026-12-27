@@ -11,12 +11,14 @@
 //! Esc clears and Shift+F10 / the menu key opens the menu at the focused item.
 
 use gpui::{
-    App, ClickEvent, Context, Div, Entity, InteractiveElement as _, MouseButton, MouseDownEvent,
-    Pixels, Point, Stateful, StatefulInteractiveElement as _, Styled as _,
+    App, AppContext as _, ClickEvent, Context, Div, Entity, InteractiveElement as _, MouseButton,
+    MouseClickEvent, MouseDownEvent, MouseUpEvent, Pixels, Point, Stateful,
+    StatefulInteractiveElement as _, Styled as _,
 };
 use seiton_core::{Anime, AnimeId};
 
 use super::selection::{Click, Selection};
+use crate::anime_drag::{AnimeDrag, AnimeGhost, Dragged};
 use crate::nav::Page;
 use crate::shell::{ContextMenu, Shell};
 use crate::state::AppState;
@@ -174,6 +176,9 @@ pub fn step_index(
 /// (#299, #302). Each keeps its own [`Collections`] and focused item;
 /// the rules below are written once against these accessors.
 pub(crate) trait ItemHost: 'static + Sized {
+    /// Items can be dragged onto a list status (NAV-13).
+    const DRAGS_ITEMS: bool = true;
+
     fn app_state(&self) -> &Entity<AppState>;
     fn items(&self) -> &Collections;
     fn items_mut(&mut self) -> &mut Collections;
@@ -209,6 +214,11 @@ pub(crate) trait ItemHost: 'static + Sized {
         scope: ItemScope,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
+        let el = if Self::DRAGS_ITEMS {
+            Self::item_drag(el, id, scope, cx)
+        } else {
+            el
+        };
         el.cursor_pointer()
             .on_click(cx.listener(move |this: &mut Self, ev: &ClickEvent, _, cx| {
                 this.item_click(id, scope, ev, cx);
@@ -219,6 +229,68 @@ pub(crate) trait ItemHost: 'static + Sized {
                     this.item_menu(id, scope, ev.position, cx);
                 }),
             )
+    }
+
+    /// Dragging an item takes it, or the selection it is part of, to a list status (NAV-13).
+    fn item_drag(
+        el: Stateful<Div>,
+        id: AnimeId,
+        scope: ItemScope,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let host = cx.weak_entity();
+        el.on_drag(AnimeDrag(id), move |_, grabbed, window, cx| {
+            let from = window.mouse_position();
+            let Some(host) = host.upgrade() else {
+                return cx.new(|_| AnimeGhost::default());
+            };
+            let this = host.read(cx);
+            let ids = match scope {
+                ItemScope::In(c) if this.items().selection(c).contains(id) => {
+                    this.items().selected(c)
+                }
+                _ => vec![id],
+            };
+            let animes: Vec<Anime> = ids
+                .into_iter()
+                .filter_map(|id| this.find_anime(id, cx))
+                .collect();
+            let state = this.app_state().clone();
+            let cover = this
+                .find_anime(id, cx)
+                .and_then(|a| crate::posters::poster_for(&state, &a, cx));
+            let ghost = AnimeGhost::new(cover, animes.len(), grabbed, from);
+            state.update(cx, |s, cx| {
+                s.dragged = Some(Dragged { animes, from });
+                cx.notify();
+            });
+            cx.new(|_| ghost)
+        })
+        // A press that slips a few pixels is a drag to gpui and swallows the click: when it
+        // ends where it began, it is the click it was meant to be.
+        .on_drop(
+            cx.listener(move |this: &mut Self, drag: &AnimeDrag, window, cx| {
+                let at = window.mouse_position();
+                let slipped = this
+                    .app_state()
+                    .read(cx)
+                    .dragged
+                    .as_ref()
+                    .is_some_and(|d| drag.0 == id && !d.moved(at));
+                if slipped {
+                    let up = MouseUpEvent {
+                        position: at,
+                        modifiers: window.modifiers(),
+                        ..Default::default()
+                    };
+                    let click = ClickEvent::Mouse(MouseClickEvent {
+                        down: Default::default(),
+                        up,
+                    });
+                    this.item_click(id, scope, &click, cx);
+                }
+            }),
+        )
     }
 
     /// A left click (or Enter/Space on a focused item): open, or select with modifiers.

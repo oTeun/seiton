@@ -31,7 +31,11 @@ impl Want {
         t.torrent.confirmed
             && match (self, t.range) {
                 (Want::Episode(n), Some(range)) => !batch && range == (n, n),
-                (Want::Movie, range) => !batch && range.is_none_or(|r| r == (1, 1)),
+                (Want::Movie, range) => {
+                    !batch
+                        && range.is_none_or(|r| r == (1, 1))
+                        && !filmed_in_cinema(&t.torrent.name)
+                }
                 (Want::Show(last), Some((first, end))) => first <= 1 && end >= last,
                 (_, None) => false,
             }
@@ -118,6 +122,14 @@ struct Rank {
     height: u32,
     version: u32,
     seeders: i64,
+}
+
+/// A film is searched for from its cinema date: what is out then was filmed there.
+fn filmed_in_cinema(name: &str) -> bool {
+    const MARKS: [&str; 8] = [
+        "cam", "hdcam", "camrip", "hdts", "telesync", "hdtc", "telecine", "tsrip",
+    ];
+    MARKS.iter().any(|w| has_word(name, w))
 }
 
 /// `word` stands in `name` by itself: "SD" is not in "SDK". A phrase counts as one word, and
@@ -296,6 +308,14 @@ mod tests {
         assert_eq!(pick(&found, Want::Movie, &any), Pick::Take(4));
         let numbered = [release("[A] Film - 01", Some((1, 1)), 9)];
         assert_eq!(pick(&numbered, Want::Movie, &any), Pick::Take(0));
+        for name in [
+            "[A] Film [HDCAM][1080p]",
+            "Film.2026.CAM.x264",
+            "[Camellia] Film",
+        ] {
+            let taken = pick(&[release(name, None, 9)], Want::Movie, &any);
+            assert_eq!(taken == Pick::Take(0), name.contains("Camellia"), "{name}");
+        }
     }
 
     #[test]

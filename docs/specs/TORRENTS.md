@@ -1146,7 +1146,7 @@ When all episodes of a show air at one moment, they are one thing to search for 
 
 #### 8.11.3 Which release
 
-`pick::pick`, for automatic downloads and for a click on an episode (8.11.5) alike. A release counts only when it is certainly the episode (`TorrentPreview.confirmed`, and exactly its number) and has seeders. **Groups** (in order; empty = any), **quality** (empty = the highest there is) and **never** (whole words; HEVC, x265 and H.265 are one word) come from Settings > Torrents; a show can have its own group, quality and words, which win. Then: group order, resolution, version, seeders.
+`pick::pick`, for automatic downloads and for a click on an episode (8.11.5) alike. A release counts only when it is certainly the episode (`TorrentPreview.confirmed`, and exactly its number) and has seeders. A film recorded in a cinema (CAM, telesync) does not count as out. **Groups** (in order; empty = any), **quality** (empty = the highest there is) and **never** (whole words; HEVC, x265 and H.265 are one word) come from Settings > Torrents; a show can have its own group, quality and words, which win. Then: group order, resolution, version, seeders.
 
 Out but nothing fits, 6 hours after the search started: the user has to choose (`needs_choice`). The Schedule marks the episode and its sidebar entry counts them. The search goes on: the wanted group may be slower.
 

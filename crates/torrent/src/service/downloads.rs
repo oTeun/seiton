@@ -851,6 +851,35 @@ impl TorrentService {
         }
     }
 
+    /// Torrents of the built-in client without a download that shows them: earlier versions
+    /// forgot those after a while. They get one, so nothing runs that the Torrents page does not
+    /// have. Which episodes they are is not known, so none counts as downloaded.
+    #[cfg(feature = "builtin-client")]
+    pub(super) fn adopt_builtin_torrents(&self) {
+        use DownloadState::{Cancelled, Held, Queued};
+        let shown: std::collections::HashSet<String> = self
+            .downloads()
+            .iter()
+            .filter(|d| d.client == ClientKind::Builtin)
+            // One that still has to start says nothing about a torrent that runs already.
+            .filter(|d| !matches!(d.state, Cancelled | Held | Queued))
+            .filter_map(|d| Some(job_hash(d)?.to_lowercase()))
+            .collect();
+        let unchosen = self.inner.builtin.unchosen();
+        let torrents = self.report(self.inner.db.builtin_torrents());
+        let mut adopted = false;
+        for t in torrents.unwrap_or_default() {
+            if !shown.contains(&t.hash) && !unchosen.contains(&t.hash) {
+                adopted |= self
+                    .report(self.inner.db.adopt_builtin_torrent(&t))
+                    .is_some();
+            }
+        }
+        if adopted {
+            self.emit(TorrentEvent::DownloadsChanged);
+        }
+    }
+
     /// Smart select / deselect (14.8). Failures remove the torrent (D-40: keep data).
     pub(super) async fn select_files(
         &self,

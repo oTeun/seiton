@@ -73,6 +73,15 @@ impl TorrentService {
         Ok(Vec::new())
     }
 
+    /// Why the built-in client does not run while it has something to do, whichever client is
+    /// selected. Changes come as [`super::TorrentEvent::ClientWaitChanged`].
+    pub fn builtin_error(&self) -> Option<String> {
+        #[cfg(feature = "builtin-client")]
+        return self.inner.builtin.engine_error();
+        #[cfg(not(feature = "builtin-client"))]
+        None
+    }
+
     /// Do `action` with torrents of a client. Two clients can have the same torrent, so the
     /// hashes alone do not say which one is meant.
     pub async fn transfer_action(

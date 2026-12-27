@@ -127,6 +127,8 @@ pub struct TorrentRuntime {
     /// Transfers of the built-in client, which sends them when they change. Kept whichever
     /// client is selected: they go on after a switch.
     pub builtin_transfers: Vec<ClientTorrent>,
+    /// Why the built-in client does not run, while it has something to do.
+    pub builtin_error: Option<String>,
     /// Released-episode hints (TORRENTS 7.6): highest episode a search found per
     /// anime, raising the list's airing estimate (LIST-11).
     pub released: HashMap<AnimeId, u32>,
@@ -205,6 +207,7 @@ impl AppState {
         self.torrent.rules_notice = svc.rules_notice();
         self.torrent.sources = svc.sources();
         self.torrent.builtin_transfers = svc.builtin_transfers().or_log("the transfers");
+        self.torrent.builtin_error = svc.builtin_error();
         self.torrent.version += 1;
     }
 
@@ -232,8 +235,7 @@ impl AppState {
         }
     }
 
-    /// Downloads that need the user, for the sidebar: failed or on hold. Not those of adult shows
-    /// while these are hidden.
+    /// Downloads that need the user, for the sidebar: failed or on hold.
     pub fn stuck_downloads(&self) -> usize {
         let t = &self.torrent;
         let stuck = |d: &&DownloadRequest| match d.state {
@@ -242,16 +244,7 @@ impl AppState {
             DownloadState::Cancelled => false,
             _ => transfer(d, &|c| self.transfers_of(c)).is_some_and(|t| t.error.is_some()),
         };
-        let shown = |d: &&DownloadRequest| !self.hides_adult(d.media_id);
-        t.downloads.iter().filter(stuck).filter(shown).count()
-    }
-
-    /// Whether what belongs to this anime is hidden because it is for adults.
-    pub fn hides_adult(&self, id: Option<AnimeId>) -> bool {
-        !self.settings.content.show_adult
-            && id
-                .and_then(|id| self.anime(id))
-                .is_some_and(|a| a.is_nsfw())
+        t.downloads.iter().filter(stuck).count()
     }
 
     /// "Start qBittorrent" (#285) from the Torrents page or the notification. Flashes what
@@ -305,7 +298,10 @@ impl AppState {
                 self.torrent.downloads = svc.downloads();
                 self.torrent.client_wait = svc.client_wait();
             }
-            TorrentEvent::ClientWaitChanged => self.torrent.client_wait = svc.client_wait(),
+            TorrentEvent::ClientWaitChanged => {
+                self.torrent.client_wait = svc.client_wait();
+                self.torrent.builtin_error = svc.builtin_error();
+            }
             TorrentEvent::DownloadFinished {
                 ok,
                 message,

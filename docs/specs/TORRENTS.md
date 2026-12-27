@@ -600,9 +600,9 @@ A show that comes on the Schedule is noted with the time (`torrent_show.since`);
 
 #### 8.11.2 Which episodes, and when
 
-`follow::wanted` takes the cached air times. An episode is searched for from its **air time plus the show's offset** (-128 to 128 hours, 0 by default) until 7 days later, unless it is watched, in the library (on a disconnected drive too), or has a download (a failed one too: that is for the user to retry). An episode goes to the queue by itself once (`torrent_episode`, state `taken`), whatever happens to it later.
+`follow::wanted` takes the cached air times. An episode is searched for from its **air time plus the show's offset** (-128 to 128 hours, 0 by default) until 7 days later (a film: a year), unless it is watched, in the library (on a disconnected drive too), or has a download (a failed one too: that is for the user to retry). An episode goes to the queue by itself once (`torrent_episode`, state `taken`), whatever happens to it later.
 
-A search that finds nothing is repeated every 15 minutes for 6 hours, every hour for the first day, then every 6 hours; before the air time every hour. The service loop sleeps until the next one is due (`next_wake`); nothing polls. Work of the user goes first.
+A search that finds nothing is repeated every 15 minutes for 6 hours, every hour for the first day, then every 6 hours; before the air time every hour. A film comes out for home months after its air time, so its wait doubles: the searches are at the start and 1, 3, 7, 15, ... 8191 hours after it (`Wanted::again`), 14 in all. After Seiton was closed it is searched for once, then at the next of those points. A failed search is repeated within 6 hours. What did not fit is searched for again at once when the wishes change. The service loop sleeps until the next one is due (`next_wake`); nothing polls. Work of the user goes first.
 
 When all episodes of a show air at one moment, they are one thing to search for (`Want::Show`): the only time a batch is taken.
 
@@ -610,7 +610,7 @@ When all episodes of a show air at one moment, they are one thing to search for 
 
 `pick::pick`, for automatic downloads and for a click on an episode (8.11.5) alike. A release counts only when it is certainly the episode (`TorrentPreview.confirmed`, and exactly its number, or a double episode with it: "01-02") and has seeders. A film recorded in a cinema (CAM, telesync) does not count as out. **Groups** (in order; empty = any), **quality** (empty = the highest there is) and **never** (whole words; HEVC, x265 and H.265 are one word) come from Settings > Torrents; a show can have its own group, quality and words, which win. Then: group order, resolution, version, a single episode before a double one, seeders. A download counts for every episode inside.
 
-Out but nothing fits, 6 hours after the search started: the user has to choose (`needs_choice`). The Schedule marks the episode and its sidebar entry counts them. The search goes on: the wanted group may be slower.
+Out but nothing fits, 6 hours after the search started: the user has to choose (`needs_choice`). The Schedule marks the episode and its sidebar entry counts them. The search goes on: the wanted group may be slower. A film stops asking after 7 days, though it is still looked for.
 
 A folder on a drive that is not connected waits for the drive (14.3).
 
@@ -648,9 +648,9 @@ Seiton's own torrents (#438): the download queue (14.7) and what the client does
 
 ### 9.2 What is in the list
 
-A queue row and the client's torrent with the same info hash are one row. The client's other torrents, which Seiton did not add, are not shown. A torrent that was removed in the client goes from the list too. A download through an external application is under Finished: Seiton does not see how it goes. Adult shows are left out while "Show adult content" is off.
+A queue row and the client's torrent with the same info hash are one row. The client's other torrents, which Seiton did not add, are not shown. Every torrent of the built-in client is: one without a download gets one when Seiton starts (15.6). A torrent that was removed in the client goes from the list too. A download through an external application is under Finished: Seiton does not see how it goes. Shows for adults are here too while "Show adult content" is off: no torrent is hidden.
 
-When the client does not answer, a notice says so with **Start** and the gear, and its rows are dimmed.
+When the client does not answer, a notice says so with **Start** and the gear, and its rows are dimmed. The built-in client has one of its own, without Start, while a torrent needs its engine and that cannot start (a port in use), whichever client is selected; the reason is the tooltip.
 
 The sidebar badge counts the downloads that failed or are on hold.
 
@@ -1140,7 +1140,8 @@ librqbit inside Seiton, `crates/torrent/src/builtin/`, behind the Cargo feature 
 
 - **State**: the `builtin_torrent` table (torrent migrations 5 and 6) has every torrent with its `.torrent`, anime, selection, paused/done and paths. Client calls only edit that row; one task (`Builtin::run`) makes the engine follow it. A call that asks again for a file that is gone also deletes the resume data, and the task loads a torrent without it again. `<data>/engine/` holds resume data and the DHT table only; without it files are checked again.
 - **After a switch** to another client its torrents go on. The Torrents page lists them next to the selected client's until they are removed.
-- **Lifecycle**: the engine starts 3 s after launch when a torrent is active, else with the first one, and stops after 60 s without any. Quitting waits at most 2 s for it.
+- **No hidden torrents** (#438): the page shows downloads, and earlier versions forgot those of the built-in client after 30 days or when the user removed them from the queue. At start a torrent without a download that shows it gets one (`adopt_builtin_torrents`), without episodes: which ones it has is not known, so none counts as downloaded.
+- **Lifecycle**: the engine starts 3 s after launch when a torrent is active, else with the first one, and stops after 60 s without any. When it cannot start it tries again every minute, and at once with other settings; until then `builtin_error()` says why (9.2). Quitting waits at most 2 s for it.
 - **Files**: a batch gets its own folder in the destination. Without a destination (14.3) they go to the user's Downloads folder, the default folder of this client. Files are created at full length, so the paths that are not complete are recorded and the library scan leaves them out. Files the user moved or deleted are never downloaded again by themselves; adding the torrent again or choosing them does, after a full check. Removing a torrent keeps complete files and deletes the incomplete ones Seiton made, also when Seiton quits right after it. A file that is not selected is never made, changed or deleted: its parts go to `parts/` (below). Another selection therefore loads the torrent again, with a full check.
 - **Selection** (14.8): a new torrent downloads nothing until its files are chosen. Files chosen from a torrent it already has are added to the ones chosen before, and the queue row is done when all are complete; without a selection every file is. A selection that fails or is cancelled removes the torrent only when no file of it was ever chosen.
 - **Only videos** (#393): files without a video extension are never selected, and a torrent with none is refused. The parts of files that are not selected, which arrive with a video's pieces, go to nameless files in `<data>/engine/parts/`, not to the destination. The start of each video must match a known container (`video.rs`): checked when its first piece is there, and again when it is complete, before the library sees it. If it does not match, the file is deleted and the torrent stops with an error. qBittorrent, Transmission and external apps download what the torrent holds.

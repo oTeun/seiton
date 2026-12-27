@@ -7,7 +7,7 @@ use crate::feed::upgrade_feed_url;
 use crate::filter::{
     Condition, DiscardOption, Element, Filter, FilterAction, MatchMode, Operator, RankBy, RankOrder,
 };
-use crate::follow::{EpisodeState, Show, Tracked};
+use crate::follow::{EpisodeState, FILM_GIVE_UP_SECS, Show, Tracked};
 use crate::model::{FeedSource, MediaId, RawItem, SourceKind};
 use crate::prefs::{LegacyProfile, LegacyRule};
 use crate::settings::{ClientKind, TorrentSettings};
@@ -889,6 +889,32 @@ impl TorrentDb {
         Ok(())
     }
 
+    /// A download for a torrent the client has already.
+    pub fn adopt_builtin_torrent(&self, t: &BuiltinTorrent) -> Result<()> {
+        let state = match t.done_at {
+            Some(_) => DownloadState::Done,
+            None => DownloadState::HandedOff,
+        };
+        self.store.write(|tx| {
+            tx.execute(
+                "INSERT INTO torrent_download(origin, title, link, info_hash, media_id,
+                   destination, client, state, created_at, updated_at, handed_off_at)
+                 VALUES (?1,?2,'',?3,?4,?5,?6,?7,?8,?8,?8)",
+                params![
+                    DownloadOrigin::Manual.as_str(),
+                    t.name,
+                    t.hash,
+                    t.media_id.map(|m| m.0),
+                    t.folder.to_string_lossy(),
+                    ClientKind::Builtin.as_str(),
+                    state.as_str(),
+                    t.added_at,
+                ],
+            )?;
+            Ok(())
+        })
+    }
+
     pub fn delete_builtin_torrent(&self, hash: &str) -> Result<()> {
         self.store.write(|tx| {
             tx.execute("DELETE FROM builtin_torrent WHERE hash = ?1", [hash])?;
@@ -1074,17 +1100,24 @@ impl TorrentDb {
         })
     }
 
-    /// Forget how the search went where that matters no more: a show's wishes changed, so what
-    /// did not fit may fit now.
-    pub fn search_again(&self, id: Option<MediaId>, now: i64) -> Result<()> {
+    /// The wishes of a show changed, or those of every show: what did not fit may fit now.
+    pub fn search_again(&self, id: Option<MediaId>) -> Result<()> {
         self.store.write(|tx| {
             tx.execute(
                 "DELETE FROM torrent_episode WHERE state = 'choose' AND (?1 IS NULL OR media_id = ?1)",
                 [id.map(|id| id.0)],
             )?;
+            Ok(())
+        })
+    }
+
+    /// Retention: how the search went is kept for as long as a film is looked for, and two
+    /// months more. Without it what was taken would download again.
+    pub fn prune_tracked(&self, now: i64) -> Result<()> {
+        self.store.write(|tx| {
             tx.execute(
                 "DELETE FROM torrent_episode WHERE updated_at < ?1",
-                [now - 60 * 86_400],
+                [now - FILM_GIVE_UP_SECS - 60 * 86_400],
             )?;
             Ok(())
         })
@@ -1175,12 +1208,14 @@ mod tests {
         db.track(b, (1, 1), track(EpisodeState::Choose), 2).unwrap();
         db.track(b, (2, 2), track(EpisodeState::Taken), 2).unwrap();
         assert_eq!(db.tracked().unwrap()[&(a, 3)], track(EpisodeState::Choose));
-        // What did not fit is looked for again; what was taken stays taken for two months.
-        db.search_again(Some(a), 3).unwrap();
+        // What did not fit is looked for again; what was taken stays taken for longer than
+        // anything is looked for.
+        db.search_again(Some(a)).unwrap();
         assert_eq!(db.tracked().unwrap().len(), 2);
-        db.search_again(None, 3).unwrap();
+        db.search_again(None).unwrap();
+        db.prune_tracked(2 + 425 * 86_400).unwrap();
         assert_eq!(db.tracked().unwrap()[&(b, 2)], track(EpisodeState::Taken));
-        db.search_again(None, 61 * 86_400).unwrap();
+        db.prune_tracked(3 + 425 * 86_400).unwrap();
         assert!(db.tracked().unwrap().is_empty());
     }
 

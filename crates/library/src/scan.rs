@@ -251,11 +251,20 @@ pub fn plan_scan(
     let mut rest: Vec<(String, LocalFileRow)> = stored.into_iter().collect();
     rest.sort_by(|a, b| a.1.path.cmp(&b.1.path));
     for (k, row) in rest {
+        let root = key(&row.root);
+        // A locked file under `min_file_size` was skipped by discovery: keep it while it still
+        // exists on disk under a configured library folder.
+        if row.locked && roots.contains(&root) && Path::new(&row.path).is_file() {
+            plan.keep.push(LocalFileRow {
+                shelved: false,
+                ..row
+            });
+            continue;
+        }
         // Not seen, but not known to be gone either: keep the file until it comes back. A new
         // download can land in the mount point of a drive that is still away, so what the user
         // did by hand also outlives an empty folder that fills up, until one of its files is
         // back.
-        let root = key(&row.root);
         let away = stored_in(&k, &row, &unread)
             || stored_in(&k, &row, &empty)
             || (row.shelved && (row.locked || row.ignored) && !back.contains(&root));
@@ -436,6 +445,35 @@ pub fn prepare_scan(
     let started = Instant::now();
     progress(ScanStage::Discovering);
     let mut disk = discover_files(folders, opts);
+    // Keep locked files that are smaller than `min_file_size` with fresh size/mtime.
+    let folder_keys = keys(folders);
+    let mut seen: HashSet<String> = disk
+        .files
+        .iter()
+        .map(|d| key(&d.path.to_string_lossy()))
+        .collect();
+    for r in &existing {
+        let k = key(&r.path);
+        if r.locked
+            && folder_keys.contains(&key(&r.root))
+            && !seen.contains(&k)
+            && let Ok(meta) = std::fs::metadata(&r.path)
+            && meta.is_file()
+        {
+            let mtime = meta
+                .modified()
+                .ok()
+                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                .map_or(0, |d| d.as_secs() as i64);
+            seen.insert(k);
+            disk.files.push(DiscoveredFile {
+                path: PathBuf::from(&r.path),
+                root: PathBuf::from(&r.root),
+                size: meta.len(),
+                mtime,
+            });
+        }
+    }
     if !disk.unread_within.is_empty() {
         // Somewhere in these folders the walk could not go on. A stored file it did not come
         // across is only gone if it cannot be found on its own either.
@@ -531,7 +569,7 @@ pub struct ScanOutcome {
     pub summary: ScanSummary,
 }
 
-fn parsed_json(f: &LocalFile) -> serde_json::Value {
+pub(crate) fn parsed_json(f: &LocalFile) -> serde_json::Value {
     serde_json::json!({
         "title": f.parsed.title,
         "episode": f.parsed.episode,

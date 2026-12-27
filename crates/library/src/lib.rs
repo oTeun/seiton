@@ -14,6 +14,7 @@
 //! decorations ([`availability`]); file operations for the Library page ([`files`]).
 
 pub mod availability;
+pub mod direct;
 pub mod files;
 pub mod pick;
 pub mod rules;

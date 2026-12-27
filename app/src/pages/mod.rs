@@ -687,6 +687,7 @@ impl Shell {
         }
 
         // Torrents, files, now playing; the trailer stays in the anime page's More menu only.
+        // Right click on an episode has only "Releases" (never "Find torrents" beside it).
         let mut files: Vec<AnyElement> = Vec::new();
         if let Some(of) = releases {
             let at = gpui::Bounds::new(menu.position, Default::default());
@@ -698,9 +699,7 @@ impl Shell {
                     }))
                     .into_any_element(),
             );
-        }
-        if shows.find_torrents {
-            let n = menu.episode.as_ref().map(|e| e.n);
+        } else if shows.find_torrents {
             files.push(
                 item(
                     "find-torrents",
@@ -709,7 +708,7 @@ impl Shell {
                 )
                 .on_click(cx.listener(move |this, _, window, cx| {
                     this.menu = None;
-                    this.open_find_torrents(id, n, window, cx);
+                    this.open_find_torrents(id, None, window, cx);
                 }))
                 .into_any_element(),
             );

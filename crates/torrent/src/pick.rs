@@ -40,6 +40,19 @@ impl Want {
                 (_, None) => false,
             }
     }
+
+    /// Whether `t` could still be `self` although it is not sure enough to take by itself: an
+    /// unconfirmed match or no episode number. A release that brings more than is wanted never
+    /// is, nor less than a whole show: those are for Find torrents, where files can be chosen.
+    pub fn maybe(self, t: &TorrentPreview) -> bool {
+        let batch = t.torrent.is_batch;
+        match (self, t.range) {
+            (Want::Episode(n), range) => !batch && range.is_none_or(|r| r == (n, n)),
+            (Want::Movie, range) => !batch && range.is_none_or(|r| r == (1, 1)),
+            (Want::Show(last), Some((first, end))) => first <= 1 && end >= last,
+            (Want::Show(_), None) => batch,
+        }
+    }
 }
 
 /// The releases the user wants: Settings > Torrents, or what a show has of its own.
@@ -183,11 +196,15 @@ pub fn pick(found: &[TorrentPreview], want: Want, wishes: &Wishes) -> Pick {
     }
 }
 
-/// Those of `found` that are `want`: the ones that fit first, best to worst, then the rest by
-/// seeders.
+/// Releases for `want`: certain matches first (those that fit the wishes best to worst, then
+/// the rest by seeders), followed by the [`Want::maybe`] ones, so the user can still pick when
+/// nothing was sure enough.
 pub fn best_first(found: Vec<TorrentPreview>, want: Want, wishes: &Wishes) -> Vec<TorrentPreview> {
-    let mut found: Vec<_> = found.into_iter().filter(|t| want.is(t)).collect();
-    found.sort_by_cached_key(|t| Reverse((wishes.rank(t), t.torrent.seeders)));
+    let mut found: Vec<_> = found
+        .into_iter()
+        .filter(|t| want.is(t) || want.maybe(t))
+        .collect();
+    found.sort_by_cached_key(|t| Reverse((want.is(t), wishes.rank(t), t.torrent.seeders)));
     found
 }
 
@@ -258,6 +275,59 @@ mod tests {
         let list = best_first(found, Want::Episode(5), &wishes);
         let seeders: Vec<i64> = list.iter().map(|t| t.torrent.seeders).collect();
         assert_eq!(seeders, [3, 5, 900, 90]);
+    }
+
+    #[test]
+    fn unsure_results_appear_below_sure_ones_while_wrong_episodes_stay_out() {
+        let sure = release("[SubsPlease] Show - 05 (1080p)", Some((5, 5)), 10);
+        let double = release("[SubsPlease] Show - 05-06 (1080p)", Some((5, 6)), 5);
+        let mut unconfirmed = release("[Other] Show - 05 (1080p)", Some((5, 5)), 900);
+        unconfirmed.torrent.confirmed = false;
+        let unnumbered = release("[Group] Show Special (1080p)", None, 200);
+        let wrong = release("[SubsPlease] Show - 06 (1080p)", Some((6, 6)), 9999);
+        let mut batch = release("[Group] Show 01-12 (1080p)", Some((1, 12)), 8000);
+        batch.torrent.is_batch = true;
+        let mut unnumbered_batch = release("[Group] Show [Batch] (1080p)", None, 7000);
+        unnumbered_batch.torrent.is_batch = true;
+        let wider = release("[Group] Show 04-08 (1080p)", Some((4, 8)), 6000);
+
+        let list = best_first(
+            vec![
+                unconfirmed,
+                wrong,
+                unnumbered,
+                batch,
+                unnumbered_batch,
+                wider,
+                double,
+                sure,
+            ],
+            Want::Episode(5),
+            &Wishes::default(),
+        );
+        let seeders: Vec<i64> = list.iter().map(|t| t.torrent.seeders).collect();
+        // The sure ones (10, the double episode 5) come first despite fewer seeders. Nothing
+        // that brings more than episode 5 is offered, nor episode 6.
+        assert_eq!(seeders, [10, 5, 900, 200]);
+    }
+
+    #[test]
+    fn a_whole_show_is_not_offered_in_parts() {
+        let mut all = release("[Group] Show 01-10 [Batch]", Some((1, 10)), 40);
+        all.torrent.is_batch = true;
+        let mut unnumbered = release("[Group] Show [Batch]", None, 30);
+        unnumbered.torrent.is_batch = true;
+        unnumbered.torrent.confirmed = false;
+        let one = release("[Group] Show - 03", Some((3, 3)), 9000);
+        let half = release("[Group] Show 01-05", Some((1, 5)), 8000);
+
+        let list = best_first(
+            vec![one, unnumbered, half, all],
+            Want::Show(10),
+            &Wishes::default(),
+        );
+        let seeders: Vec<i64> = list.iter().map(|t| t.torrent.seeders).collect();
+        assert_eq!(seeders, [40, 30]);
     }
 
     #[test]

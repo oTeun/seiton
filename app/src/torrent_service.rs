@@ -114,6 +114,8 @@ pub struct TorrentRuntime {
     pub shows: HashMap<AnimeId, Show>,
     /// Episodes that are out, but only in releases that do not fit: the user has to choose.
     pub choices: HashSet<(AnimeId, u32)>,
+    /// Episodes where a manual download click found no sure release ("No match" / "Pick").
+    pub no_match: HashSet<(AnimeId, u32)>,
     /// Episodes Seiton is currently following by itself (window open, no pick needed, online),
     /// as `(media_id, first_episode, last_episode)`.
     pub followed: HashSet<(AnimeId, u32, u32)>,
@@ -148,6 +150,12 @@ pub struct TorrentRuntime {
 }
 
 impl TorrentRuntime {
+    /// Whether an episode has no sure release and needs the user to pick one (either from
+    /// automatic search patience or from clicking Download).
+    pub fn needs_pick(&self, id: AnimeId, ep: u32) -> bool {
+        self.choices.contains(&(id, ep)) || self.no_match.contains(&(id, ep))
+    }
+
     /// Whether Seiton is currently following `first..=last` of `id` by itself (window open,
     /// no pick needed, online).
     pub fn is_followed(&self, id: AnimeId, first: u32, last: u32) -> bool {

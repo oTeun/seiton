@@ -21,11 +21,12 @@ use seiton_ui::episode::EpisodeAction;
 use crate::nav::Page;
 use crate::state::AppState;
 
-/// No release fits: the user has to look for one. The [`Shell`](crate::shell::Shell) opens the
-/// Find torrents drawer.
+/// No release fits: the user has to pick one. The [`Shell`](crate::shell::Shell) opens the small
+/// Releases card at the episode's button when it is still on screen.
 pub struct ReleaseNotFound {
     pub id: AnimeId,
     pub episode: u32,
+    pub last: Option<u32>,
 }
 
 impl EventEmitter<ReleaseNotFound> for AppState {}
@@ -48,8 +49,10 @@ pub enum WaitReason {
     },
     /// Destination drive / folder root is disconnected.
     DriveOffline(PathBuf),
-    /// Backing off after a transient error until `next_at` (unix seconds).
+    /// Backing off after a transient error until `next_at` (unix seconds). A click tries `job`
+    /// now.
     Retry {
+        job: i64,
         reason: Option<String>,
         next_at: i64,
     },
@@ -133,9 +136,16 @@ impl EpisodeDownload {
         match self {
             Self::Searching { active: true } => "Searching\u{2026}",
             Self::Searching { active: false } => "Download",
+            Self::Waiting(WaitReason::ClientOffline { client, .. })
+            | Self::ClientOffline { client, .. } => match client {
+                ClientKind::QBittorrent => "qBittorrent offline",
+                ClientKind::Transmission => "Transmission offline",
+                // Never offline (`wait_reason_of`, `polls_transfers`).
+                ClientKind::Builtin | ClientKind::External => "Downloading",
+            },
+            Self::Waiting(WaitReason::Retry { .. }) => "Retry",
             Self::Waiting(_) | Self::Complete => "Downloading",
             Self::Downloaded => "Downloaded",
-            Self::ClientOffline { .. } => "Client offline",
             Self::Held(_) => "Start download",
             Self::Failed { .. } => "Retry",
             Self::TransferFailed { .. } | Self::Running { paused: true, .. } => "Resume",
@@ -320,6 +330,7 @@ fn wait_reason_of(job: &DownloadRequest, ctx: &EvalContext<'_>) -> WaitReason {
             && let Some(next_at) = job.next_attempt_at
         {
             return WaitReason::Retry {
+                job: job.id,
                 reason: job.last_error.as_deref().and_then(short_error),
                 next_at,
             };
@@ -618,7 +629,10 @@ impl AppState {
                 self.start_episode_download(id, n, last, cx)
             }
             Some(EpisodeDownload::Held(job)) => self.services.torrents.start_download(job),
-            Some(EpisodeDownload::Failed { job, .. }) => self.services.torrents.retry_download(job),
+            Some(
+                EpisodeDownload::Failed { job, .. }
+                | EpisodeDownload::Waiting(WaitReason::Retry { job, .. }),
+            ) => self.services.torrents.retry_download(job),
             Some(EpisodeDownload::TransferFailed { client, hash, .. }) => {
                 if !hash.is_empty() {
                     self.act_on_transfers(
@@ -712,10 +726,10 @@ impl AppState {
         cx: &mut Context<Self>,
     ) {
         let key = (id, n, last.unwrap_or(n));
+        self.torrent.no_match.remove(&(id, n));
         self.torrent.searching.insert(key);
         self.torrent.version += 1;
         cx.notify();
-        let page = self.page();
         let svc = self.services.torrents.clone();
         let task = gpui_tokio::Tokio::spawn(cx, async move {
             let want = match last {
@@ -731,13 +745,17 @@ impl AppState {
                 s.torrent.downloads = s.services.torrents.downloads();
                 s.torrent.version += 1;
                 match result {
-                    Ok(Ok(true)) => {}
-                    // Elsewhere by now: the drawer would come out of nowhere.
-                    Ok(Ok(false)) if s.page() != page => {
-                        let title = s.display_title(id);
-                        s.flash(format!("No release found for {title} \u{b7} {n}"), true);
+                    Ok(Ok(true)) => {
+                        s.torrent.no_match.remove(&(id, n));
                     }
-                    Ok(Ok(false)) => cx.emit(ReleaseNotFound { id, episode: n }),
+                    Ok(Ok(false)) => {
+                        s.torrent.no_match.insert((id, n));
+                        cx.emit(ReleaseNotFound {
+                            id,
+                            episode: n,
+                            last,
+                        });
+                    }
                     Ok(Err(e)) => s.flash(e, true),
                     Err(e) => s.flash(e.to_string(), true),
                 }
@@ -1136,10 +1154,38 @@ mod tests {
         assert_eq!(
             episode_download_with(&[retry], |_| None, (A, 1, 1), &ctx),
             Some(EpisodeDownload::Waiting(WaitReason::Retry {
+                job: 2,
                 reason: Some("Server returned HTTP 503".into()),
                 next_at: NOW + 120,
             }))
         );
+        // Built-in and another application are never "offline", even when listed as waiting.
+        for client in [ClientKind::Builtin, ClientKind::External] {
+            let waits = [ClientWait {
+                client,
+                starting: false,
+                jobs: 1,
+                can_start: false,
+            }];
+            let ctx_down = EvalContext {
+                selected_client: client,
+                client_waits: &waits,
+                out_of_reach: Some(&ClientError::Unreachable("gone".into())),
+                ..default_ctx(&lib)
+            };
+            let mut queued = job(3, (1, 1), DownloadState::Queued);
+            queued.client = client;
+            assert_eq!(
+                episode_download_with(&[queued], |_| None, (A, 1, 1), &ctx_down),
+                Some(EpisodeDownload::Waiting(WaitReason::Queued))
+            );
+            let mut sent = job(4, (1, 1), DownloadState::HandedOff);
+            sent.client = client;
+            assert!(!matches!(
+                episode_download_with(&[sent], |_| Some(&[]), (A, 1, 1), &ctx_down),
+                Some(EpisodeDownload::ClientOffline { .. })
+            ));
+        }
         // Client offline for qBittorrent (unreachable vs wrong password).
         let sent = [job(1, (1, 1), DownloadState::HandedOff)];
         let offline = ClientError::Unreachable("connection refused".into());

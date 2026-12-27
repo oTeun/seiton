@@ -39,7 +39,7 @@ use seiton_ui::typography::ui_size;
 use super::anime::section_with;
 use super::anime::{AnimePage, AnimePageEvent};
 use super::menu_items::join_sections;
-use super::releases::{EpisodeRef, Place, episode_label, releases_button, track};
+use super::releases::{EpisodeRef, Place, episode_label, in_view, releases_button, track};
 use crate::episode_downloads::EpisodeDownload;
 use crate::state::AppState;
 use crate::stills::{EpisodeImage, episode_image};
@@ -90,10 +90,14 @@ fn shake_offset(t: f32) -> f32 {
 /// What clicking an episode card does, for its tooltip (#108, #146).
 fn card_hint(
     has_file: bool,
+    away: bool,
     upcoming: bool,
     resume_at: Option<f64>,
     download: Option<&EpisodeDownload>,
 ) -> String {
+    if away && !has_file {
+        return "Drive offline".into();
+    }
     match (has_file, download, resume_at) {
         (true, _, Some(at)) => format!("Resume at {}", clock(at)),
         (true, _, None) => "Play".into(),
@@ -104,7 +108,7 @@ fn card_hint(
 }
 
 /// Whether the episode menu has anything to offer (#303), so right-click opens no empty one:
-/// play, the watched mark, Find torrents or Open folder.
+/// play, the watched mark, Releases or Open folder.
 fn has_card_menu(has_file: bool, in_list: bool, aired: bool, has_folder: bool) -> bool {
     has_file || in_list || aired || has_folder
 }
@@ -424,6 +428,21 @@ impl AnimePage {
         }
     }
 
+    /// Screen bounds of episode `episode`'s Releases button when it is on screen right now.
+    pub(crate) fn visible_episode_anchor(
+        &self,
+        id: AnimeId,
+        episode: u32,
+    ) -> Option<(EpisodeRef, Bounds<Pixels>)> {
+        if self.shown != Some(id) {
+            return None;
+        }
+        let anchors = self.episode_anchors.borrow();
+        let (of, place) = anchors.get(&episode)?;
+        let at = place.get();
+        in_view(at, self.scroll.bounds()).then(|| (of.clone(), at))
+    }
+
     /// The cards of episodes `first..=last`.
     fn episode_grid(
         &self,
@@ -434,6 +453,7 @@ impl AnimePage {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Div {
+        self.episode_anchors.borrow_mut().clear();
         let mut grid = div()
             .grid()
             .grid_cols(look.cols as u16)
@@ -460,10 +480,15 @@ impl AnimePage {
         let id = facts.anime.id;
         let upcoming = matches!(facts.aired_at(n), Airing::Upcoming { .. });
         let file = facts.has_file(n);
+        let away = facts.away.binary_search(&n).is_ok();
         let resume = self.state.read(cx).resume_position(id, n);
-        let download = (!file)
+        let download = (!file && !away)
             .then(|| self.state.read(cx).episode_download(id, n))
             .flatten();
+        let needs_pick = !file
+            && !away
+            && !download.as_ref().is_some_and(EpisodeDownload::is_download)
+            && self.state.read(cx).torrent.needs_pick(id, n);
         let sync = if facts.in_list {
             episode_sync(facts.queued.as_ref(), n)
         } else {
@@ -474,20 +499,30 @@ impl AnimePage {
         let model =
             self.episode_card_model(facts, look, i, n, resume, download.as_ref(), hover, cx);
         let place = Place::default();
+        let of = episode_ref(facts.anime, n);
+        // On disk or on a disconnected drive there is nothing to fetch: right click has Releases.
+        let corner = (!file && !away && of.has_card(self.state.read(cx))).then(|| {
+            self.episode_anchors
+                .borrow_mut()
+                .insert(n, (of.clone(), place.clone()));
+            self.releases_corner(theme, n, &of, &place, cx)
+        });
         let slots = EpisodeCardSlots {
             sync: self.episode_sync_icon(theme, id, n, sync, cx),
             overlay: self.flash_overlay(theme, n, look.reduced),
-            corner: (!upcoming).then(|| self.releases_corner(theme, facts, n, &place, cx)),
+            corner,
         };
         let has_menu = has_card_menu(file, facts.in_list, !upcoming, facts.has_folder);
         let resume_at = self.state.read(cx).resumes_at(id, n);
         let tip = card_tip(facts, n, resume_at, download.as_ref());
-        let downloads = !upcoming || download.is_some();
+        // What is on a disconnected drive is not downloaded again by a click.
+        let downloads = !away && (!upcoming || download.is_some());
+        let pick_of = of.clone();
+        let pick_place = place.clone();
         let card = div()
             .id(("anime-ep-card", n as usize))
             .relative()
             .min_w_0()
-            .child(track(&place))
             .on_hover(hover_listener(key, window))
             .tooltip(text_tooltip(tip))
             .on_click(cx.listener(move |this, _, _, cx| {
@@ -495,6 +530,8 @@ impl AnimePage {
                 this.episode_flash = None;
                 if file {
                     this.state.update(cx, |s, cx| s.play_episode(id, n, cx));
+                } else if needs_pick {
+                    cx.emit(AnimePageEvent::Releases(pick_of.clone(), pick_place.get()));
                 } else if downloads {
                     this.state
                         .update(cx, |s, cx| s.click_download(id, n, None, cx));
@@ -597,6 +634,8 @@ impl AnimePage {
             } else {
                 EpisodeAction::Download
             },
+            // What is on a disconnected drive has nothing to press.
+            ringless: !file && facts.away.contains(&n),
             progress: match download {
                 Some(d) => d.progress(),
                 None if watched => Some(1.0),
@@ -607,26 +646,30 @@ impl AnimePage {
         }
     }
 
-    /// Opens the releases of episode `n`, beside its card.
+    /// The button in the card's corner that opens the releases of episode `n`.
     fn releases_corner(
         &self,
         theme: &Theme,
-        facts: &Facts,
         n: u32,
+        of: &EpisodeRef,
         place: &Place,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let of = episode_ref(facts.anime, n);
-        let place = place.clone();
-        releases_button(theme, ("anime-ep-releases", n as usize))
+        let of = of.clone();
+        let at = place.clone();
+        let button = releases_button(theme, ("anime-ep-releases", n as usize))
             .size(px(26.0))
             .bg(grey(0).opacity(0.65))
             .text_color(grey(255))
             .on_click(cx.listener(move |_, _, _, cx| {
                 // The card under it must not download too.
                 cx.stop_propagation();
-                cx.emit(AnimePageEvent::Releases(of.clone(), place.get()));
-            }))
+                cx.emit(AnimePageEvent::Releases(of.clone(), at.get()));
+            }));
+        div()
+            .relative()
+            .child(track(place))
+            .child(button)
             .into_any_element()
     }
 
@@ -913,17 +956,6 @@ impl AnimePage {
                         close(this);
                         let at = Bounds::new(position, Default::default());
                         cx.emit(AnimePageEvent::Releases(releases.clone(), at));
-                    }))
-                    .into_any_element(),
-            );
-            actions.push(
-                item("ep-menu-find", Icon::Search, "Find torrents\u{2026}".into())
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        close(this);
-                        cx.emit(AnimePageEvent::FindTorrents {
-                            id,
-                            episode: Some(n),
-                        });
                     }))
                     .into_any_element(),
             );
@@ -1336,7 +1368,13 @@ fn card_tip(
     let upcoming = matches!(facts.aired_at(n), Airing::Upcoming { .. });
     format!(
         "{tip}\n{}",
-        card_hint(facts.has_file(n), upcoming, resume_at, download)
+        card_hint(
+            facts.has_file(n),
+            facts.away.contains(&n),
+            upcoming,
+            resume_at,
+            download
+        )
     )
 }
 
@@ -1472,15 +1510,19 @@ mod tests {
 
     #[test]
     fn the_hint_says_what_a_click_does() {
-        assert_eq!(card_hint(true, false, None, None), "Play");
-        assert_eq!(card_hint(true, false, Some(755.0), None), "Resume at 12:35");
-        assert_eq!(card_hint(false, false, None, None), "Download");
-        assert_eq!(card_hint(false, true, None, None), "Not yet aired");
+        assert_eq!(card_hint(true, false, false, None, None), "Play");
+        assert_eq!(
+            card_hint(true, false, false, Some(755.0), None),
+            "Resume at 12:35"
+        );
+        assert_eq!(card_hint(false, false, false, None, None), "Download");
+        assert_eq!(card_hint(false, false, true, None, None), "Not yet aired");
+        assert_eq!(card_hint(false, true, false, None, None), "Drive offline");
         let failed = EpisodeDownload::Failed {
             job: 1,
             reason: None,
         };
-        assert_eq!(card_hint(false, false, None, Some(&failed)), "Retry");
+        assert_eq!(card_hint(false, false, false, None, Some(&failed)), "Retry");
     }
 
     #[test]

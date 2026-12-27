@@ -38,7 +38,9 @@ use super::widgets::{
 };
 use crate::episode_downloads::RowDownloadState;
 use crate::pages::quiet_label;
-use crate::pages::releases::{PREFER_HINT, Release, row_state_label, star_button};
+use crate::pages::releases::{
+    PREFER_HINT, Release, release_seeds, release_size, row_state_label, star_button,
+};
 use crate::state::AppState;
 
 /// Provider select value that searches every provider (replaces "Search across providers").
@@ -276,24 +278,6 @@ fn custom_query(d: &FindDrawer, cx: &gpui::App) -> String {
         String::new()
     } else {
         typed
-    }
-}
-
-fn seeders_badge(theme: &Theme, n: i64) -> gpui::Div {
-    let text = if n < 0 {
-        "?".to_string()
-    } else if n == 1 {
-        "1 seed".to_string()
-    } else {
-        format!("{n} seeds")
-    };
-    let b = badge(theme, text);
-    if n >= 20 {
-        b.text_color(theme.success)
-    } else if n >= 5 {
-        b.text_color(theme.warning)
-    } else {
-        b.text_color(theme.danger)
     }
 }
 
@@ -1073,28 +1057,38 @@ fn results_well(
         .iter()
         .map(|p| selection_key(&p.torrent))
         .collect();
-    let row_states: Vec<Option<RowDownloadState>> = {
+    let row_info: Vec<(Option<RowDownloadState>, bool)> = {
         let app = state.read(cx);
         d.results
             .iter()
-            .map(|p| app.release_row_state(&p.torrent))
+            .map(|p| {
+                let st = app.release_row_state(&p.torrent);
+                let pref =
+                    Release::of(&p.torrent).is_some_and(|r| app.is_preferred(d.media_id, &r));
+                (st, pref)
+            })
             .collect()
     };
-    let results =
-        div()
-            .flex()
-            .flex_col()
-            .children(
-                d.results
-                    .iter()
-                    .zip(row_states)
-                    .enumerate()
-                    .map(|(i, (p, dl_state))| {
-                        let on = dl_state.is_none()
-                            && selected_keys.contains(&selection_key(&p.torrent));
-                        result_row(theme, i, p, on, p.all_in(on_disk), dl_state.as_ref(), cx)
-                    }),
-            );
+    let media_id = d.media_id;
+    let results = div()
+        .flex()
+        .flex_col()
+        .children(d.results.iter().zip(row_info).enumerate().map(
+            |(i, (p, (dl_state, preferred)))| {
+                let on = dl_state.is_none() && selected_keys.contains(&selection_key(&p.torrent));
+                result_row(
+                    theme,
+                    media_id,
+                    i,
+                    p,
+                    on,
+                    preferred,
+                    p.all_in(on_disk),
+                    dl_state.as_ref(),
+                    cx,
+                )
+            },
+        ));
     let empty = (!d.loading && d.error.is_none() && d.results.is_empty())
         .then(|| no_results(theme, d, sources, cx));
     div()
@@ -1179,14 +1173,18 @@ fn search_status(theme: &Theme, d: &FindDrawer, provider_name: &str) -> AnyEleme
     }
 }
 
-/// One result: checkbox, name, group, size and date, badges and seeders. `have`: every episode
-/// in it is on disk already, so it is dimmed. `dl_state`: this release is already downloading,
-/// waiting, on hold, or failed — it shows its state and cannot be ticked.
+/// One result: checkbox, star, name, group & quality, size, seeds and state (shared with the
+/// Releases card). `have`: every episode in it is on disk already, so it is dimmed. `dl_state`:
+/// this release is already downloading, waiting, on hold, or failed — it shows its state and
+/// cannot be ticked.
+#[allow(clippy::too_many_arguments)]
 fn result_row(
     theme: &Theme,
+    media_id: AnimeId,
     i: usize,
     p: &TorrentPreview,
     on: bool,
+    preferred: bool,
     have: bool,
     dl_state: Option<&RowDownloadState>,
     cx: &mut Context<TorrentsPage>,
@@ -1195,13 +1193,52 @@ fn result_row(
     let pick = p.clone();
     let date = t.date.get(..10).unwrap_or(&t.date).to_string();
     let locked = dl_state.is_some();
+    let star = Release::of(t).map(|r| {
+        star_button(theme, preferred)
+            .size(px(28.0))
+            .id(("find-star", i))
+            .tooltip(text_tooltip(PREFER_HINT))
+            .on_click(cx.listener(move |this, _, _, cx| {
+                cx.stop_propagation();
+                this.state
+                    .update(cx, |s, cx| s.toggle_preferred(media_id, &r, cx));
+                cx.notify();
+            }))
+    });
+    let mut sub = div()
+        .flex()
+        .flex_row()
+        .items_baseline()
+        .gap(px(layout::SPACE_XS_SM))
+        .text_size(ui_size(layout::TEXT_SMALL));
+    if !t.release_group.is_empty() {
+        sub = sub.child(
+            div()
+                .text_color(theme.text_muted)
+                .child(t.release_group.clone()),
+        );
+    }
+    if !t.resolution.is_empty() {
+        sub = sub.child(
+            div()
+                .text_color(theme.text_faint)
+                .child(t.resolution.clone()),
+        );
+    }
+    if !date.is_empty() {
+        sub = sub.child(
+            div()
+                .text_color(theme.text_faint)
+                .child(format!("\u{b7} {date}")),
+        );
+    }
     let row = div()
         .id(ElementId::from(SharedString::from(format!("find-r-{i}"))))
         .flex()
         .flex_row()
         .items_center()
-        .gap(px(10.0))
-        .px(px(12.0))
+        .gap(px(layout::SPACE_SM_MD))
+        .px(px(layout::SPACE_MD))
         .py(px(9.0))
         .border_b_1()
         .border_color(theme.border)
@@ -1215,6 +1252,7 @@ fn result_row(
                 .when(locked, |el| el.opacity(0.35))
                 .child(checkbox(theme, on)),
         )
+        .child(div().flex_none().size(px(28.0)).children(star))
         .child(
             div()
                 .flex_1()
@@ -1228,22 +1266,12 @@ fn result_row(
                         .text_size(ui_size(layout::TEXT_SMALL))
                         .child(cut_text(t.name.clone())),
                 )
-                .child(caption(
-                    theme,
-                    [
-                        t.release_group.as_str(),
-                        t.formatted_size.as_str(),
-                        date.as_str(),
-                    ]
-                    .into_iter()
-                    .filter(|s| !s.is_empty())
-                    .collect::<Vec<_>>()
-                    .join(" · "),
-                )),
+                .child(sub),
         )
-        .children(dl_state.map(|st| row_state_label(theme, st)))
         .child(result_badges(theme, i, p).when(have, |el| el.opacity(0.5)))
-        .child(seeders_badge(theme, t.seeders).when(have, |el| el.opacity(0.5)));
+        .child(release_size(theme, t.formatted_size.clone()).when(have, |el| el.opacity(0.5)))
+        .child(release_seeds(theme, ("find-seeds", i), t.seeders).when(have, |el| el.opacity(0.5)))
+        .children(dl_state.map(|st| row_state_label(theme, st)));
     if locked {
         row
     } else {
@@ -1260,13 +1288,14 @@ fn result_row(
     }
 }
 
-/// Resolution, batch, best release, confirmed and episode of a result.
+/// Batch, best release, confirmed and episode of a result (quality sits beside the group).
 fn result_badges(theme: &Theme, i: usize, p: &TorrentPreview) -> gpui::Div {
     let t = &p.torrent;
-    let mut badges = div().flex().flex_row().gap(px(4.0)).flex_none();
-    if !t.resolution.is_empty() {
-        badges = badges.child(badge(theme, t.resolution.clone()));
-    }
+    let mut badges = div()
+        .flex()
+        .flex_row()
+        .gap(px(layout::SPACE_XS))
+        .flex_none();
     if t.is_batch {
         badges = badges.child(badge_accent(theme, "Batch"));
     }
@@ -1774,35 +1803,11 @@ fn drawer_actions(
         .items_center()
         .gap(px(layout::SPACE_SM))
         .child(div().flex_1())
-        .children(prefer_button(theme, d, state, cx))
         .child(
             sized(btn_primary_enabled(theme, label, n > 0))
                 .id("find-download")
                 .on_click(cx.listener(move |this, _, _, cx| this.find_download(would_replace, cx))),
         )
-}
-
-/// The star: this group and quality for the show from now on (#438), for the picked release.
-fn prefer_button(
-    theme: &Theme,
-    d: &FindDrawer,
-    state: &Entity<AppState>,
-    cx: &mut Context<TorrentsPage>,
-) -> Option<gpui::Stateful<gpui::Div>> {
-    let release = Release::of(&d.selected.first()?.torrent)?;
-    let id = d.media_id;
-    let on = state.read(cx).is_preferred(id, &release);
-    Some(
-        star_button(theme, on)
-            .size(px(CONTROL_H))
-            .id("find-prefer")
-            .tooltip(text_tooltip(PREFER_HINT))
-            .on_click(cx.listener(move |this, _, _, cx| {
-                this.state
-                    .update(cx, |s, cx| s.toggle_preferred(id, &release, cx));
-                cx.notify();
-            })),
-    )
 }
 
 #[cfg(test)]

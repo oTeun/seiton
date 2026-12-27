@@ -1493,6 +1493,33 @@ fn queue_plain_magnet(svc: &TorrentService, n: u8) {
     let _ = svc.download_results_checked(&[found(t)], None, None, None, None, false, true);
 }
 
+/// "Retry in 9m" on a card: a click does not wait out the time.
+#[tokio::test(start_paused = true)]
+async fn retry_tries_a_waiting_download_at_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let launcher = Arc::new(FakeLauncher::default());
+    let (svc, _rx) = service(store(), http(), launcher.clone(), dir.path());
+    // The built-in client would want a download folder first.
+    let mut s = svc.settings();
+    s.download.client = ClientKind::External;
+    svc.set_settings(s);
+    queue_plain_magnet(&svc, 1);
+    let mut d = svc.downloads().remove(0);
+    d.attempts = 2;
+    d.last_error = Some("Server returned HTTP 503.".into());
+    d.next_attempt_at = Some(svc.now() + 600);
+    svc.db().update_download(&d, svc.now()).unwrap();
+    svc.process_downloads().await;
+    assert_eq!(svc.downloads()[0].state, DownloadState::Queued);
+    assert!(launcher.calls.lock().unwrap().is_empty(), "backing off");
+
+    svc.retry_download(d.id);
+    svc.process_downloads().await;
+    let d = svc.downloads().remove(0);
+    assert_eq!(d.state, DownloadState::HandedOff, "{:?}", d.last_error);
+    assert_eq!(launcher.calls.lock().unwrap().len(), 1);
+}
+
 /// #285: a closed client is a normal state. With "start the client" off the downloads wait,
 /// the client is asked once per pass however many wait, nothing ever fails, and they go on
 /// by themselves when it answers.

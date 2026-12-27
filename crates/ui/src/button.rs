@@ -4,11 +4,12 @@
 
 use crate::typography::ui_size;
 use gpui::{
-    Div, Hsla, InteractiveElement as _, ParentElement as _, SharedString, Styled as _, div,
-    prelude::FluentBuilder as _, px,
+    Div, Hsla, InteractiveElement as _, IntoElement as _, ParentElement as _, SharedString,
+    Styled as _, div, prelude::FluentBuilder as _, px,
 };
 
-use crate::hover::wash_layer;
+use crate::clip::{even_fill, inner_radius, rounded_segment, segment_corners};
+use crate::hover::{wash_layer, wash_layer_corners};
 use crate::icons::{Icon, icon};
 use crate::theme::{Theme, layout, wash, wash_level};
 
@@ -149,4 +150,204 @@ pub fn icon_button_faded(theme: &Theme, glyph: Icon, enabled: bool, hover: f32) 
         .child(icon(glyph).text_color(blend(theme.text_muted, theme.text, t)))
         .when(enabled, |el| el.cursor_pointer())
         .when(!enabled, |el| el.opacity(0.35))
+}
+
+/// Visual tone of a [`split_button`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SplitTone {
+    /// Filled primary plate (`Download`).
+    Primary,
+    /// Amber outline + subtle tint (`Start`, `Pick`).
+    Amber,
+    /// Danger outline + subtle tint (`Retry`, `Resume` after failure).
+    Danger,
+    /// Neutral outline (`Pause`, `Resume`, quiet `Download`).
+    Quiet,
+    /// Main half disabled (35% opacity, not clickable), chevron half active.
+    DisabledMain,
+}
+
+/// The three pieces of a split download button: an outer rounded frame and its two halves.
+/// Neither half calls `.occlude()`, so hovering either half keeps the card underneath hovered.
+pub struct SplitButtonParts {
+    pub frame: Div,
+    pub main: Div,
+    /// `None` without `releases`: there is no releases card to open.
+    pub chevron: Option<Div>,
+}
+
+/// Split download button (height [`layout::CONTROL_H`]): main action half on the left, releases
+/// chevron half on the right, the latter only with `releases`. Callers attach `.id(..)`,
+/// `.on_click(..)` and `.tooltip(..)` to `main` and `chevron`, then mount them inside `frame`.
+pub fn split_button(
+    theme: &Theme,
+    tone: SplitTone,
+    glyph: Icon,
+    label: Option<SharedString>,
+    compact: bool,
+    releases: bool,
+) -> SplitButtonParts {
+    let halves = if releases { 2 } else { 1 };
+    let inner = inner_radius(layout::CONTROL_RADIUS, 1.0);
+    let (
+        frame_bg,
+        frame_border,
+        divider,
+        main_fg,
+        main_hover_fg,
+        chev_fg,
+        chev_hover_fg,
+        h_wash,
+        p_wash,
+    ) = match tone {
+        SplitTone::Primary => (
+            gpui::transparent_black(),
+            gpui::transparent_black(),
+            theme.on_solid.opacity(0.18),
+            theme.on_solid,
+            theme.on_solid,
+            theme.on_solid,
+            theme.on_solid,
+            theme.on_solid.opacity(0.12),
+            theme.on_solid.opacity(0.18),
+        ),
+        SplitTone::Amber => (
+            theme.warning.opacity(0.08),
+            theme.warning.opacity(0.48),
+            theme.warning.opacity(0.28),
+            theme.warning,
+            theme.warning,
+            theme.warning,
+            theme.warning,
+            theme.warning.opacity(0.14),
+            theme.warning.opacity(0.22),
+        ),
+        SplitTone::Danger => (
+            theme.danger.opacity(0.08),
+            theme.danger.opacity(0.48),
+            theme.danger.opacity(0.28),
+            theme.danger,
+            theme.danger,
+            theme.danger,
+            theme.danger,
+            theme.danger.opacity(0.14),
+            theme.danger.opacity(0.22),
+        ),
+        SplitTone::Quiet => (
+            gpui::transparent_black(),
+            theme.border,
+            theme.border,
+            theme.text_muted,
+            theme.text,
+            theme.text_faint,
+            theme.text,
+            wash(wash_level::HOVER),
+            wash(wash_level::PRESSED),
+        ),
+        SplitTone::DisabledMain => (
+            wash(wash_level::SUBTLE),
+            theme.border,
+            theme.border,
+            theme.text_faint,
+            theme.text_faint,
+            theme.text_muted,
+            theme.text,
+            wash(wash_level::HOVER),
+            wash(wash_level::PRESSED),
+        ),
+    };
+
+    let mut frame = div()
+        .relative()
+        .flex_none()
+        .flex()
+        .flex_row()
+        .items_stretch()
+        .h(ui_size(layout::CONTROL_H))
+        .rounded(px(layout::CONTROL_RADIUS))
+        .border_1()
+        .border_color(frame_border)
+        .bg(frame_bg);
+    // The one bright fill: it has to fade as one piece, border included.
+    if tone == SplitTone::Primary {
+        frame = frame.child(even_fill(layout::CONTROL_RADIUS, 1.0, theme.solid));
+    }
+
+    let main_enabled = tone != SplitTone::DisabledMain;
+    let main_px = if compact { 8.0 } else { 10.0 };
+    let main_gap = if compact {
+        layout::SPACE_XS
+    } else {
+        layout::SPACE_XS_SM
+    };
+    let icon_only_w = if compact { 30.0 } else { 32.0 };
+    let chev_w = if compact { 24.0 } else { 26.0 };
+
+    let main_glyph = if glyph == Icon::Spinner && !main_enabled {
+        crate::loader::spinner("sb-spin", 14.0, main_fg).into_any_element()
+    } else {
+        gpui::IntoElement::into_any_element(icon(glyph).size(px(14.0)))
+    };
+
+    let mut main = rounded_segment(div(), 0, halves, inner)
+        .relative()
+        .h_full()
+        .flex()
+        .flex_row()
+        .items_center()
+        .justify_center()
+        .text_size(ui_size(layout::TEXT_SMALL))
+        .font_weight(gpui::FontWeight::MEDIUM)
+        .whitespace_nowrap()
+        .text_color(main_fg);
+
+    if label.is_some() {
+        main = main.px(px(main_px)).gap(px(main_gap));
+    } else {
+        main = main.w(px(icon_only_w));
+    }
+
+    if main_enabled {
+        main = crate::focus::control(main, theme)
+            .cursor_pointer()
+            .child(wash_layer_corners(
+                "wash",
+                h_wash,
+                p_wash,
+                segment_corners(0, halves, inner),
+            ))
+            .hover(move |s| s.text_color(main_hover_fg));
+    } else {
+        main = main.opacity(0.35).cursor_default();
+    }
+
+    main = main.child(main_glyph).children(label);
+
+    let chevron = releases.then(|| {
+        crate::focus::control(rounded_segment(div(), 1, 2, inner), theme)
+            .relative()
+            .w(px(chev_w))
+            .h_full()
+            .flex()
+            .items_center()
+            .justify_center()
+            .border_l_1()
+            .border_color(divider)
+            .text_color(chev_fg)
+            .cursor_pointer()
+            .child(wash_layer_corners(
+                "wash",
+                h_wash,
+                p_wash,
+                segment_corners(1, 2, inner),
+            ))
+            .hover(move |s| s.text_color(chev_hover_fg))
+            .child(icon(Icon::ChevronDown).size(px(13.0)))
+    });
+
+    SplitButtonParts {
+        frame,
+        main,
+        chevron,
+    }
 }

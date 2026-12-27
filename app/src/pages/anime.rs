@@ -122,9 +122,9 @@ pub enum AnimePageEvent {
     OpenDetails(AnimeId),
     /// Open the anime context menu (More, a right click on a related anime).
     OpenMenu(ContextMenu),
-    /// Open the Find torrents drawer, for one episode or the whole anime.
-    FindTorrents { id: AnimeId, episode: Option<u32> },
-    /// Open the releases of an episode beside it.
+    /// Open the Find torrents drawer for the anime.
+    FindTorrents(AnimeId),
+    /// Open the releases of an episode below its button.
     Releases(super::releases::EpisodeRef, Bounds<Pixels>),
     /// Open Search filtered to a genre.
     SearchGenre(String),
@@ -178,6 +178,11 @@ pub struct AnimePage {
     /// Where the episode grid starts in the page's scrolled content, from the last paint:
     /// Go to episode glides there (MOTION.md 4.10).
     pub(super) episode_grid_y: std::rc::Rc<std::cell::Cell<f32>>,
+    /// Screen bounds of the rendered Releases buttons on the episode cards (cleared each render), so
+    /// `ReleaseNotFound` opens the small Releases popup below that button when on screen.
+    pub(super) episode_anchors: std::rc::Rc<
+        std::cell::RefCell<HashMap<u32, (super::releases::EpisodeRef, super::releases::Place)>>,
+    >,
     /// Width of the page, measured the same way; picks the layout.
     page_w: std::rc::Rc<std::cell::Cell<f32>>,
     /// Where the list panel's progress slider was laid out.
@@ -298,6 +303,7 @@ impl AnimePage {
             episode_goto_hint: std::cell::Cell::new(0),
             episode_grid_w: std::rc::Rc::new(std::cell::Cell::new(0.0)),
             episode_grid_y: std::rc::Rc::new(std::cell::Cell::new(0.0)),
+            episode_anchors: std::rc::Rc::default(),
             page_w: std::rc::Rc::new(std::cell::Cell::new(0.0)),
             progress_slot: Default::default(),
             progress_drag: None,
@@ -889,7 +895,7 @@ impl AnimePage {
                 action_button(theme, Icon::Magnet, "Find torrents")
                     .id("anime-torrents")
                     .on_click(cx.listener(move |_, _, _, cx| {
-                        cx.emit(AnimePageEvent::FindTorrents { id, episode: None });
+                        cx.emit(AnimePageEvent::FindTorrents(id));
                     })),
             )
             .child(
@@ -1197,9 +1203,7 @@ impl Shell {
         match ev {
             AnimePageEvent::OpenDetails(id) => self.open_details(*id, cx),
             AnimePageEvent::OpenMenu(menu) => self.open_menu(menu.clone(), cx),
-            AnimePageEvent::FindTorrents { id, episode } => {
-                self.open_find_torrents(*id, *episode, window, cx)
-            }
+            AnimePageEvent::FindTorrents(id) => self.open_find_torrents(*id, None, window, cx),
             AnimePageEvent::Releases(of, at) => self.open_releases(of.clone(), *at, window, cx),
             AnimePageEvent::SearchGenre(genre) => {
                 self.browse_all(|q| q.genres.push(genre.clone()), cx)

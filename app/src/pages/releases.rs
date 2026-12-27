@@ -1,6 +1,6 @@
-//! The releases of one episode (#438), in a card beside it: the star keeps a release group and
-//! quality for the show, the arrow downloads. On the Schedule it also has the show's automatic
-//! downloads switch.
+//! The releases of one episode (#438), in a card below its button: the star keeps a release
+//! group and quality for the show, the arrow downloads. On the Schedule it also has the show's
+//! automatic downloads switch.
 //!
 //! The [`Shell`] draws the card, so it can open from the Schedule, the anime page and a menu.
 
@@ -27,7 +27,7 @@ use seiton_ui::frost::frosted;
 use seiton_ui::icons::{Icon, icon};
 use seiton_ui::loader::spinner;
 use seiton_ui::menu::popover_card;
-use seiton_ui::theme::{Theme, layout};
+use seiton_ui::theme::{Theme, layout, wash, wash_level};
 use seiton_ui::toggle::toggle_switch;
 use seiton_ui::typography::{tabular, ui_size};
 
@@ -39,13 +39,13 @@ const CARD_W: f32 = 344.0;
 const ROW_H: f32 = 36.0;
 /// Rows in view before the list scrolls.
 const ROWS: f32 = 6.0;
-/// Space between the card and what it belongs to.
-const GAP: f32 = 10.0;
+/// Space below the trigger button before the releases card opens.
+const GAP: f32 = 6.0;
 const PAD_X: f32 = 14.0;
 const BUTTON: f32 = 28.0;
 /// Trailing column width when a row shows a download state ("62%", "Queued", "On hold", "Failed").
 const STATE_W: f32 = 54.0;
-pub(super) const PREFER_HINT: &str = "Prefer for this show";
+pub(crate) const PREFER_HINT: &str = "Prefer for this show";
 
 /// Short download state label ("62%", "Queued", "On hold", "Failed") shared by the Releases card
 /// and Find torrents.
@@ -67,6 +67,74 @@ pub(crate) fn row_state_label(theme: &Theme, st: &RowDownloadState) -> Div {
         .font_features(tabular())
         .text_color(color)
         .child(st.label.clone())
+}
+
+/// Tabular muted file size cell shared by the Releases card and Find torrents.
+pub(crate) fn release_size(theme: &Theme, text: impl Into<SharedString>) -> Div {
+    div()
+        .flex_none()
+        .whitespace_nowrap()
+        .text_size(ui_size(layout::TEXT_SMALL))
+        .text_color(theme.text_muted)
+        .font_features(tabular())
+        .child(text.into())
+}
+
+/// Seeders count with rotated arrow shared by the Releases card and Find torrents.
+pub(crate) fn release_seeds(
+    theme: &Theme,
+    id: impl Into<gpui::ElementId>,
+    seeders: i64,
+) -> Stateful<Div> {
+    let count = match seeders {
+        ..0 => "?".into(),
+        n => n.to_string(),
+    };
+    div()
+        .id(id)
+        .flex_none()
+        .w(px(52.0))
+        .flex()
+        .flex_row()
+        .items_center()
+        .justify_end()
+        .gap(px(layout::SPACE_XS))
+        .tooltip(text_tooltip("Seeds"))
+        .child(
+            icon(Icon::ArrowRight)
+                .size(px(12.0))
+                .text_color(theme.text_faint)
+                .with_transformation(Transformation::rotate(percentage(0.75))),
+        )
+        .child(release_size(theme, count))
+}
+
+/// Release group (or fallback title) with quality beside it, shared by the Releases card and
+/// Find torrents.
+pub(crate) fn release_group_quality(
+    theme: &Theme,
+    id: impl Into<gpui::ElementId>,
+    group: String,
+    quality: String,
+    url: String,
+) -> Div {
+    div()
+        .flex_1()
+        .min_w_0()
+        .flex()
+        .flex_row()
+        .items_baseline()
+        .gap(px(layout::SPACE_XS_SM))
+        .child(web_link(id, group, url))
+        .when(!quality.is_empty(), |el| {
+            el.child(
+                div()
+                    .flex_none()
+                    .text_size(ui_size(layout::TEXT_SMALL))
+                    .text_color(theme.text_faint)
+                    .child(quality),
+            )
+        })
 }
 
 /// An episode, or a show that came out at once.
@@ -103,9 +171,9 @@ pub(super) fn episode_label(anime: Option<&Anime>, n: u32, last: Option<u32>) ->
 
 /// The group and quality of a release, which the star keeps for a show.
 #[derive(Clone, Debug, PartialEq)]
-pub(super) struct Release {
-    group: String,
-    quality: String,
+pub(crate) struct Release {
+    pub(crate) group: String,
+    pub(crate) quality: String,
 }
 
 impl Release {
@@ -150,12 +218,12 @@ impl AppState {
 }
 
 /// The star button, filled while the release is preferred.
-pub(super) fn star_button(theme: &Theme, on: bool) -> Div {
+pub(crate) fn star_button(theme: &Theme, on: bool) -> Div {
     let glyph = if on { Icon::StarFilled } else { Icon::Star };
     icon_button(theme, glyph, true).when(on, |el| el.text_color(theme.accent))
 }
 
-/// The button that opens the card. The card comes beside the element that [`track`]s `place`.
+/// The button that opens the card on an episode card of the anime page.
 /// Uses [`icon_button_inline`] so hovering it keeps the card under it hovered.
 pub(super) fn releases_button(theme: &Theme, id: impl Into<gpui::ElementId>) -> Stateful<Div> {
     icon_button_inline(theme, Icon::Magnet, true)
@@ -163,8 +231,14 @@ pub(super) fn releases_button(theme: &Theme, id: impl Into<gpui::ElementId>) -> 
         .tooltip(text_tooltip("Releases"))
 }
 
-/// Where the card's episode was drawn.
+/// Where the card's trigger button was drawn.
 pub(super) type Place = Rc<Cell<Bounds<Pixels>>>;
+
+/// Whether the button drawn at `at` can be seen in the scrolling page `view`: a card that opens
+/// by itself must not come out of nowhere.
+pub(super) fn in_view(at: Bounds<Pixels>, view: Bounds<Pixels>) -> bool {
+    at.size.width > px(0.0) && view.contains(&at.center())
+}
 
 /// Keeps where its parent (which must be `relative`) is drawn in `place`.
 pub(super) fn track(place: &Place) -> impl IntoElement + use<> {
@@ -174,13 +248,17 @@ pub(super) fn track(place: &Place) -> impl IntoElement + use<> {
         .inset_0()
 }
 
-/// Where the card goes: right of `at`, left of it without room there.
+/// Where the card goes: below `at`, right-aligned with the button (or at the click point for a
+/// zero-size context menu anchor), clamped inside the window.
 fn card_position(at: Bounds<Pixels>, window_w: Pixels) -> Point<Pixels> {
-    let right = at.right() + px(GAP);
-    let left = at.left() - px(GAP + CARD_W);
-    let fits = right + px(CARD_W + 8.0) <= window_w;
-    let x = if fits || left < px(8.0) { right } else { left };
-    point(x, at.top() - px(6.0))
+    let margin = px(layout::SPACE_SM);
+    let max_x = (window_w - px(CARD_W) - margin).max(margin);
+    let (raw_x, y) = if at.size.width > px(0.0) {
+        (at.right() - px(CARD_W), at.bottom() + px(GAP))
+    } else {
+        (at.left(), at.top() + px(GAP))
+    };
+    point(raw_x.clamp(margin, max_x), y)
 }
 
 // ---- the card ----------------------------------------------------------------------------------------
@@ -274,6 +352,7 @@ impl Releases {
         let result = self.state.update(cx, |s, cx| {
             let svc = &s.services.torrents;
             let res = svc.download_release_checked(of.id, Self::want(of, svc), t, allow_replace);
+            s.torrent.no_match.remove(&(of.id, of.n));
             s.torrent.downloads = svc.downloads();
             s.torrent.version += 1;
             cx.notify();
@@ -374,14 +453,6 @@ impl Releases {
             Some(r) => r.group,
             None => t.torrent.name.clone(),
         };
-        let small = |text: String| {
-            div()
-                .flex_none()
-                .text_size(ui_size(layout::TEXT_SMALL))
-                .text_color(theme.text_muted)
-                .font_features(tabular())
-                .child(text)
-        };
         let page = t.torrent.link.clone();
         let picked = t.clone();
         let trailing: AnyElement = if let Some(st) = active_state {
@@ -411,46 +482,21 @@ impl Releases {
             .gap(px(layout::SPACE_XS_SM))
             .pl(px(layout::SPACE_SM))
             .pr(px(layout::SPACE_SM_MD))
+            .hover(|s| s.bg(wash(wash_level::HOVER)))
             .child(div().flex_none().size(px(BUTTON)).children(star))
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .flex()
-                    .flex_row()
-                    .items_baseline()
-                    .gap(px(layout::SPACE_XS_SM))
-                    .child(web_link(("release-page", ix), name, page))
-                    .child(
-                        div()
-                            .flex_none()
-                            .text_size(ui_size(layout::TEXT_SMALL))
-                            .text_color(theme.text_faint)
-                            .child(t.torrent.resolution.clone()),
-                    ),
-            )
-            .child(small(t.torrent.formatted_size.clone()))
-            .child(
-                div()
-                    .id(("release-seeds", ix))
-                    .flex_none()
-                    .w(px(52.0))
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .justify_between()
-                    .tooltip(text_tooltip("Seeds"))
-                    .child(
-                        icon(Icon::ArrowRight)
-                            .size(px(12.0))
-                            .text_color(theme.text_faint)
-                            .with_transformation(Transformation::rotate(percentage(0.75))),
-                    )
-                    .child(small(match t.torrent.seeders {
-                        ..0 => "?".into(),
-                        n => n.to_string(),
-                    })),
-            )
+            .child(release_group_quality(
+                theme,
+                ("release-page", ix),
+                name,
+                t.torrent.resolution.clone(),
+                page,
+            ))
+            .child(release_size(theme, t.torrent.formatted_size.clone()))
+            .child(release_seeds(
+                theme,
+                ("release-seeds", ix),
+                t.torrent.seeders,
+            ))
             .child(
                 div()
                     .flex_none()
@@ -509,30 +555,15 @@ impl Releases {
             .gap(px(layout::SPACE_XS_SM))
             .pl(px(layout::SPACE_SM))
             .pr(px(layout::SPACE_SM_MD))
+            .hover(|s| s.bg(wash(wash_level::HOVER)))
             .child(div().flex_none().size(px(BUTTON)).children(star))
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .flex()
-                    .flex_row()
-                    .items_baseline()
-                    .gap(px(layout::SPACE_XS_SM))
-                    .child(web_link(
-                        "release-active-page",
-                        name,
-                        job.info_link.clone().unwrap_or_default(),
-                    ))
-                    .when(!quality.is_empty(), |el| {
-                        el.child(
-                            div()
-                                .flex_none()
-                                .text_size(ui_size(layout::TEXT_SMALL))
-                                .text_color(theme.text_faint)
-                                .child(quality),
-                        )
-                    }),
-            )
+            .child(release_group_quality(
+                theme,
+                "release-active-page",
+                name,
+                quality,
+                job.info_link.clone().unwrap_or_default(),
+            ))
             .child(
                 div()
                     .flex_none()
@@ -665,7 +696,7 @@ impl Render for Releases {
         if self.of.aired {
             card = card.child(line()).child(self.list(&theme, cx));
         }
-        // As `menu::float`, beside an episode instead of under a button.
+        // As `menu::float`, but it closes through an event.
         let scrim = anchored().position(Point::default()).child(
             div()
                 .id("releases-scrim")
@@ -696,7 +727,7 @@ impl Render for Releases {
 }
 
 impl Shell {
-    /// Show the releases of an episode beside `at`.
+    /// Show the releases of an episode below `at`.
     pub(crate) fn open_releases(
         &mut self,
         of: EpisodeRef,
@@ -724,15 +755,48 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_card_stays_beside_its_episode() {
-        let at = |x: f32| Bounds {
-            origin: point(px(x), px(100.0)),
-            size: gpui::size(px(84.0), px(118.0)),
+    fn the_card_opens_below_the_button_inside_the_window() {
+        let btn = |x: f32| Bounds {
+            origin: point(px(x), px(200.0)),
+            size: gpui::size(px(120.0), px(32.0)),
         };
-        assert_eq!(card_position(at(300.0), px(1320.0)).x, px(394.0));
-        assert_eq!(card_position(at(1000.0), px(1320.0)).x, px(646.0));
-        // No room on either side: right, and the window keeps it in view.
-        assert_eq!(card_position(at(200.0), px(600.0)).x, px(294.0));
+        // Right-aligned under the button: 600 + 120 - 344 = 376, y = 200 + 32 + 6 = 238.
+        assert_eq!(
+            card_position(btn(600.0), px(1320.0)),
+            point(px(376.0), px(238.0))
+        );
+        // Near left edge: clamped to 8 px margin.
+        assert_eq!(
+            card_position(btn(40.0), px(1320.0)),
+            point(px(8.0), px(238.0))
+        );
+        // Near right edge: clamped so right edge stays 8 px inside window.
+        assert_eq!(
+            card_position(btn(1300.0), px(1320.0)),
+            point(px(1320.0 - CARD_W - 8.0), px(238.0))
+        );
+        // Zero-size anchor (context menu): starts at click x, clamped to window.
+        let click = Bounds::new(point(px(1200.0), px(300.0)), Default::default());
+        assert_eq!(
+            card_position(click, px(1320.0)),
+            point(px(1320.0 - CARD_W - 8.0), px(306.0))
+        );
+    }
+
+    #[test]
+    fn a_button_scrolled_away_is_not_in_view() {
+        let view = Bounds::new(
+            point(px(240.0), px(40.0)),
+            gpui::size(px(1000.0), px(800.0)),
+        );
+        let btn =
+            |x: f32, y: f32| Bounds::new(point(px(x), px(y)), gpui::size(px(120.0), px(32.0)));
+        assert!(in_view(btn(600.0, 400.0), view));
+        // Under the title bar, below the foot, and behind the sidebar.
+        assert!(!in_view(btn(600.0, 10.0), view));
+        assert!(!in_view(btn(600.0, 900.0), view));
+        assert!(!in_view(btn(60.0, 400.0), view));
+        assert!(!in_view(Bounds::default(), view));
     }
 
     #[test]

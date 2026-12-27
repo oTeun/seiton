@@ -45,7 +45,7 @@ pub struct Shell {
     pub(crate) filter: SharedString,
     pub(crate) selected: Option<AnimeId>,
     pub(crate) menu: Option<ContextMenu>,
-    /// The releases of an episode, open beside it (#438).
+    /// The releases of an episode, open below its button (#438).
     pub(crate) releases: Option<Entity<crate::pages::releases::Releases>>,
     pub(crate) confirm: Option<Confirm>,
     /// Exit animations of the context menu and confirmations (MOTION.md 3.2).
@@ -232,7 +232,20 @@ impl Shell {
             &state,
             window,
             |this, _, ev: &crate::episode_downloads::ReleaseNotFound, window, cx| {
-                this.open_find_torrents(ev.id, Some(ev.episode), window, cx);
+                let anchor = match this.state.read(cx).page() {
+                    crate::nav::Page::Schedule => this
+                        .schedule
+                        .read(cx)
+                        .visible_episode_anchor(ev.id, ev.episode, ev.last),
+                    crate::nav::Page::Anime(shown) if shown == ev.id => this
+                        .anime
+                        .read(cx)
+                        .visible_episode_anchor(ev.id, ev.episode),
+                    _ => None,
+                };
+                if let Some((of, at)) = anchor {
+                    this.open_releases(of, at, window, cx);
+                }
             },
         )
         .detach();

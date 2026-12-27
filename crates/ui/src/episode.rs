@@ -191,6 +191,8 @@ pub struct EpisodeCardModel {
     /// In the list, aired, not watched and no file: dimmed with the ring at rest.
     pub not_downloaded: bool,
     pub action: EpisodeAction,
+    /// No ring over the art: there is nothing to press. The art dims as `action` says.
+    pub ringless: bool,
     /// Bar along the art's foot: 1.0 when watched, the resume share otherwise (#146), or how
     /// far the download is.
     pub progress: Option<f32>,
@@ -310,13 +312,12 @@ pub fn episode_card(theme: &Theme, m: &EpisodeCardModel, slots: EpisodeCardSlots
         rest + (0.5 - rest) * t
     };
     let ring_opacity = if at_rest { 1.0 } else { t };
-    let ring = action_ring(
-        theme,
-        ("episode-ring", m.number as usize),
-        m.action,
-        RING,
-        t,
-    );
+    let ring = (!m.ringless)
+        .then(|| {
+            let id = ("episode-ring", m.number as usize);
+            action_ring(theme, id, m.action, RING, t)
+        })
+        .flatten();
     let ring = layer()
         .flex()
         .items_center()
@@ -423,7 +424,7 @@ pub fn episode_card(theme: &Theme, m: &EpisodeCardModel, slots: EpisodeCardSlots
                 .flex()
                 .flex_row()
                 .items_center()
-                .gap(px(6.0))
+                .gap(px(layout::SPACE_XS_SM))
                 .min_h(px(16.0))
                 .text_size(ui_size(layout::TEXT_SMALL))
                 .text_color(theme.text_faint)
@@ -580,6 +581,7 @@ mod tests {
             up_next: false,
             not_downloaded: false,
             action,
+            ringless: false,
             progress: None,
             width: 200.0,
             hover: 0.0,

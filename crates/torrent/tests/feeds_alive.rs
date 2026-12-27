@@ -70,7 +70,7 @@ async fn feeds_alive() {
     assert!(failures.is_empty(), "{failures:#?}");
 }
 
-/// Live check of the smart queries (issue #50): both providers answer a query they cannot
+/// Live check of the smart queries (issue #50): the providers answer a query they cannot
 /// match with an empty feed, so only a real request shows whether the syntax still works.
 /// `cargo test -p seiton-torrent --test feeds_alive smart -- --ignored --nocapture`
 #[tokio::test]
@@ -78,7 +78,8 @@ async fn feeds_alive() {
 async fn smart_search_alive() {
     use seiton_core::{AiringStatus, MediaFormat};
     use seiton_torrent::search::{
-        QuerySyntax, SearchMedia, SmartSearchOptions, animetosho_url, nyaa_url, smart_query,
+        QuerySyntax, SearchMedia, SmartSearchOptions, animetosho_url, nekobt_url, nyaa_url,
+        smart_query,
     };
     let http = ReqwestHttp(
         reqwest::Client::builder()
@@ -106,13 +107,14 @@ async fn smart_search_alive() {
         ..Default::default()
     };
     let mut failures = Vec::new();
-    for id in ["nyaa", "animetosho"] {
+    for id in ["nyaa", "nekobt", "animetosho"] {
         let source = sources.iter().find(|s| s.id == id).unwrap();
         let syntax = QuerySyntax::for_provider(id);
         for o in [&episode, &batch] {
             let (q, _) = smart_query(&frieren, o, syntax);
             let url = match syntax {
                 QuerySyntax::Nyaa => nyaa_url(&q),
+                QuerySyntax::NekoBt => nekobt_url(&q),
                 QuerySyntax::AnimeTosho => animetosho_url(&q),
             };
             let count = match fetch_feed(&http as &dyn Http, &url, None, None).await {

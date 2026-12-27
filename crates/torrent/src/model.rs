@@ -14,6 +14,7 @@ pub use seiton_core::AnimeId as MediaId;
 #[serde(rename_all = "snake_case")]
 pub enum SourceKind {
     NyaaSi,
+    NekoBt,
     AnimeTosho,
     SubsPlease,
     TokyoTosho,
@@ -25,6 +26,7 @@ impl SourceKind {
     pub fn as_str(self) -> &'static str {
         match self {
             SourceKind::NyaaSi => "nyaa_si",
+            SourceKind::NekoBt => "neko_bt",
             SourceKind::AnimeTosho => "anime_tosho",
             SourceKind::SubsPlease => "subs_please",
             SourceKind::TokyoTosho => "tokyo_tosho",
@@ -35,6 +37,7 @@ impl SourceKind {
     pub fn label(self) -> &'static str {
         match self {
             SourceKind::NyaaSi => "Nyaa",
+            SourceKind::NekoBt => "NekoBT",
             SourceKind::AnimeTosho => "AnimeTosho",
             SourceKind::SubsPlease => "SubsPlease",
             SourceKind::TokyoTosho => "TokyoTosho",
@@ -45,6 +48,7 @@ impl SourceKind {
     pub fn parse(s: &str) -> Option<Self> {
         [
             SourceKind::NyaaSi,
+            SourceKind::NekoBt,
             SourceKind::AnimeTosho,
             SourceKind::SubsPlease,
             SourceKind::TokyoTosho,
@@ -59,7 +63,7 @@ impl SourceKind {
 /// A configured feed (built-in preset or custom URL).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FeedSource {
-    /// `nyaa`, `animetosho`, `subsplease`, `tokyotosho`, `anidex` or `custom:<id>`.
+    /// `nyaa`, `nekobt`, `animetosho`, `subsplease`, `tokyotosho`, `anidex` or `custom:<id>`.
     pub id: String,
     pub name: String,
     /// `None` = detect from the channel link / request host (5.2).

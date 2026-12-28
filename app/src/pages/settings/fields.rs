@@ -83,7 +83,7 @@ pub(crate) fn bind<T: 'static>(
     label: &'static str,
     input: &Entity<InputState>,
     parse: fn(&str) -> Result<T, String>,
-    apply: fn(&mut SettingsView, T, &mut Window, &mut Context<SettingsView>),
+    apply: impl Fn(&mut SettingsView, T, &mut Window, &mut Context<SettingsView>) + 'static,
 ) {
     let id = input.entity_id();
     let weak: WeakEntity<InputState> = input.downgrade();

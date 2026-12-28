@@ -16,7 +16,9 @@ use gpui_base::input::{InputEvent, InputState};
 use seiton_torrent::TorrentSettings;
 use seiton_torrent::download::DownloadTarget;
 use seiton_torrent::model::FeedSource;
-use seiton_torrent::settings::{BuiltinSettings, ClientKind, ExternalMode, QueueStart};
+use seiton_torrent::settings::{
+    BuiltinProxyKind, BuiltinSettings, ClientKind, ExternalMode, QueueStart,
+};
 use seiton_ui::button::{btn_ghost, icon_button};
 use seiton_ui::dialog::text_tooltip;
 use seiton_ui::icons::{Icon, icon};
@@ -27,10 +29,11 @@ use seiton_ui::typography::ui_size;
 use super::SettingsView;
 use super::fields::prompt_path;
 use super::kit::Section;
+use super::proxy::{ProxyEdit, ProxyForm};
 use super::{bind, validate};
 use crate::pages::text_field;
 use crate::pages::torrents::{caption, read_input, select_box, set_input};
-use crate::torrent_service::{QBT_SECRET, TRANSMISSION_SECRET};
+use crate::torrent_service::{BUILTIN_PROXY_SECRET, QBT_SECRET, TRANSMISSION_SECRET};
 
 /// The Advanced folds of the page's blocks, in page order (see `SettingsView::fold_trigger`):
 /// the general settings, then the client's own.
@@ -64,6 +67,7 @@ pub struct TorSettingsForm {
     bi_down: Entity<InputState>,
     bi_up: Entity<InputState>,
     bi_seed: Entity<InputState>,
+    bi_proxy: ProxyForm,
     qbt_test: Option<String>,
     tr_test: Option<String>,
     message: Option<String>,
@@ -112,7 +116,7 @@ impl ChipList {
     }
 }
 
-fn masked(
+pub(super) fn masked(
     window: &mut Window,
     cx: &mut Context<SettingsView>,
     placeholder: &str,
@@ -157,6 +161,7 @@ impl TorSettingsForm {
             bi_down: text_field(window, cx, "No limit"),
             bi_up: text_field(window, cx, "No limit"),
             bi_seed: text_field(window, cx, "No limit"),
+            bi_proxy: ProxyForm::new(window, cx, SettingsView::edit_client_proxy),
             qbt_test: None,
             tr_test: None,
             message: None,
@@ -347,7 +352,7 @@ impl TorSettingsForm {
 impl SettingsView {
     /// Load the torrent settings into the fields (Settings page opened).
     pub(crate) fn sync_torrent_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let (s, qbt_found, tr_found) = self.state.update(cx, |st, _| {
+        let (s, secrets, qbt_found, tr_found) = self.state.update(cx, |st, _| {
             st.refresh_torrent_settings();
             let svc = &st.services.torrents;
             let found = |kind| {
@@ -356,6 +361,7 @@ impl SettingsView {
             };
             (
                 st.torrent.settings.clone(),
+                svc.client_secrets(),
                 found(ClientKind::QBittorrent),
                 found(ClientKind::Transmission),
             )
@@ -363,6 +369,10 @@ impl SettingsView {
         self.tor.qbt_found = qbt_found;
         self.tor.tr_found = tr_found;
         let f = &self.tor;
+        let p = &s.clients.builtin.proxy;
+        let password = &*secrets.builtin_proxy_password;
+        let values = (&*p.host, p.port, &*p.username, password);
+        f.bi_proxy.set(values, window, cx);
         let pairs = [
             (&f.app_path, s.download.external.path.clone()),
             (&f.app_args, s.download.external.extra_args.clone()),
@@ -534,11 +544,8 @@ impl SettingsView {
             Ok(()) => "Password saved".to_string(),
             Err(e) => format!("Could not save password: {e}"),
         };
-        self.state
-            .read(cx)
-            .services
-            .torrents
-            .set_client_secrets(crate::torrent_service::load_secrets());
+        let svc = &self.state.read(cx).services.torrents;
+        svc.set_client_secrets(crate::torrent_service::load_secrets(&svc.settings()));
         let f = &self.tor;
         let input = if account == QBT_SECRET {
             f.qbt_pass.clone()
@@ -547,6 +554,26 @@ impl SettingsView {
         };
         set_input(&input, "", window, cx);
         self.tor_message(msg, cx);
+    }
+
+    /// The built-in client's own proxy. Its password goes to the keyring; the service keeps it
+    /// for this run.
+    fn edit_client_proxy(&mut self, edit: ProxyEdit, cx: &mut Context<Self>) {
+        match edit {
+            ProxyEdit::Host(v) => self.tor_set(cx, |s| s.clients.builtin.proxy.host = v),
+            ProxyEdit::Port(v) => self.tor_set(cx, |s| s.clients.builtin.proxy.port = v),
+            ProxyEdit::Username(v) => self.tor_set(cx, |s| s.clients.builtin.proxy.username = v),
+            ProxyEdit::Password(v) => {
+                let svc = self.state.read(cx).services.torrents.clone();
+                let mut secrets = svc.client_secrets();
+                if secrets.builtin_proxy_password != v
+                    && self.save_proxy_password(BUILTIN_PROXY_SECRET, &v, cx)
+                {
+                    secrets.builtin_proxy_password = v;
+                    svc.set_client_secrets(secrets);
+                }
+            }
+        }
     }
 
     fn add_custom_source(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -598,11 +625,8 @@ impl SettingsView {
             Ok(()) => "Password removed from the keyring.".to_string(),
             Err(e) => format!("Could not remove the password: {e}"),
         };
-        self.state
-            .read(cx)
-            .services
-            .torrents
-            .set_client_secrets(crate::torrent_service::load_secrets());
+        let svc = &self.state.read(cx).services.torrents;
+        svc.set_client_secrets(crate::torrent_service::load_secrets(&svc.settings()));
         self.tor_message(msg, cx);
     }
 
@@ -1028,7 +1052,7 @@ impl SettingsView {
             .found_by("launch executable")
     }
 
-    /// The built-in client (15.6, #361): limits and seeding.
+    /// The built-in client (15.6, #361): limits, seeding and its proxy.
     fn builtin_rows(
         &mut self,
         section: Section,
@@ -1039,7 +1063,21 @@ impl SettingsView {
         const BUILTIN_FIELD_W: f32 = 160.0;
         let f = self.tor.clone();
         let b = &s.clients.builtin;
-        section
+        let proxy = select_box(
+            theme,
+            self.tor.open.as_deref(),
+            "st-bi-proxy",
+            BUILTIN_FIELD_W,
+            &b.proxy.kind,
+            vec![
+                (BuiltinProxyKind::App, "Same as Seiton".into()),
+                (BuiltinProxyKind::Socks5, "SOCKS5".into()),
+                (BuiltinProxyKind::None, "None".into()),
+            ],
+            |this, v, _, cx| this.tor_set(cx, |s| s.clients.builtin.proxy.kind = v),
+            cx,
+        );
+        let section = section
             .row(
                 theme,
                 "Download limit",
@@ -1076,6 +1114,13 @@ impl SettingsView {
                     cx,
                 ),
             )
+            .row(theme, "Proxy", "", proxy)
+            .found_by("socks5 network connection");
+        if b.proxy.kind == BuiltinProxyKind::Socks5 {
+            self.proxy_rows(section, theme, &f.bi_proxy)
+        } else {
+            section
+        }
     }
 
     /// How others reach the built-in client.

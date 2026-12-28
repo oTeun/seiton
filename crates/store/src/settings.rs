@@ -184,7 +184,7 @@ pub enum ProxyKind {
     Socks5,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ProxySettings {
     pub kind: ProxyKind,
@@ -200,6 +200,18 @@ pub struct ProxySettings {
     /// back, so the password is not lost.
     #[serde(rename = "password", skip_serializing_if = "String::is_empty")]
     pub legacy_password: String,
+}
+
+/// Without the passwords: `Settings` must be safe to print.
+impl std::fmt::Debug for ProxySettings {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ProxySettings")
+            .field("kind", &self.kind)
+            .field("host", &self.host)
+            .field("port", &self.port)
+            .field("username", &self.username)
+            .finish_non_exhaustive()
+    }
 }
 
 impl ProxySettings {

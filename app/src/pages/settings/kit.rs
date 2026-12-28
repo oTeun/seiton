@@ -466,6 +466,9 @@ impl SettingsView {
             f(&mut s.settings);
             if s.settings != before {
                 s.save_settings();
+                if s.settings.proxy != before.proxy {
+                    s.services.torrents.set_proxy(&s.settings.proxy);
+                }
                 if s.settings.recognition.detection_enabled != before.recognition.detection_enabled
                 {
                     s.detection_changed(cx);

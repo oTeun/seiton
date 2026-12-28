@@ -7,6 +7,7 @@
 
 use crate::pick::Wishes;
 use seiton_core::ListStatus;
+use seiton_store::settings::{ProxyKind, ProxySettings};
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -259,6 +260,46 @@ impl Default for TransmissionSettings {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BuiltinProxyKind {
+    /// "Same as Seiton": the app's proxy (SET-ADV-01), or none when it has none.
+    #[default]
+    App,
+    /// Its own.
+    Socks5,
+    /// Directly, also when the app has a proxy.
+    None,
+}
+
+/// The proxy of the built-in client (15.6). Its password is in [`ClientSecrets`].
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct BuiltinProxy {
+    pub kind: BuiltinProxyKind,
+    pub host: String,
+    pub port: u16,
+    pub username: String,
+}
+
+impl BuiltinProxy {
+    /// The proxy that counts for the client, next to the `app`'s.
+    pub fn effective(&self, password: &str, app: &ProxySettings) -> ProxySettings {
+        match self.kind {
+            BuiltinProxyKind::App => app.clone(),
+            BuiltinProxyKind::Socks5 => ProxySettings {
+                kind: ProxyKind::Socks5,
+                host: self.host.clone(),
+                port: self.port,
+                username: self.username.clone(),
+                password: password.into(),
+                ..Default::default()
+            },
+            BuiltinProxyKind::None => ProxySettings::default(),
+        }
+    }
+}
+
 /// The built-in client (15.6, #361).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
@@ -274,6 +315,7 @@ pub struct BuiltinSettings {
     pub seed_ratio_percent: Option<u32>,
     /// Also stop once the episode is watched.
     pub seed_until_watched: bool,
+    pub proxy: BuiltinProxy,
 }
 
 impl BuiltinSettings {
@@ -291,6 +333,7 @@ impl Default for BuiltinSettings {
             up_limit_kib: 0,
             seed_ratio_percent: Some(100),
             seed_until_watched: false,
+            proxy: BuiltinProxy::default(),
         }
     }
 }
@@ -381,11 +424,19 @@ impl TorrentSettings {
     }
 }
 
-/// Passwords for the API clients (from the OS keyring; never persisted by this crate).
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+/// Passwords for the clients (from the OS keyring; never persisted by this crate).
+#[derive(Clone, Default, PartialEq, Eq)]
 pub struct ClientSecrets {
     pub qbittorrent_password: String,
     pub transmission_password: String,
+    /// Of the built-in client's own proxy ([`BuiltinProxy`]).
+    pub builtin_proxy_password: String,
+}
+
+impl std::fmt::Debug for ClientSecrets {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("ClientSecrets(..)")
+    }
 }
 
 #[cfg(test)]
@@ -403,6 +454,41 @@ mod tests {
         assert_eq!(s.download.client, ClientKind::default());
         assert_eq!(s.clients.qbittorrent.host, "127.0.0.1");
         assert_eq!(s.clients.qbittorrent.port, 8080);
+    }
+
+    /// Saved before the client had a proxy of its own, it follows the app's.
+    #[test]
+    fn the_client_proxy_is_saved_without_its_password() {
+        let old: TorrentSettings =
+            serde_json::from_str(r#"{"clients":{"builtin":{"upnp":true}}}"#).unwrap();
+        assert!(old.clients.builtin.upnp);
+        assert_eq!(old.clients.builtin.proxy, BuiltinProxy::default());
+        assert_eq!(old.clients.builtin.proxy.kind, BuiltinProxyKind::App);
+
+        for (kind, saved) in [
+            (BuiltinProxyKind::App, "app"),
+            (BuiltinProxyKind::Socks5, "socks5"),
+            (BuiltinProxyKind::None, "none"),
+        ] {
+            let mut s = TorrentSettings::default().validated();
+            s.clients.builtin.proxy = BuiltinProxy {
+                kind,
+                host: "proxy.lan".into(),
+                port: 1080,
+                username: "me".into(),
+            };
+            let json = serde_json::to_value(&s).unwrap();
+            let proxy = &json["clients"]["builtin"]["proxy"];
+            assert_eq!(proxy["kind"], saved);
+            assert_eq!(proxy.as_object().unwrap().len(), 4, "{proxy}");
+            let back: TorrentSettings = serde_json::from_value(json).unwrap();
+            assert_eq!(back.validated(), s);
+        }
+        let secrets = ClientSecrets {
+            builtin_proxy_password: "hunter2".into(),
+            ..Default::default()
+        };
+        assert!(!format!("{secrets:?}").contains("hunter2"));
     }
 
     /// Settings that are gone; a saved file that has them still loads, and loses them.

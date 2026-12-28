@@ -18,6 +18,7 @@ use seiton_ui::typography::ui_size;
 
 use super::SettingsView;
 use super::kit::Section;
+use super::proxy::{ProxyEdit, ProxyForm};
 use super::{bind, validate};
 use crate::state::OrLog;
 
@@ -36,10 +37,7 @@ pub struct MoreForm {
     pub mpv_path: Entity<InputState>,
     pub mpv_ipc: Entity<InputState>,
     pub mpv_args: Entity<InputState>,
-    pub proxy_host: Entity<InputState>,
-    pub proxy_port: Entity<InputState>,
-    pub proxy_user: Entity<InputState>,
-    pub proxy_pass: Entity<InputState>,
+    pub proxy: ProxyForm,
     /// Size of the caches, read when Settings opens and after a clear (#125).
     pub cache_bytes: u64,
 }
@@ -49,19 +47,12 @@ impl MoreForm {
         let field = |p: &str, window: &mut Window, cx: &mut Context<SettingsView>| {
             crate::pages::text_field(window, cx, p)
         };
-        let pass = {
-            let placeholder = "Password";
-            cx.new_input(window, placeholder, true)
-        };
         let f = Self {
             percent: field("85", window, cx),
             mpv_path: field("Auto-detect", window, cx),
             mpv_ipc: field("seiton-mpv", window, cx),
             mpv_args: field("--fs --volume=80", window, cx),
-            proxy_host: field("Host", window, cx),
-            proxy_port: field("Port", window, cx),
-            proxy_user: field("Username", window, cx),
-            proxy_pass: pass,
+            proxy: ProxyForm::new(window, cx, SettingsView::edit_proxy),
             cache_bytes: 0,
         };
         bind(
@@ -108,38 +99,6 @@ impl MoreForm {
                 })
             },
         );
-        bind(
-            window,
-            cx,
-            "Proxy host",
-            &f.proxy_host,
-            validate::proxy_host,
-            |this, v, _, cx| this.update_proxy(cx, |p| p.host = v),
-        );
-        bind(
-            window,
-            cx,
-            "Proxy port",
-            &f.proxy_port,
-            validate::port,
-            |this, v, _, cx| this.update_proxy(cx, |p| p.port = v),
-        );
-        bind(
-            window,
-            cx,
-            "Proxy username",
-            &f.proxy_user,
-            validate::trimmed,
-            |this, v, _, cx| this.update_proxy(cx, |p| p.username = v),
-        );
-        bind(
-            window,
-            cx,
-            "Proxy password",
-            &f.proxy_pass,
-            validate::raw,
-            |this, v, _, cx| this.store_proxy_password(v, cx),
-        );
         f
     }
 
@@ -168,51 +127,15 @@ impl MoreForm {
         );
         set(&self.mpv_ipc, s.mpv.ipc_name.clone(), window, cx);
         set(&self.mpv_args, s.mpv.extra_args.join(" "), window, cx);
-        set(&self.proxy_host, s.proxy.host.clone(), window, cx);
-        set(
-            &self.proxy_port,
-            if s.proxy.port == 0 {
-                String::new()
-            } else {
-                s.proxy.port.to_string()
-            },
-            window,
-            cx,
-        );
-        set(&self.proxy_user, s.proxy.username.clone(), window, cx);
-        set(&self.proxy_pass, s.proxy.password.clone(), window, cx);
-    }
-}
-
-/// `cx.new_input(window, placeholder, masked)` for password fields.
-trait NewInput {
-    fn new_input(
-        &mut self,
-        window: &mut Window,
-        placeholder: &str,
-        masked: bool,
-    ) -> Entity<InputState>;
-}
-
-impl NewInput for Context<'_, SettingsView> {
-    fn new_input(
-        &mut self,
-        window: &mut Window,
-        placeholder: &str,
-        masked: bool,
-    ) -> Entity<InputState> {
-        let placeholder = placeholder.to_owned();
-        use gpui::AppContext as _;
-        self.new(|cx| {
-            InputState::new(window, cx)
-                .placeholder(placeholder)
-                .masked(masked)
-        })
+        let p = &s.proxy;
+        let values = (&*p.host, p.port, &*p.username, &*p.password);
+        self.proxy.set(values, window, cx);
     }
 }
 
 impl SettingsView {
-    /// Change the proxy; it is read at startup, so say so when it changed.
+    /// Change the proxy. All but the built-in torrent client, when that has no choice of its own,
+    /// read it at startup, so say so when it changed.
     fn update_proxy(&mut self, cx: &mut Context<Self>, f: impl FnOnce(&mut ProxySettings)) {
         let before = self.state.read(cx).settings.proxy.clone();
         self.update_settings(cx, |s| f(&mut s.proxy));
@@ -223,25 +146,24 @@ impl SettingsView {
         }
     }
 
-    /// The proxy password goes to the OS keyring, not to settings.json (#249). The settings
-    /// in memory keep it, for the field and for logging in again during this run.
-    fn store_proxy_password(&mut self, password: String, cx: &mut Context<Self>) {
-        if self.state.read(cx).settings.proxy.password == password {
-            return;
-        }
-        match seiton_platform::secrets::save_secret(crate::services::PROXY_SECRET, &password) {
-            // Stored: a copy an older version left in settings.json can go.
-            Ok(()) => self.update_proxy(cx, |p| {
-                p.password = password;
-                p.legacy_password.clear();
-            }),
-            Err(e) => self.state.update(cx, |s, cx| {
-                s.flash(
-                    format!("Could not store the proxy password in the keyring: {e}"),
-                    true,
-                );
-                cx.notify();
-            }),
+    /// The settings in memory keep the password, for the field and for logging in again during
+    /// this run.
+    fn edit_proxy(&mut self, edit: ProxyEdit, cx: &mut Context<Self>) {
+        match edit {
+            ProxyEdit::Host(v) => self.update_proxy(cx, |p| p.host = v),
+            ProxyEdit::Port(v) => self.update_proxy(cx, |p| p.port = v),
+            ProxyEdit::Username(v) => self.update_proxy(cx, |p| p.username = v),
+            ProxyEdit::Password(v) => {
+                if self.state.read(cx).settings.proxy.password != v
+                    && self.save_proxy_password(crate::services::PROXY_SECRET, &v, cx)
+                {
+                    self.update_proxy(cx, |p| {
+                        p.password = v;
+                        // Stored: a copy an older version left in settings.json can go.
+                        p.legacy_password.clear();
+                    });
+                }
+            }
         }
     }
 
@@ -351,13 +273,6 @@ impl SettingsView {
     ) -> Vec<Section> {
         let s = self.state.read(cx).settings.clone();
         let offline = self.state.read(cx).connectivity == seiton_sync::Connectivity::Offline;
-        let f = &self.form.more;
-        let (host, port, user, pass) = (
-            f.proxy_host.clone(),
-            f.proxy_port.clone(),
-            f.proxy_user.clone(),
-            f.proxy_pass.clone(),
-        );
 
         // ---- proxy ----
         let kind = self.setting_segmented(
@@ -405,40 +320,9 @@ impl SettingsView {
                     .into_any_element(),
             )
             .row(theme, "Proxy", "Applies after restarting Seiton.", kind)
+            .found_by("socks5 http")
             .when(s.proxy.kind != ProxyKind::None, |sec| {
-                // Stacked so multi-field rows don't crush their labels (#348).
-                sec.stacked(
-                    theme,
-                    "Proxy server",
-                    "",
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .flex()
-                        .flex_row()
-                        .flex_wrap()
-                        .items_start()
-                        .gap(px(8.0))
-                        .child(self.field(theme, &host, None))
-                        .child(self.field(theme, &port, Some(90.0)))
-                        .into_any_element(),
-                )
-                .stacked(
-                    theme,
-                    "Proxy authentication",
-                    "",
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .flex()
-                        .flex_row()
-                        .flex_wrap()
-                        .items_start()
-                        .gap(px(8.0))
-                        .child(self.field(theme, &user, None))
-                        .child(self.field(theme, &pass, None))
-                        .into_any_element(),
-                )
+                self.proxy_rows(sec, theme, &self.form.more.proxy)
             });
 
         // ---- cache ----

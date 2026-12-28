@@ -880,7 +880,7 @@ impl Shell {
                     }
                     settings::SettingsPage::Torrents => {
                         "Restores default settings for this page. Custom feeds, filters, and \
-                         passwords are kept."
+                         client passwords are kept; your proxy password is cleared."
                     }
                     _ => "Restores default settings for this page.",
                 }

@@ -744,6 +744,7 @@ fn proxy_password_is_not_written() {
         },
         ..Default::default()
     };
+    assert!(!format!("{s:?}").contains("hunter2"));
     s.save(&path).unwrap();
     let text = std::fs::read_to_string(&path).unwrap();
     assert!(

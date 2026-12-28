@@ -8,13 +8,17 @@
 use crate::clients::{ClientCache, ClientTorrent};
 use crate::examine::ReleaseIdentifier;
 use crate::model::{LibraryInfo, MediaId};
-use crate::net::{BoxFuture, Http, Launcher};
+use crate::net::{BoxFuture, Http, HttpError, HttpRequest, HttpResponse, Launcher};
 use crate::notify::Notification;
 use crate::repo::TorrentDb;
 use crate::search::{SmartSearchOptions, TorrentPreview};
+#[cfg(feature = "builtin-client")]
+use crate::settings::BuiltinProxyKind;
 use crate::settings::{ClientKind, ClientSecrets, TorrentSettings};
 use seiton_core::TitleLanguage;
 use seiton_store::Store;
+#[cfg(feature = "builtin-client")]
+use seiton_store::settings::ProxySettings;
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
@@ -218,6 +222,9 @@ struct ClientDown {
 struct State {
     settings: TorrentSettings,
     secrets: ClientSecrets,
+    /// The app's proxy; `None` until the app has said it.
+    #[cfg(feature = "builtin-client")]
+    app_proxy: Option<ProxySettings>,
     config: ServiceConfig,
     online: bool,
     shutdown: bool,
@@ -280,7 +287,8 @@ pub enum TransferAction {
 }
 
 impl TorrentService {
-    /// `http` fetches feeds (the app's proxied client); `local_http` talks to local clients.
+    /// `http` fetches feeds (the app's proxied client); `local_http` never uses a proxy: it talks
+    /// to local clients, and is the built-in client's without one.
     pub fn new(
         store: Store,
         http: Arc<dyn Http>,
@@ -314,6 +322,8 @@ impl TorrentService {
                 state: Mutex::new(State {
                     settings,
                     secrets: ClientSecrets::default(),
+                    #[cfg(feature = "builtin-client")]
+                    app_proxy: None,
                     config,
                     online: true,
                     shutdown: false,
@@ -396,7 +406,10 @@ impl TorrentService {
             st.followed_at = Some(0);
         }
         #[cfg(feature = "builtin-client")]
-        self.inner.builtin.set_settings(s.clients.builtin);
+        {
+            self.follow_proxy();
+            self.inner.builtin.set_settings(s.clients.builtin);
+        }
         let moved = self
             .report(
                 self.inner
@@ -413,9 +426,73 @@ impl TorrentService {
         self.wake();
     }
 
-    /// Client passwords from the keyring.
+    /// Client passwords from the keyring. At startup before [`Self::set_proxy`]: that of the
+    /// built-in client's proxy counts too.
     pub fn set_client_secrets(&self, s: ClientSecrets) {
         self.state().secrets = s;
+        #[cfg(feature = "builtin-client")]
+        self.follow_proxy();
+    }
+
+    pub fn client_secrets(&self) -> ClientSecrets {
+        self.state().secrets.clone()
+    }
+
+    /// The app's proxy (SET-ADV-01), password included, for the built-in client unless that has
+    /// its own; the client does not start before this is called. A change applies at once.
+    #[cfg(feature = "builtin-client")]
+    pub fn set_proxy(&self, proxy: &ProxySettings) {
+        self.state().app_proxy = Some(proxy.clone());
+        self.follow_proxy();
+    }
+
+    /// The built-in client's proxy, after a change of anything it depends on.
+    #[cfg(feature = "builtin-client")]
+    fn follow_proxy(&self) {
+        let builtin = &self.inner.builtin;
+        let before = {
+            // Locked until the client has it, so the last change wins.
+            let st = self.state();
+            let Some(app) = &st.app_proxy else {
+                return;
+            };
+            let own = &st.settings.clients.builtin.proxy;
+            let proxy = own.effective(&st.secrets.builtin_proxy_password, app);
+            let before = builtin.blocked();
+            builtin.set_proxy(&proxy);
+            before.filter(|why| builtin.blocked() != Some(why))
+        };
+        if let Some(why) = before {
+            // The downloads that waited for it go on now.
+            let retried = self
+                .inner
+                .db
+                .retry_client_jobs(ClientKind::Builtin, why, self.now());
+            if self.report(retried).unwrap_or(0) > 0 {
+                self.emit(TorrentEvent::DownloadsChanged);
+                self.wake();
+            }
+        }
+    }
+
+    /// Fetch a `.torrent` for a download with `client`: for the built-in one over its proxy, else
+    /// over the app's connection.
+    async fn fetch_for(
+        &self,
+        client: ClientKind,
+        req: HttpRequest,
+    ) -> Result<HttpResponse, HttpError> {
+        #[cfg(feature = "builtin-client")]
+        if client == ClientKind::Builtin {
+            let direct = || match self.state().settings.clients.builtin.proxy.kind {
+                // The app's own can still have the proxy the client must do without.
+                BuiltinProxyKind::None => self.inner.local_http.clone(),
+                _ => self.inner.http.clone(),
+            };
+            return self.inner.builtin.fetch(direct, req).await;
+        }
+        let _ = client;
+        self.inner.http.send(req).await
     }
 
     /// How a search gets a missing episode mapping. Without it, only what is stored counts.

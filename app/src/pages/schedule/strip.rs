@@ -27,20 +27,22 @@ const REST_SPEED: f32 = 16.0;
 /// Stiffness of the critically damped spring behind keys, buttons and the ends.
 pub(crate) const SPRING: f32 = 13.0;
 
-/// One step of the critically damped spring (`SPRING`) from `at` toward `goal` over `dt`
-/// seconds, with `px` pixels per unit. Returns `false` once it has come to rest at `goal`.
+/// One step of the critically damped spring of stiffness `spring` from `at` toward `goal` over
+/// `dt` seconds, with `px` pixels per unit. Twice the stiffness arrives in half the time. Returns
+/// `false` once it has come to rest at `goal`.
 pub(crate) fn step_critical_spring(
     at: &mut f32,
     speed: &mut f32,
     goal: f32,
     dt: f32,
     px: f32,
+    spring: f32,
 ) -> bool {
     let x = *at - goal;
-    let c = *speed + SPRING * x;
-    let k = (-SPRING * dt).exp();
+    let c = *speed + spring * x;
+    let k = (-spring * dt).exp();
     *at = goal + (x + c * dt) * k;
-    *speed = (*speed - SPRING * c * dt) * k;
+    *speed = (*speed - spring * c * dt) * k;
     if (*at - goal).abs() * px < 0.3 && speed.abs() * px < REST_SPEED {
         *at = goal;
         *speed = 0.0;
@@ -143,7 +145,14 @@ impl Axis {
                 }
             }
             Motion::Spring => {
-                if !step_critical_spring(&mut self.at, &mut self.speed, self.goal, dt, self.px) {
+                if !step_critical_spring(
+                    &mut self.at,
+                    &mut self.speed,
+                    self.goal,
+                    dt,
+                    self.px,
+                    SPRING,
+                ) {
                     self.stop();
                 }
             }

@@ -42,7 +42,7 @@ use super::anime::section_with;
 use super::anime::{AnimePage, AnimePageEvent};
 use super::menu_items::join_sections;
 use super::releases::{EpisodeRef, Place, episode_label, in_view, releases_button, track};
-use super::schedule::strip::step_critical_spring;
+use super::schedule::strip::{SPRING, step_critical_spring};
 use crate::episode_downloads::EpisodeDownload;
 use crate::state::AppState;
 use crate::stills::{EpisodeImage, episode_image};
@@ -63,6 +63,9 @@ const MINIMAP_GAP: f32 = 2.0;
 /// Key presses closer than this in the same direction count as a held key (matches `Strip::key`).
 const KEY_REPEAT: Duration = Duration::from_millis(60);
 
+/// Stiffness of the page glide: twice as fast as the Schedule.
+const GLIDE_SPRING: f32 = 2.0 * SPRING;
+
 /// Which episode page(s) to build for this frame.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) enum VisiblePages {
@@ -78,8 +81,9 @@ pub(super) enum VisiblePages {
 }
 
 /// Spring glide between episode pages (MOTION.md 4.10): a virtual strip stepped by the
-/// Schedule's critically damped spring so repeated keys keep their speed, a held key moves
-/// evenly, and a jump across many pages glides only one page width straight to its target.
+/// Schedule's critically damped spring at twice its speed, so repeated keys keep their speed, a
+/// held key moves evenly, and a jump across many pages glides only one page width straight to its
+/// target.
 pub(super) struct PageGlide {
     initialized: bool,
     target_page: usize,
@@ -216,7 +220,9 @@ impl PageGlide {
             .is_some_and(|(t, d)| d == delta && now.duration_since(t) < KEY_REPEAT);
         self.last_key = Some((now, delta));
         let left = (self.goal as f32 - self.at).abs();
-        if repeat && self.moving && left > delta.abs() as f32 * 0.6 {
+        // A little earlier than the Schedule's 0.6: key repeats come no faster, and waiting for the
+        // one after costs a larger part of this shorter glide.
+        if repeat && self.moving && left > delta.abs() as f32 * 0.7 {
             return None;
         }
         self.step(delta, page_count, now)
@@ -244,6 +250,7 @@ impl PageGlide {
             self.goal as f32,
             dt,
             step_px.max(1.0),
+            GLIDE_SPRING,
         ) {
             self.jump(self.target_page);
         }
@@ -2043,6 +2050,27 @@ mod tests {
         assert_eq!(g.visible_pages(), VisiblePages::One(0));
     }
 
+    /// Half the time the Schedule needs for the same distance.
+    #[test]
+    fn glides_twice_as_fast_as_the_schedule() {
+        let frame = Duration::from_millis(2);
+        let mut g = PageGlide::new();
+        let mut t = Instant::now();
+        g.sync(0, 10);
+        g.key(1, 10, t);
+        let mut glide = 0_i32;
+        while g.moving {
+            t += frame;
+            g.tick(t, 700.0, false);
+            glide += 1;
+        }
+        let (mut at, mut speed, mut schedule) = (0.0, 0.0, 0_i32);
+        while step_critical_spring(&mut at, &mut speed, 1.0, 0.002, 700.0, SPRING) {
+            schedule += 1;
+        }
+        assert!((schedule - 2 * glide).abs() <= 4, "{glide} and {schedule}");
+    }
+
     #[test]
     fn held_key_moves_evenly_and_stops_soon_after() {
         let mut g = PageGlide::new();
@@ -2055,7 +2083,11 @@ mod tests {
         }
         let at_release = g.at;
         let target_at_release = g.target();
-        assert!((3..=12).contains(&target_at_release), "{target_at_release}");
+        // A second of holding: about twice the Schedule's 7.
+        assert!(
+            (12..=16).contains(&target_at_release),
+            "{target_at_release}"
+        );
         assert!(g.goal as f32 - at_release < 1.7);
         settle_glide(&mut g, &mut t);
         assert_eq!(g.target(), target_at_release);

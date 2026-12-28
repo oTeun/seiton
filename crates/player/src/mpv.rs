@@ -21,6 +21,11 @@ const OBSERVED: [(u64, &str); 6] = [
 /// Request id of the first [`Load`] of a connection.
 const FIRST_LOAD: u64 = 100;
 
+/// How often, and for how long, [`watch`] looks for an mpv Seiton just started
+/// ([`PlayerCommand::Launched`]).
+const LAUNCH_POLL: Duration = Duration::from_millis(100);
+const LAUNCH_WAIT: Duration = Duration::from_secs(15);
+
 /// Commands sent to the connected mpv over JSON IPC.
 #[derive(Debug)]
 pub enum PlayerCommand {
@@ -30,6 +35,15 @@ pub enum PlayerCommand {
     Pause(bool),
     /// Seek to an absolute time in seconds.
     Seek(f64),
+    /// Close mpv.
+    Quit,
+    /// Seiton started an mpv: look for it often for a while, instead of at the next poll.
+    Launched,
+}
+
+/// JSON line that closes mpv, like closing its window does.
+fn quit_command() -> String {
+    format!("{}\n", json!({ "command": ["quit"] }))
 }
 
 /// JSON line to set mpv's `pause` property directly.
@@ -256,13 +270,15 @@ async fn serve<S: AsyncRead + AsyncWrite + Unpin>(
     // Loads mpv has not answered yet, by request id.
     let mut waiting = Vec::new();
     let mut request = FIRST_LOAD;
+    // An mpv that is closing still says yes to a file, so what comes next waits until it is gone.
+    let mut quitting = false;
     let result = loop {
         let mut cmd = first.take().map(PlayerCommand::Load);
         let mut line = Ok(None);
         if cmd.is_none() {
             tokio::select! {
                 next = lines.next_line() => line = next,
-                Ok(next) = commands.recv() => cmd = Some(next),
+                Ok(next) = commands.recv(), if !quitting => cmd = Some(next),
             }
         }
         if let Some(cmd) = cmd {
@@ -286,6 +302,13 @@ async fn serve<S: AsyncRead + AsyncWrite + Unpin>(
                         break Err(e);
                     }
                 }
+                PlayerCommand::Quit => {
+                    quitting = true;
+                    if let Err(e) = write.write_all(quit_command().as_bytes()).await {
+                        break Err(e);
+                    }
+                }
+                PlayerCommand::Launched => {}
             }
             if let Err(e) = write.flush().await {
                 break Err(e);
@@ -309,8 +332,27 @@ async fn serve<S: AsyncRead + AsyncWrite + Unpin>(
             Err(e) => break Err(e),
         }
     };
+    // Before `waiting` is dropped: who hears that starts a new mpv, which gets no pipe of that name
+    // on Windows while an end of the old one is open.
+    drop((lines, write));
     let _ = events.send(PlayerEvent::Disconnected).await;
     result
+}
+
+/// Open a named pipe, waiting a moment while all its instances are taken (`ERROR_PIPE_BUSY`): mpv
+/// is making the next one, or it is closing and the name is about to go. Without the wait that
+/// reads as "no mpv", and a second one is started.
+#[cfg(any(windows, test))]
+async fn open_when_free<T>(mut open: impl FnMut() -> std::io::Result<T>) -> std::io::Result<T> {
+    const PIPE_BUSY: i32 = 231;
+    const RETRY: Duration = Duration::from_millis(20);
+    for _ in 0..50 {
+        match open() {
+            Err(e) if e.raw_os_error() == Some(PIPE_BUSY) => tokio::time::sleep(RETRY).await,
+            done => return done,
+        }
+    }
+    open()
 }
 
 #[cfg(windows)]
@@ -320,7 +362,8 @@ async fn connect_and_serve(
     commands: &async_channel::Receiver<PlayerCommand>,
     events: &async_channel::Sender<PlayerEvent>,
 ) -> std::io::Result<()> {
-    let pipe = tokio::net::windows::named_pipe::ClientOptions::new().open(path)?;
+    let options = tokio::net::windows::named_pipe::ClientOptions::new();
+    let pipe = open_when_free(|| options.open(path)).await?;
     serve(pipe, first, commands, events).await
 }
 
@@ -335,13 +378,30 @@ async fn connect_and_serve(
     serve(sock, first, commands, events).await
 }
 
-/// Drop queued pause/seek commands while no mpv is connected, keeping any [`Load`].
-fn drain_disconnected(commands: &async_channel::Receiver<PlayerCommand>, load: &mut Option<Load>) {
-    while load.is_none() {
-        match commands.try_recv() {
-            Ok(PlayerCommand::Load(l)) => *load = Some(l),
-            Ok(PlayerCommand::Pause(_) | PlayerCommand::Seek(_)) => {}
-            Err(_) => break,
+/// What is kept of the commands that come in while no mpv is connected: a [`Load`] and when an mpv
+/// was started. The rest is meant for an mpv that is gone.
+#[derive(Default)]
+struct Unconnected {
+    load: Option<Load>,
+    launched: Option<tokio::time::Instant>,
+}
+
+impl Unconnected {
+    /// Whether `cmd` is a reason to look for mpv now.
+    fn take(&mut self, cmd: PlayerCommand) -> bool {
+        match cmd {
+            PlayerCommand::Load(load) => self.load = Some(load),
+            PlayerCommand::Launched => self.launched = Some(tokio::time::Instant::now()),
+            PlayerCommand::Pause(_) | PlayerCommand::Seek(_) | PlayerCommand::Quit => return false,
+        }
+        true
+    }
+
+    /// How long to wait before looking again.
+    fn wait(&self, poll: Duration) -> Duration {
+        match self.launched {
+            Some(at) if at.elapsed() < LAUNCH_WAIT => poll.min(LAUNCH_POLL),
+            _ => poll,
         }
     }
 }
@@ -355,8 +415,9 @@ pub struct WatchConfig {
 }
 
 /// Connect to mpv at `ipc_path(config.name)` whenever it is running and forward its events;
-/// retries every `config.poll` while no mpv is listening (DET-01). Runs until the receiver of
-/// `events` is dropped.
+/// retries every `config.poll` while no mpv is listening (DET-01), and every [`LAUNCH_POLL`] in the
+/// first [`LAUNCH_WAIT`] after [`PlayerCommand::Launched`]. Runs until the receiver of `events` is
+/// dropped.
 ///
 /// The config is re-read before every connection attempt, and a change ends the wait at once,
 /// so editing the IPC name applies without a restart (#239). A connection that
@@ -364,27 +425,33 @@ pub struct WatchConfig {
 ///
 /// `commands` go to the connected mpv. A [`PlayerCommand::Load`] without one triggers a connect
 /// attempt at once (mpv may have just started); when that fails too the load is dropped, and the
-/// sender can start an mpv instead. [`PlayerCommand::Pause`] and [`PlayerCommand::Seek`] without
-/// a connected mpv are dropped at once and never kept for the next connection.
+/// sender can start an mpv instead. [`PlayerCommand::Pause`], [`PlayerCommand::Seek`] and
+/// [`PlayerCommand::Quit`] without a connected mpv are dropped at once and never kept for the next
+/// connection.
 pub async fn watch(
     mut config: tokio::sync::watch::Receiver<WatchConfig>,
     commands: async_channel::Receiver<PlayerCommand>,
     events: async_channel::Sender<PlayerEvent>,
 ) {
-    let mut load = None;
+    let mut kept = Unconnected::default();
     loop {
         if events.is_closed() {
             return;
         }
-        drain_disconnected(&commands, &mut load);
+        while kept.load.is_none()
+            && let Ok(cmd) = commands.try_recv()
+        {
+            kept.take(cmd);
+        }
         let WatchConfig { name, poll } = config.borrow_and_update().clone();
-        match connect_and_serve(&ipc_path(&name), &mut load, &commands, &events).await {
+        match connect_and_serve(&ipc_path(&name), &mut kept.load, &commands, &events).await {
             Ok(()) => {}
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
             Err(e) => tracing::debug!("mpv ipc: {e}"),
         }
         // Not taken: no mpv is listening.
-        load = None;
+        kept.load = None;
+        let poll = kept.wait(poll);
         let wait = async {
             tokio::select! {
                 () = tokio::time::sleep(poll) => {}
@@ -401,11 +468,11 @@ pub async fn watch(
             tokio::select! {
                 () = &mut wait => break,
                 next = commands.recv() => match next {
-                    Ok(PlayerCommand::Load(l)) => {
-                        load = Some(l);
-                        break;
+                    Ok(cmd) => {
+                        if kept.take(cmd) {
+                            break;
+                        }
                     }
-                    Ok(PlayerCommand::Pause(_) | PlayerCommand::Seek(_)) => {}
                     Err(_) => {
                         (&mut wait).await;
                         break;
@@ -683,6 +750,7 @@ mod tests {
         // Sent while disconnected: must be dropped at once and never delivered later.
         cmd_tx.send(PlayerCommand::Pause(true)).await.unwrap();
         cmd_tx.send(PlayerCommand::Seek(30.0)).await.unwrap();
+        cmd_tx.send(PlayerCommand::Quit).await.unwrap();
         tokio::time::sleep(Duration::from_millis(50)).await;
 
         // Now an mpv starts listening and the watcher connects.
@@ -704,7 +772,7 @@ mod tests {
 
         let (read, _write) = tokio::io::split(stream);
         let mut lines = BufReader::new(read).lines();
-        // Only the 6 observe_property lines should arrive, no buffered pause/seek.
+        // Only the 6 observe_property lines should arrive, no buffered pause/seek/quit.
         for _ in 0..OBSERVED.len() {
             let line = tokio::time::timeout(Duration::from_secs(5), lines.next_line())
                 .await
@@ -737,6 +805,113 @@ mod tests {
         let answer = tokio::time::timeout(Duration::from_secs(5), taken).await;
         watcher.abort();
         assert!(answer.expect("refused").is_err());
+    }
+
+    /// Opening an episode without an mpv: the look for one fails before the new mpv listens, and it
+    /// is found soon after that, not at the next poll.
+    #[cfg(unix)]
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_started_mpv_is_found_without_waiting_for_the_poll() {
+        let name = format!("seiton-test-launched-{}", std::process::id());
+        let sock_path = ipc_path(&name);
+        let _ = std::fs::remove_file(&sock_path);
+        let poll = Duration::from_secs(600);
+        let (_cfg, cfg_rx) = tokio::sync::watch::channel(WatchConfig { name, poll });
+        let (tx, events) = async_channel::unbounded();
+        let (cmd_tx, cmds) = async_channel::unbounded();
+        let watcher = tokio::spawn(watch(cfg_rx, cmds, tx));
+        // Twice: right after an mpv closed it is the same.
+        for _ in 0..2 {
+            let (done, taken) = tokio::sync::oneshot::channel();
+            let load = Load {
+                path: "/a.mkv".into(),
+                start: 0.0,
+                done,
+            };
+            cmd_tx.send(PlayerCommand::Load(load)).await.unwrap();
+            assert!(taken.await.is_err(), "no mpv to take it");
+            cmd_tx.send(PlayerCommand::Launched).await.unwrap();
+            // mpv needs a moment before it listens.
+            tokio::time::sleep(Duration::from_millis(250)).await;
+            let listener = tokio::net::UnixListener::bind(&sock_path).expect("bind test socket");
+            let listening = std::time::Instant::now();
+            let event = tokio::time::timeout(Duration::from_secs(5), events.recv()).await;
+            assert_eq!(event.expect("found"), Ok(PlayerEvent::Connected));
+            assert!(listening.elapsed() < Duration::from_secs(2));
+            // It closes.
+            drop(listener);
+            let _ = std::fs::remove_file(&sock_path);
+            assert_eq!(events.recv().await, Ok(PlayerEvent::Disconnected));
+        }
+        watcher.abort();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn looking_often_ends() {
+        let poll = Duration::from_secs(3);
+        let mut kept = Unconnected::default();
+        assert_eq!(kept.wait(poll), poll);
+        assert!(kept.take(PlayerCommand::Launched));
+        assert_eq!(kept.wait(poll), LAUNCH_POLL);
+        tokio::time::advance(LAUNCH_WAIT).await;
+        assert_eq!(kept.wait(poll), poll);
+        // Meant for an mpv that is gone.
+        assert!(!kept.take(PlayerCommand::Quit));
+    }
+
+    /// An mpv that is closing still takes a file and then never plays it: the next one waits until
+    /// it is gone, so that it opens in a new mpv.
+    #[tokio::test(flavor = "current_thread")]
+    async fn nothing_is_opened_in_an_mpv_that_is_told_to_quit() {
+        let (ours, mpv) = tokio::io::duplex(4096);
+        let (tx, events) = async_channel::unbounded();
+        let (cmd_tx, cmds) = async_channel::unbounded();
+        let left = cmds.clone();
+        let served = tokio::spawn(async move { serve(ours, &mut None, &cmds, &tx).await });
+        assert_eq!(events.recv().await, Ok(PlayerEvent::Connected));
+        cmd_tx.send(PlayerCommand::Quit).await.unwrap();
+        let (done, _taken) = tokio::sync::oneshot::channel();
+        let load = Load {
+            path: "/b.mkv".into(),
+            start: 0.0,
+            done,
+        };
+        cmd_tx.send(PlayerCommand::Load(load)).await.unwrap();
+
+        let (read, write) = tokio::io::split(mpv);
+        let mut lines = BufReader::new(read).lines();
+        for _ in 0..OBSERVED.len() {
+            lines.next_line().await.unwrap().unwrap();
+        }
+        let sent: Value = serde_json::from_str(&lines.next_line().await.unwrap().unwrap()).unwrap();
+        assert_eq!(sent, json!({ "command": ["quit"] }));
+        let more = tokio::time::timeout(Duration::from_millis(50), lines.next_line()).await;
+        assert!(more.is_err(), "sent to an mpv that is closing: {more:?}");
+        drop((lines, write));
+        served.await.unwrap().unwrap();
+        assert_eq!(events.recv().await, Ok(PlayerEvent::Disconnected));
+        assert!(matches!(left.try_recv(), Ok(PlayerCommand::Load(_))));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_busy_pipe_is_tried_again_until_it_is_free_or_gone() {
+        let error = std::io::Error::from_raw_os_error;
+        let mut tries = 0;
+        let opened = open_when_free(|| {
+            tries += 1;
+            if tries < 4 {
+                Err(error(231))
+            } else {
+                Ok(tries)
+            }
+        });
+        assert_eq!(opened.await.unwrap(), 4);
+        // Gone (ERROR_FILE_NOT_FOUND): nothing to wait for.
+        let gone = open_when_free(|| Err::<(), _>(error(2))).await;
+        assert_eq!(gone.unwrap_err().raw_os_error(), Some(2));
+        // Busy for good: it does not wait for ever.
+        let busy = open_when_free(|| Err::<(), _>(error(231))).await;
+        assert_eq!(busy.unwrap_err().raw_os_error(), Some(231));
     }
 
     struct ResetStream {

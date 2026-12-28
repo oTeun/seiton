@@ -428,7 +428,7 @@ impl AppState {
 
     /// Open the file `path` (`name`, for the message) in the mpv that is running, else in a new
     /// one (#431): Seiton follows a single mpv.
-    fn open_in_mpv(
+    pub(crate) fn open_in_mpv(
         &mut self,
         path: PathBuf,
         start: Option<f64>,
@@ -442,21 +442,23 @@ impl AppState {
             extra_args: m.extra_args.clone(),
         };
         let (done, taken) = tokio::sync::oneshot::channel();
-        if let Some(commands) = &self.player_commands {
-            let _ = commands.try_send(seiton_player::PlayerCommand::Load(seiton_player::Load {
-                path: path.to_string_lossy().into_owned(),
-                start: seiton_player::launch::start_position(&cfg, start),
-                done,
-            }));
-        }
+        self.player_command(seiton_player::PlayerCommand::Load(seiton_player::Load {
+            path: path.to_string_lossy().into_owned(),
+            start: seiton_player::launch::start_position(&cfg, start),
+            done,
+        }));
         self.now.started = Some(path.clone());
         cx.spawn(async move |this, cx| {
-            let opened = if taken.await == Ok(true) {
+            let running = taken.await == Ok(true);
+            let opened = if running {
                 Ok(())
             } else {
                 seiton_player::launch::play(&cfg, &path, start)
             };
             let _ = this.update(cx, |s, cx| {
+                if !running && opened.is_ok() {
+                    s.player_command(seiton_player::PlayerCommand::Launched);
+                }
                 match opened {
                     Ok(()) => {
                         let text = match start {

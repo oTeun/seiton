@@ -37,7 +37,7 @@ use super::cards::CardHost as _;
 use super::play_menu::Confidence;
 use super::section_title;
 use super::slider::{Slot, drag_tracker, fraction};
-use crate::playing::Recognized;
+use crate::playing::{ClosedMedia, Recognized};
 use crate::shell::{ContextMenu, Shell};
 use crate::state::AppState;
 
@@ -197,6 +197,10 @@ struct Playing {
     media: MediaKey,
     /// File name, else mpv's media title.
     name: String,
+    /// The episodes in the file.
+    numbers: Vec<u32>,
+    /// The file that closed, while the page shows that instead of what mpv plays.
+    closed: Option<ClosedMedia>,
 }
 
 /// What Now Playing asks of the [`Shell`] (#299). Emitted rather than called, so the page
@@ -373,8 +377,14 @@ impl NowPlayingPage {
         let theme = Theme::of(cx).clone();
         let state = self.state.read(cx);
         let now = &state.now;
-        let media = now.media.clone();
-        let (path, media_title) = media.clone().unwrap_or((None, None));
+        // Nothing plays, or something that is no episode (an ignored file).
+        let closed = now
+            .closed
+            .clone()
+            .filter(|_| now.media.is_none() || !now.is_active());
+        let media = now.media.clone().filter(|_| closed.is_none());
+        let shown = closed.as_ref().map(|c| c.media.clone());
+        let (path, media_title) = shown.or_else(|| media.clone()).unwrap_or((None, None));
         let name = path
             .as_deref()
             .and_then(|p| std::path::Path::new(p).file_name())
@@ -385,11 +395,23 @@ impl NowPlayingPage {
             open: media.is_some(),
             paused: now.paused,
             phase: now.phase(),
-            recognized: now.recognized.clone(),
-            unrecognized: now.unrecognized.is_some(),
+            recognized: match &closed {
+                Some(c) => c.recognized.clone(),
+                None => now.recognized.clone(),
+            },
+            unrecognized: match &closed {
+                Some(c) => c.recognized.is_none(),
+                None => now.unrecognized.is_some(),
+            },
             position: now.position,
             media,
             name,
+            numbers: match (&closed, now.session.episode()) {
+                (Some(c), _) => c.numbers.clone(),
+                (None, Some(e)) => e.numbers.clone(),
+                (None, None) => Vec::new(),
+            },
+            closed,
         };
         if self.seek_drag.as_ref().is_some_and(|d| d.media != p.media) {
             self.seek_drag = None;
@@ -413,7 +435,7 @@ impl NowPlayingPage {
             .flex()
             .flex_col()
             .child(hero)
-            .when(p.unrecognized, |el| {
+            .when(p.unrecognized && p.open, |el| {
                 el.child(
                     div()
                         .flex()
@@ -471,12 +493,7 @@ impl NowPlayingPage {
         );
         let (prev_ep, next_ep) = {
             let state = self.state.read(cx);
-            let numbers = state
-                .now
-                .session
-                .episode()
-                .map_or(&[][..], |ep| ep.numbers.as_slice());
-            let (prev_cand, next_cand) = neighbor_episodes(numbers, r.number, r.total);
+            let (prev_cand, next_cand) = neighbor_episodes(&p.numbers, r.number, r.total);
             let has = |ep| {
                 state
                     .library()
@@ -501,7 +518,9 @@ impl NowPlayingPage {
             )
             .child(episode_line(theme, r.number, &total, episode_title))
             .children(self.np_playback_controls(theme, p, marker, prev_ep, next_ep, cx));
-        let panel = self.np_update_panel(theme, p, r, cx);
+        // Closed with nothing left to decide or undo: there is no update to show.
+        let panel =
+            (p.open || p.phase != Phase::Idle).then(|| self.np_update_panel(theme, p, r, cx));
         hero_frame(theme, wash, poster_el.into_any_element(), ident, panel)
     }
 
@@ -540,22 +559,57 @@ impl NowPlayingPage {
                     .child(SharedString::from(p.name.clone())),
             )
             .children(self.np_playback_controls(theme, p, None, None, None, cx));
-        let panel = panel_frame(theme)
-            .child(panel_head(theme, "Which anime is this?", None))
-            .child(
-                div().flex().flex_row().child(
-                    outline(theme, "Search AniList")
-                        .id("np-page-search-more")
-                        .on_click(cx.listener(|_, _, _, cx| {
-                            cx.emit(NowPlayingEvent::SearchForMore);
-                        })),
-                ),
-            );
+        // An anime can only be picked for the file mpv has open (MEDIA-04).
+        let panel = p.open.then(|| {
+            panel_frame(theme)
+                .child(panel_head(theme, "Which anime is this?", None))
+                .child(
+                    div().flex().flex_row().child(
+                        outline(theme, "Search AniList")
+                            .id("np-page-search-more")
+                            .on_click(cx.listener(|_, _, _, cx| {
+                                cx.emit(NowPlayingEvent::SearchForMore);
+                            })),
+                    ),
+                )
+        });
         hero_frame(theme, None, placeholder.into_any_element(), ident, panel)
     }
 
-    /// Playback seek bar and transport controls while mpv has the file open; once mpv closes,
-    /// only the primary "Next episode" button remains (when the next episode is in the library).
+    /// What to do after mpv closed: go on with the file that was stopped halfway, or with the next
+    /// episode in the library. `None` when there is neither.
+    fn np_closed_buttons(
+        &self,
+        theme: &Theme,
+        closed: &ClosedMedia,
+        next: Option<(AnimeId, u32)>,
+        cx: &mut Context<Self>,
+    ) -> Option<Div> {
+        let resume = (!closed.watched && closed.file().is_some()).then(|| {
+            btn_primary(theme, "Resume")
+                .id("np-page-resume")
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.state.update(cx, |s, cx| s.resume_closed(cx));
+                }))
+        });
+        let next = next.map(|(id, ep)| {
+            let label = "Next episode";
+            let button = if resume.is_some() {
+                outline(theme, label)
+            } else {
+                btn_primary(theme, label)
+            };
+            button
+                .id("np-page-next-episode")
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.state.update(cx, |s, cx| s.play_episode(id, ep, cx));
+                }))
+        });
+        (resume.is_some() || next.is_some()).then(|| button_row().children(resume).children(next))
+    }
+
+    /// Playback seek bar and transport controls while mpv has the file open; the buttons of
+    /// [`Self::np_closed_buttons`] once it closed.
     fn np_playback_controls(
         &self,
         theme: &Theme,
@@ -566,17 +620,7 @@ impl NowPlayingPage {
         cx: &mut Context<Self>,
     ) -> Option<Div> {
         if !p.open {
-            let (id, next_ep) = next?;
-            return Some(
-                div().flex().flex_row().child(
-                    btn_primary(theme, "Next episode")
-                        .id("np-page-next-episode")
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.state
-                                .update(cx, |s, cx| s.play_episode(id, next_ep, cx))
-                        })),
-                ),
-            );
+            return self.np_closed_buttons(theme, p.closed.as_ref()?, next, cx);
         }
 
         let bar = p
@@ -749,7 +793,8 @@ impl NowPlayingPage {
     }
 
     /// One row of player controls: previous episode, back 10 s, play/pause (largest), forward
-    /// 10 s, next episode. Missing prev/next leave an empty slot so the other buttons stay put.
+    /// 10 s, next episode, and at the far right the one that closes mpv. Missing prev/next leave an
+    /// empty slot so the other buttons stay put.
     fn np_transport_row(
         &self,
         theme: &Theme,
@@ -822,13 +867,20 @@ impl NowPlayingPage {
                 el.on_click(cx.listener(|this, _, _, cx| this.step_seek(SEEK_STEP_SECS, cx)))
             });
 
+        let close = icon_button(theme, Icon::Close, true)
+            .size(px(CTRL_SIDE))
+            .id("np-page-close-player")
+            .tooltip(text_tooltip("Close player"))
+            .on_click(cx.listener(|this, _, _, cx| this.state.read(cx).close_player()));
+
+        // Equal sides keep the five controls centred under the bar.
         div()
             .w_full()
             .flex()
             .flex_row()
             .items_center()
-            .justify_center()
             .gap(px(layout::SPACE_SM))
+            .child(div().flex_1())
             .child(ep_slot(
                 "np-page-prev-ep",
                 Icon::SkipPrevious,
@@ -844,6 +896,7 @@ impl NowPlayingPage {
                 "Next episode",
                 next,
             ))
+            .child(div().flex_1().flex().justify_end().child(close))
     }
 
     /// Follows the pointer while dragging the playback bar; commits one seek on release.
@@ -1282,7 +1335,7 @@ fn hero_frame(
     wash: Option<ImageSource>,
     poster: AnyElement,
     ident: Div,
-    panel: Div,
+    panel: Option<Div>,
 ) -> Div {
     div()
         .relative()
@@ -1302,7 +1355,8 @@ fn hero_frame(
                 .child(
                     div()
                         .flex_1()
-                        .min_w(px(420.0))
+                        // Poster, gap and the row of player controls with its close button.
+                        .min_w(px(470.0))
                         .flex()
                         .flex_row()
                         .items_end()
@@ -1310,7 +1364,7 @@ fn hero_frame(
                         .child(poster)
                         .child(ident),
                 )
-                .child(panel),
+                .children(panel),
         )
 }
 

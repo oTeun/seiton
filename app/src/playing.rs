@@ -15,8 +15,8 @@ use seiton_matching::{
 };
 use seiton_player::resume::{ResumeTracker, Save};
 use seiton_player::{
-    AheadPolicy, Decision, NowPlayingSession, Output, Phase, PlayerEvent, PlayingEpisode,
-    SessionConfig, WatchConfig, decide, goes_back,
+    AheadPolicy, Decision, NowPlayingSession, Output, Phase, PlayerCommand, PlayerEvent,
+    PlayingEpisode, SessionConfig, WatchConfig, decide, goes_back,
 };
 use seiton_store::settings::EpisodeAhead;
 
@@ -54,6 +54,8 @@ pub struct NowPlaying {
     open: Option<(Option<String>, Option<String>)>,
     /// Whether the open file is a main episode: an opening or special updates nothing.
     main_episode: bool,
+    /// The file that closed last, for whoever stays on the page.
+    pub closed: Option<ClosedMedia>,
     /// Playback position and duration in seconds, once mpv reports both.
     pub position: Option<(f64, f64)>,
     pub paused: bool,
@@ -66,6 +68,29 @@ pub struct NowPlaying {
     pub(crate) started: Option<PathBuf>,
     /// The single episode playing from a file, whose position is saved for resuming (#146).
     resume: Option<ResumeTrack>,
+}
+
+/// What the Now Playing page keeps showing of a file that closed, until something else plays
+/// (NP-01).
+#[derive(Clone, Debug)]
+pub struct ClosedMedia {
+    /// `None` when it was not recognized.
+    pub recognized: Option<Recognized>,
+    pub media: (Option<String>, Option<String>),
+    /// The episodes in the file.
+    pub numbers: Vec<u32>,
+    /// It played up to the update point, or the list was updated.
+    pub watched: bool,
+    /// Where it stopped, in seconds.
+    at: f64,
+}
+
+impl ClosedMedia {
+    /// The file or stream to play on with; `None` when mpv gave no path that works from here.
+    pub fn file(&self) -> Option<PathBuf> {
+        let path = self.media.0.as_deref()?;
+        (path.contains("://") || std::path::Path::new(path).is_absolute()).then(|| path.into())
+    }
 }
 
 /// Where the position of the playing episode is saved.
@@ -86,6 +111,7 @@ impl Default for NowPlaying {
             media: None,
             open: None,
             main_episode: false,
+            closed: None,
             position: None,
             paused: false,
             connected: false,
@@ -106,6 +132,12 @@ impl NowPlaying {
     /// question, an undoable commit, or unrecognized media).
     pub fn is_active(&self) -> bool {
         self.recognized.is_some() || self.unrecognized.is_some()
+    }
+
+    /// Whether the page has something to show. Only for who is on it already: it is not a reason
+    /// to open the page, or to show the bar ([`Self::is_active`]).
+    pub fn has_page(&self) -> bool {
+        self.is_active() || self.closed.is_some()
     }
 
     /// The recognized episode while mpv still has it open. `recognized` outlives the file
@@ -134,7 +166,7 @@ impl NowPlaying {
     }
 
     /// Clear a finished post-close session (undo clicked, confirmation cancelled, or undo
-    /// superseded by a newer edit).
+    /// superseded by a newer edit). The page keeps `closed`.
     pub(crate) fn clear_finished(&mut self) {
         self.session.clear();
         self.recognized = None;
@@ -148,6 +180,22 @@ impl NowPlaying {
     /// The media closed: end the session and forget the file, keeping `recognized` only while
     /// a due skip-ahead confirmation or an undoable commit still needs attention.
     fn close(&mut self) -> Vec<Output> {
+        // mpv reports a close twice (the file, then itself): the second has nothing to keep.
+        if let Some(media) = self.media.clone().filter(|_| self.is_active()) {
+            let percent = f64::from(self.session.config().percent);
+            let reached = |(at, duration): (f64, f64)| at / duration * 100.0 >= percent;
+            self.closed = Some(ClosedMedia {
+                recognized: self.recognized.clone(),
+                media,
+                numbers: self
+                    .session
+                    .episode()
+                    .map_or_else(Vec::new, |e| e.numbers.clone()),
+                watched: matches!(self.session.phase(), Phase::Committed)
+                    || self.position.is_some_and(reached),
+                at: self.position.map_or(0.0, |(at, _)| at),
+            });
+        }
         let out = self.session.media_closed();
         let keep = matches!(self.session.phase(), Phase::Confirming { due: true })
             || (matches!(self.session.phase(), Phase::Committed) && self.commit_undo.is_some());
@@ -483,6 +531,7 @@ impl AppState {
         match found {
             Ok(id) => {
                 self.now.unrecognized = None;
+                self.now.closed = None;
                 let anime = self
                     .row(id.media_id)
                     .map(|r| r.anime.clone())
@@ -566,6 +615,7 @@ impl AppState {
                 let key = path.clone().unwrap_or_else(|| name.clone());
                 self.recognition_feedback(&key, false, &name);
                 self.now.unrecognized = Some(name.into());
+                self.now.closed = None;
             }
             Err(_) => {
                 self.now.session.clear();
@@ -820,18 +870,47 @@ impl AppState {
         cx.notify();
     }
 
+    pub(crate) fn player_command(&self, command: PlayerCommand) {
+        if let Some(commands) = &self.player_commands {
+            let _ = commands.try_send(command);
+        }
+    }
+
     /// Pause or resume the connected mpv (sets the wanted state directly).
     pub fn set_paused(&self, paused: bool) {
-        if let Some(commands) = &self.player_commands {
-            let _ = commands.try_send(seiton_player::PlayerCommand::Pause(paused));
-        }
+        self.player_command(PlayerCommand::Pause(paused));
     }
 
     /// Seek the connected mpv to `seconds`.
     pub fn seek_to(&self, seconds: f64) {
-        if let Some(commands) = &self.player_commands {
-            let _ = commands.try_send(seiton_player::PlayerCommand::Seek(seconds));
-        }
+        self.player_command(PlayerCommand::Seek(seconds));
+    }
+
+    /// Close the connected mpv. The position is saved when it disconnects, as when the user
+    /// closes it.
+    pub fn close_player(&self) {
+        self.player_command(PlayerCommand::Quit);
+    }
+
+    /// Play the file that closed last again, from where it stopped. That is where it was saved
+    /// too, but an unrecognized file or a watched episode has no saved position.
+    pub fn resume_closed(&mut self, cx: &mut Context<Self>) {
+        let Some(closed) = &self.now.closed else {
+            return;
+        };
+        let Some(path) = closed.file() else {
+            return;
+        };
+        let start = seiton_player::resume::start_at(closed.at, 0, 0);
+        let name = match &closed.recognized {
+            Some(r) if r.number > 0 => format!("{} \u{b7} Ep {}", r.title, r.number),
+            Some(r) => r.title.to_string(),
+            None => path.file_name().map_or_else(
+                || path.to_string_lossy().into_owned(),
+                |n| n.to_string_lossy().into_owned(),
+            ),
+        };
+        self.open_in_mpv(path, start, name, cx);
     }
 
     /// Tray tooltip and badge (NP-14).
@@ -1195,6 +1274,63 @@ mod tests {
             assert!(!now.is_active());
             assert!(now.playing().is_none());
         }
+    }
+
+    /// Whoever is on the page keeps the episode; the bar, the tray and history have nothing.
+    #[test]
+    fn the_page_keeps_what_closed_and_knows_whether_it_was_watched() {
+        let closed_at = |at: f64| {
+            let mut now = NowPlaying::default();
+            playing_episode_2(&mut now, Decision::Allow);
+            now.position = Some((at, 1440.0));
+            now.close();
+            // mpv itself closes after the file: that changes nothing.
+            now.close();
+            assert!(now.has_page() && !now.is_active());
+            now.closed.unwrap()
+        };
+        let half = closed_at(700.0);
+        assert!(!half.watched);
+        assert_eq!(half.at, 700.0);
+        assert_eq!(half.numbers, [2]);
+        assert_eq!(half.recognized.unwrap().number, 2);
+        assert!(closed_at(1300.0).watched);
+
+        // "Update now" halfway is watched too, and stays after the update is gone.
+        let mut now = NowPlaying::default();
+        playing_episode_2(&mut now, Decision::Allow);
+        now.position = Some((700.0, 1440.0));
+        now.session.accept();
+        now.close();
+        now.clear_finished();
+        assert!(now.closed.as_ref().is_some_and(|c| c.watched));
+
+        // Nothing was playing: no page.
+        let mut now = NowPlaying::default();
+        now.close();
+        assert!(!now.has_page());
+    }
+
+    #[test]
+    fn unrecognized_media_is_kept_and_resumed_only_from_a_path_that_works() {
+        let file = |path: Option<&str>| {
+            let mut now = NowPlaying {
+                unrecognized: Some("x".into()),
+                media: Some((path.map(str::to_owned), Some("x".into()))),
+                position: Some((100.0, 1440.0)),
+                ..Default::default()
+            };
+            now.close();
+            let closed = now.closed.unwrap();
+            assert!(closed.recognized.is_none() && !closed.watched);
+            closed.file()
+        };
+        let here = std::env::temp_dir().join("x.mkv");
+        assert_eq!(file(here.to_str()), Some(here.clone()));
+        assert!(file(Some("https://example.org/x.mkv")).is_some());
+        // Relative to the folder mpv was started in.
+        assert_eq!(file(Some("x.mkv")), None);
+        assert_eq!(file(None), None);
     }
 
     #[test]

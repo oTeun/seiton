@@ -8,12 +8,13 @@ use crate::net::{FeedFetch, fetch_feed};
 use crate::repo::Snapshot;
 use crate::search::{
     ProviderTorrent, QuerySyntax, SearchMedia, TorrentPreview, animetosho_url, merge_results,
-    nyaa_url, preview, provider_settings, search_cache_ttl, search_url, simple_cache_key,
-    smart_cache_key, smart_query,
+    nekobt_english_query, nekobt_url, nyaa_url, preview, provider_settings, search_cache_ttl,
+    search_url, simple_cache_key, smart_cache_key, smart_query,
 };
 use crate::util::{sha1_hex, url_host};
 use futures_util::future::join_all;
 use seiton_core::AiringStatus;
+use std::collections::HashSet;
 
 /// The query provider `p` is searched with; [`TorrentService::provider_search`] builds its
 /// URLs from the same text. A smart search's absolute-number fallback is not included.
@@ -235,19 +236,20 @@ impl TorrentService {
     ) -> Result<Vec<TorrentItem>, String> {
         let settings = provider_settings(&p.id, p.search_url.is_some());
         let mut urls = Vec::new();
+        // The absolute-number fallback only runs when the searches before it found little.
+        let mut fallback = None;
         if req.smart && settings.can_smart_search {
             let (q, abs) = smart_query(media, &req.options, QuerySyntax::for_provider(&p.id));
-            let mk = |q: &str| {
-                if p.id == "nyaa" {
-                    nyaa_url(q)
-                } else {
-                    animetosho_url(q)
-                }
+            let mk = |q: &str| match p.id.as_str() {
+                "nyaa" => nyaa_url(q),
+                "nekobt" => nekobt_url(q),
+                _ => animetosho_url(q),
             };
             urls.push(mk(&q));
-            if let Some(a) = abs {
-                urls.push(mk(&a));
+            if p.id == "nekobt" {
+                urls.extend(nekobt_english_query(media, &req.options).map(|q| mk(&q)));
             }
+            fallback = abs.map(|q| mk(&q));
         } else if let Some(t) = p.search_url.as_ref().filter(|t| t.contains("%title%")) {
             urls.push(search_url(t, &provider_query(p, media, req)));
         } else {
@@ -255,13 +257,15 @@ impl TorrentService {
             let q = provider_query(p, media, req);
             return Ok(crate::search::filter_latest(&latest, &q));
         }
-        let mut out = Vec::new();
-        for (i, url) in urls.iter().enumerate() {
-            if i > 0 && out.len() >= 3 {
-                break;
-            }
+        let mut out: Vec<TorrentItem> = Vec::new();
+        for url in &urls {
             out.extend(self.fetch_items(p, url).await?);
         }
+        if let Some(url) = fallback.filter(|_| out.len() < 3) {
+            out.extend(self.fetch_items(p, &url).await?);
+        }
+        let mut seen = HashSet::new();
+        out.retain(|t| seen.insert(t.key.clone()));
         Ok(out)
     }
 

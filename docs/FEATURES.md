@@ -287,7 +287,7 @@ Sources: taiga_gui.md (A=Qt, B=v1), taiga_core.md, seanime_matching.md, zeron_de
 
 All LATER but important. Complete spec: docs/specs/TORRENTS.md.
 
-- TOR-01 [LATER] [done] Fetching + RSS 2.0 parse (namespace elements) of a search, per-source extraction (size, seeders, magnet, info link) for Nyaa.si, AnimeTosho, SubsPlease, TokyoTosho, AniDex. Checked against the live sites (#5).
+- TOR-01 [LATER] [done] Fetching + RSS 2.0 parse (namespace elements) of a search, per-source extraction (size, seeders, magnet, info link) for Nyaa.si, NekoBT (#452), AnimeTosho, SubsPlease, TokyoTosho, AniDex. Checked against the live sites (#5).
 - TOR-02 [LATER] [done] Which anime and episode a release is: habari parse and matcher. Taiga's examine pipeline for a feed went in #438.
 - TOR-03 [LATER] [done] Removed in #438: Taiga's filter engine. The Schedule says what downloads (TOR-06), Groups, Quality and Never say which release; the update reads the old filters once (spec 8.11.4).
 - TOR-04 [LATER] [done] Removed in #438 with TOR-03: filter presets, editor and quick filters.
@@ -295,7 +295,7 @@ All LATER but important. Complete spec: docs/specs/TORRENTS.md.
 - TOR-06 [LATER] [done] Automatic downloads (#438, spec 8.11): the episodes on the Schedule's My list download when they are out, at the air time plus an offset per show (-128 to 128 hours), by group, quality and words to avoid (Settings > Torrents, or the show's own). A click on an aired episode without a file downloads the same release; the releases of an episode can be picked by hand. No batches, except for a show released all at once; a double episode ("01-02") counts as both. A film is looked for ever less often for up to a year, an episode for a week. A download goes to the anime's folder, or to where the library finds its files when that folder was moved, and waits while its drive is disconnected; episodes on that drive count as downloaded. It replaces the feed check, its notification and the filter-driven downloads of #165.
 - TOR-07 [LATER] [done] Download: queued, magnet-or-.torrent validation, save path. #285: one queue that starts right away or on Start (held downloads, automatic ones too); a closed API client is waited for, not a failure, and can be started from Seiton (spec 14.7).
 - TOR-08 [LATER] [done] Client launch with per-anime save path (aria2, Deluge, PicoTorrent, qBittorrent, Transmission, uTorrent) -> repl: `Command`, `xdg-open`/`open`, or SEA-style qBittorrent/Transmission API. Checked against real clients (#6); .bat/.cmd magnets escaped (#53).
-- TOR-09 [LATER] [done] Per-anime torrent search (search URL with `%title%`), SEA smart-query builders (season/part queries) that Nyaa and AnimeTosho accept (#50).
+- TOR-09 [LATER] [done] Per-anime torrent search (search URL with `%title%`), SEA smart-query builders (season/part queries) that Nyaa, NekoBT and AnimeTosho accept (#50).
 - TOR-10 [LATER] [done] Fansub group preference per anime (v1) and resolution filters; since #438 the star on a release, with Groups and Quality for every anime in Settings > Torrents.
 - TOR-11 [SKIP] Defunct or dead feeds: nyaa.net, Pantsu, minglong, ShanaProject, acgnx, AnimeBytes title hack.
 - TOR-12 [SKIP] SEA provider-extension runtime (goja), auto-select scoring profiles, torrent file analyzer — heavy; duplicates Taiga filters.

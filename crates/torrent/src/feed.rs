@@ -27,6 +27,10 @@ pub enum FeedError {
 /// host still serves the same feed (#5).
 pub const ANIMETOSHO_FEED: &str = "https://animetosho.org/feed/rss2";
 
+/// NekoBT's Torznab feed: the newest releases, or a search with `&q=`. 100 items is the most
+/// it returns (`t=caps`).
+pub const NEKOBT_FEED: &str = "https://nekobt.to/api/torznab/api?t=search&limit=100";
+
 /// Presets that ship disabled: left out of the Torrents page source dropdown unless they are
 /// the current Discovery source, but still selectable in Settings > Torrents and
 /// searchable from Find torrents. Checked live on 2026-10-14 (#5): AnimeTosho froze
@@ -55,12 +59,20 @@ pub fn builtin_sources() -> Vec<FeedSource> {
             0,
         ),
         s(
+            "nekobt",
+            "NekoBT",
+            SourceKind::NekoBt,
+            NEKOBT_FEED,
+            Some(&format!("{NEKOBT_FEED}&q=%title%")),
+            1,
+        ),
+        s(
             "animetosho",
             "AnimeTosho (archive)",
             SourceKind::AnimeTosho,
             "https://animetosho.org/feed/rss2?only_tor=1",
             Some("https://animetosho.org/feed/rss2?only_tor=1&q=%title%"),
-            1,
+            2,
         ),
         s(
             "subsplease",
@@ -68,7 +80,7 @@ pub fn builtin_sources() -> Vec<FeedSource> {
             SourceKind::SubsPlease,
             "https://subsplease.org/rss/?t&r=1080",
             None,
-            2,
+            3,
         ),
         s(
             "tokyotosho",
@@ -78,7 +90,7 @@ pub fn builtin_sources() -> Vec<FeedSource> {
             Some(
                 "https://www.tokyotosho.info/rss.php?filter=1,11&zwnj=0&terms=%title%&searchName=true",
             ),
-            3,
+            4,
         ),
         s(
             "anidex",
@@ -86,7 +98,7 @@ pub fn builtin_sources() -> Vec<FeedSource> {
             SourceKind::AniDex,
             "https://anidex.info/rss/?cat=1&lang_id=1",
             Some("https://anidex.info/rss/?cat=1&lang_id=1&q=%title%"),
-            4,
+            5,
         ),
     ]
 }
@@ -117,6 +129,8 @@ pub fn detect_source(link: &str) -> SourceKind {
         SourceKind::AnimeTosho
     } else if host.contains("nyaa.si") {
         SourceKind::NyaaSi
+    } else if host.contains("nekobt") {
+        SourceKind::NekoBt
     } else if host.contains("subsplease") {
         SourceKind::SubsPlease
     } else if host.contains("tokyotosho") {
@@ -220,6 +234,32 @@ fn size_after(description: &str, label: &str) -> u64 {
     parse_size(&after[..end])
 }
 
+/// Split a NekoBT title into the release name and the languages in its tags:
+/// `Name {Tags:L0;V9;C1;A=ja;F=en;S=en,de;}`, where `A` is audio, `F` fansubs and `S` official
+/// subtitles. No tags: `None`.
+fn split_nekobt_tags(title: &str) -> (&str, Option<Vec<&str>>) {
+    let Some((name, tags)) = title.rsplit_once("{Tags:") else {
+        return (title, None);
+    };
+    let languages = tags
+        .trim_end()
+        .trim_end_matches('}')
+        .split(';')
+        .filter_map(|t| t.split_once('='))
+        .filter(|(k, _)| matches!(*k, "A" | "F" | "S"))
+        .flat_map(|(_, v)| v.split(','))
+        .collect();
+    (name.trim_end(), Some(languages))
+}
+
+/// Whether a NekoBT release has English audio or subtitles. `enm` is English subtitles with
+/// honorifics. An untagged title counts, as nothing says otherwise.
+fn nekobt_in_english(title: &str) -> bool {
+    split_nekobt_tags(title)
+        .1
+        .is_none_or(|l| l.iter().any(|l| matches!(*l, "en" | "enm")))
+}
+
 /// Extract a [`TorrentItem`] from a raw item (5.4), tidy the description (5.5), derive hash,
 /// magnet, date and key (5.7). `trackers` feed generated magnets (empty = defaults).
 pub fn extract(
@@ -259,6 +299,26 @@ pub fn extract(
             if let Some(h) = &t.info_hash {
                 t.magnet = Some(build_magnet(h, &t.title, trackers));
             }
+        }
+        SourceKind::NekoBt => {
+            t.title = split_nekobt_tags(&raw.title).0.to_string();
+            t.info_link = Some(guid_value.clone()).filter(|s| !s.is_empty());
+            if let Some(e) = &raw.enclosure {
+                t.size = e.length.trim().parse().unwrap_or(0);
+            }
+            t.magnet = parse_magnet_link(raw);
+            // The `torznab:attr` elements repeat one name, which `RawItem::ns` cannot hold; the
+            // description has the same numbers.
+            let count = |label| {
+                let after = between(&raw.description, label, "");
+                let end = after
+                    .find(|c: char| !c.is_ascii_digit())
+                    .unwrap_or(after.len());
+                after[..end].parse().ok()
+            };
+            t.seeders = count("Seeders: ");
+            t.leechers = count("Leechers: ");
+            t.downloads = count("Completed: ");
         }
         SourceKind::AnimeTosho => {
             if t.link.contains("/view/")
@@ -389,7 +449,9 @@ pub fn item_key(t: &TorrentItem) -> String {
     sha1_hex(format!("{}\n{id}", t.source_id).as_bytes())
 }
 
-/// Extract every item of a parsed feed; duplicates by key are dropped (first kept).
+/// Extract every item of a parsed feed; duplicates by key are dropped (first kept). The NekoBT
+/// preset keeps the English-translated releases, as the Nyaa one does with its category; a
+/// custom NekoBT feed keeps everything.
 pub fn extract_all(
     feed: &RawFeed,
     source: &FeedSource,
@@ -404,8 +466,10 @@ pub fn extract_all(
         }
     });
     let mut seen = HashSet::new();
+    let english_only = source.builtin && kind == SourceKind::NekoBt;
     feed.items
         .iter()
+        .filter(|r| !english_only || nekobt_in_english(&r.title))
         .map(|r| extract(r, kind, &source.id, trackers))
         .filter(|t| seen.insert(t.key.clone()))
         .collect()
@@ -649,6 +713,50 @@ mod tests {
         );
     }
 
+    /// Captured on 2026-12-27, trimmed to three items: English, French only, English.
+    #[test]
+    fn live_nekobt() {
+        let feed = parse_rss(include_str!("../tests/fixtures/live/nekobt.xml")).unwrap();
+        // The channel has no link: the kind comes from the request.
+        let mut source = src("nekobt");
+        let all = extract_all(&feed, &source, NEKOBT_FEED, &[]);
+        assert_eq!(all.len(), 3);
+        let t = &all[0];
+        assert_eq!(
+            t.title,
+            "[Ironclad] Frieren: Beyond Journey's End - S02 (BD 1080p AV1) | Sousou no Frieren \
+             (Multi-Audio, Multi-Subs)"
+        );
+        assert_eq!(
+            t.info_link.as_deref(),
+            Some("https://nekobt.to/torrents/13161015825677")
+        );
+        assert_eq!(t.size, 6107202578);
+        assert_eq!(
+            (t.seeders, t.leechers, t.downloads),
+            (Some(40), Some(0), Some(1445))
+        );
+        let h = "07a748304e430ed0367e293cab7c3f0d8d89175e";
+        assert_eq!(t.info_hash.as_deref(), Some(h));
+        assert!(t.magnet.as_deref().unwrap().contains("&tr=https%3A%2F%2F"));
+        assert!(all[1].title.contains("Tsundere-Raws"));
+
+        source.builtin = true;
+        let english = extract_all(&feed, &source, NEKOBT_FEED, &[]);
+        assert_eq!(english.len(), 2);
+        assert!(english.iter().all(|t| !t.title.contains("Tsundere-Raws")));
+    }
+
+    #[test]
+    fn nekobt_tags() {
+        assert_eq!(split_nekobt_tags("Show - 01"), ("Show - 01", None));
+        assert!(nekobt_in_english("Show - 01"));
+        assert!(nekobt_in_english("Show {Tags:L3;A=ja;F=enm;}"));
+        assert!(nekobt_in_english("Show {Tags:V9;C1;A=ja,en;S=de;}"));
+        assert!(!nekobt_in_english("Show {Tags:L0;V9;C1;A=ja;S=frfr;}"));
+        assert!(!nekobt_in_english("Show {Tags:V9;C1;A=ja;}"));
+    }
+
     #[test]
     fn presets() {
         let p = builtin_sources();
@@ -657,12 +765,17 @@ mod tests {
             .filter(|s| s.enabled)
             .map(|s| s.id.as_str())
             .collect();
-        assert_eq!(enabled, ["nyaa", "subsplease", "tokyotosho"]);
+        assert_eq!(enabled, ["nyaa", "nekobt", "subsplease", "tokyotosho"]);
         let at = p.iter().find(|s| s.id == "animetosho").unwrap();
         assert!(at.latest_url.starts_with(ANIMETOSHO_FEED));
         assert_eq!(
             crate::search::search_url(at.search_url.as_deref().unwrap(), "a b"),
             crate::search::animetosho_url("a b")
+        );
+        let neko = p.iter().find(|s| s.id == "nekobt").unwrap();
+        assert_eq!(
+            crate::search::search_url(neko.search_url.as_deref().unwrap(), "a b"),
+            crate::search::nekobt_url("a b")
         );
         assert!(
             p.iter()

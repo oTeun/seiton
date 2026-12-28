@@ -17,7 +17,7 @@ pub mod thumbnail;
 
 pub use countdown::{Around, Countdown};
 pub use launch::{ConfResult, LaunchConfig};
-pub use mpv::{Load, MpvState, PlayerCommand, PlayerEvent, WatchConfig, ipc_path};
+pub use mpv::{Load, MpvState, PlayerCommand, PlayerEvent, Stop, WatchConfig, ipc_path};
 pub use session::{
     AheadPolicy, Decision, DenyReason, NowPlayingSession, Output, Phase, PlayingEpisode,
     SessionConfig, decide, goes_back,

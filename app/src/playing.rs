@@ -13,10 +13,11 @@ use seiton_matching::{
     FileKind, MatchMedia, MediaContainer, NotIdentified, candidate_ids, identify, identify_as,
     identify_known, normalize_path,
 };
+use seiton_player::countdown::{self, FOCUS_GRACE};
 use seiton_player::resume::{ResumeTracker, Save};
 use seiton_player::{
     AheadPolicy, Around, Countdown, Decision, NowPlayingSession, Output, Phase, PlayerCommand,
-    PlayerEvent, PlayingEpisode, SessionConfig, WatchConfig, decide, goes_back,
+    PlayerEvent, PlayingEpisode, SessionConfig, Stop, WatchConfig, decide, goes_back,
 };
 use seiton_store::settings::EpisodeAhead;
 
@@ -58,7 +59,9 @@ pub struct NowPlaying {
     closed: Option<Watched>,
     /// The open file stands at its end (mpv's `keep-open`).
     at_end: bool,
-    /// Starts the next episode by itself once this one played to its end.
+    /// Seiton asked mpv to close the open file: its viewer stops watching.
+    stopping: bool,
+    /// Starts the next episode by itself once this one is over.
     pub countdown: Countdown,
     /// Playback position and duration in seconds, once mpv reports both.
     pub position: Option<(f64, f64)>,
@@ -74,8 +77,8 @@ pub struct NowPlaying {
     resume: Option<ResumeTrack>,
 }
 
-/// An episode that was watched up to the update point, or updated in the list: what the Now
-/// Playing page offers the next one after (NP-01).
+/// An episode that was watched up to the update point, or updated in the list: the Now Playing
+/// page stays with it, and goes on to the next one (NP-01).
 #[derive(Clone, Debug)]
 pub struct Watched {
     pub recognized: Recognized,
@@ -103,6 +106,7 @@ impl Default for NowPlaying {
             main_episode: false,
             closed: None,
             at_end: false,
+            stopping: false,
             countdown: Countdown::default(),
             position: None,
             paused: false,
@@ -128,10 +132,8 @@ impl NowPlaying {
 
     /// The open episode, when it was watched.
     fn watched(&self) -> Option<Watched> {
-        let percent = f64::from(self.session.config().percent);
-        let reached = |(at, duration): (f64, f64)| at / duration * 100.0 >= percent;
-        let watched =
-            matches!(self.phase(), Phase::Committed) || self.position.is_some_and(reached);
+        let percent = self.session.config().percent;
+        let watched = countdown::watched(self.phase(), percent, self.position);
         Some(Watched {
             recognized: self.playing().filter(|_| watched)?.clone(),
             numbers: self.session.episode()?.numbers.clone(),
@@ -323,7 +325,8 @@ impl AppState {
             PlayerEvent::Disconnected => {
                 self.now.connected = false;
                 self.now.open = None;
-                // mpv is gone while a file was open: not the end of an episode.
+                self.now.stopping = false;
+                // mpv is gone while a file was open: it crashed, or was killed.
                 if self.now.media.is_some() {
                     self.now.countdown.stop();
                 }
@@ -331,8 +334,9 @@ impl AppState {
                 self.media_closed(cx);
             }
             PlayerEvent::MediaChanged { path, title } => {
-                self.now.countdown.stop();
+                self.now.countdown.reset();
                 self.now.at_end = false;
+                self.now.stopping = false;
                 self.save_position(true);
                 self.now.resume = None;
                 self.now.position = None;
@@ -373,25 +377,26 @@ impl AppState {
             PlayerEvent::AtEnd(at_end) => {
                 self.now.at_end = at_end;
                 if at_end {
-                    self.episode_ended(cx);
+                    self.episode_over(Stop::End, self.now.watched().is_some(), cx);
                 } else {
-                    self.now.countdown.stop();
+                    self.now.countdown.reset();
                 }
             }
-            PlayerEvent::Stopped { ended } => {
-                let told = self.now.at_end;
+            PlayerEvent::Stopped(how) => {
+                let watched = self.now.watched().is_some();
+                let how = if std::mem::take(&mut self.now.stopping) {
+                    Stop::Other
+                } else {
+                    how
+                };
                 self.now.open = None;
                 self.save_position(true);
                 // Seiton is putting another file in its place: that one takes over from here,
                 // and the page does not close in between.
-                if ended || self.now.started.is_none() {
+                if how == Stop::End || self.now.started.is_none() {
                     self.media_closed(cx);
                 }
-                if !ended {
-                    self.now.countdown.stop();
-                } else if !told {
-                    self.episode_ended(cx);
-                }
+                self.episode_over(how, watched, cx);
             }
         }
         self.update_tray();
@@ -531,7 +536,8 @@ impl AppState {
     /// Whether Now Playing has something to show to who is on it. Not a reason to open it, or to
     /// show the bar ([`NowPlaying::is_active`]).
     pub fn has_now_page(&self) -> bool {
-        self.now.is_active() || self.up_next().is_some()
+        let done = |w: Watched| w.recognized.number > 0;
+        self.now.is_active() || self.now.finished().is_some_and(done)
     }
 
     fn up_next_file(&self) -> Option<PathBuf> {
@@ -539,13 +545,16 @@ impl AppState {
         Some(self.library()?.find_episode(id, n)?.to_path_buf())
     }
 
-    /// The episode played to its end: count down to the next one, if its file is really there
-    /// (the index can be older than the disk, or the drive gone).
-    fn episode_ended(&mut self, cx: &mut Context<Self>) {
-        let Some(file) = self.up_next_file() else {
+    /// The episode is over: count down to the next one, if its file is really there (the index can
+    /// be older than the disk, or the drive gone).
+    fn episode_over(&mut self, how: Stop, watched: bool, cx: &mut Context<Self>) {
+        let countdown = &mut self.now.countdown;
+        let Some(run) = countdown.finished(how, watched, Instant::now()) else {
             return;
         };
-        let run = self.now.countdown.ended(Instant::now());
+        let Some(file) = self.up_next_file() else {
+            return self.stop_countdown(cx);
+        };
         cx.spawn(async move |this, cx| {
             if on_disk(file, cx).await {
                 let _ = this.update(cx, |s, cx| {
@@ -553,6 +562,9 @@ impl AppState {
                     s.follow_countdown(cx);
                 });
             }
+            // Nobody looked: the page need not wait for it any longer.
+            cx.background_executor().timer(FOCUS_GRACE).await;
+            let _ = this.update(cx, |s, cx| s.follow_countdown(cx));
         })
         .detach();
     }
@@ -588,7 +600,7 @@ impl AppState {
     /// then plays the next episode. It ends with the countdown.
     fn run_countdown(&mut self, run: u64, cx: &mut Context<Self>) {
         cx.spawn(async move |this, cx| {
-            for _ in 0..seiton_player::countdown::LENGTH.as_secs() {
+            for _ in 0..countdown::LENGTH.as_secs() {
                 cx.background_executor().timer(Duration::from_secs(1)).await;
                 let runs = this.update(cx, |s, cx| {
                     cx.emit(PlaybackTick);
@@ -1008,10 +1020,14 @@ impl AppState {
         self.player_command(PlayerCommand::Seek(seconds));
     }
 
-    /// Close the connected mpv. The position is saved when it disconnects, as when the user
-    /// closes it.
-    pub fn close_player(&self) {
-        self.player_command(PlayerCommand::Quit);
+    /// The X on Now Playing: enough for now. Closes mpv when it is still open, and nothing starts
+    /// by itself. The position is saved when it disconnects, as when the user closes it.
+    pub fn stop_watching(&mut self, cx: &mut Context<Self>) {
+        self.stop_countdown(cx);
+        if self.now.open.is_some() {
+            self.now.stopping = true;
+            self.player_command(PlayerCommand::Quit);
+        }
     }
 
     /// Tray tooltip and badge (NP-14).

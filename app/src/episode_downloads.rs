@@ -98,6 +98,63 @@ pub enum EpisodeDownload {
     Complete,
 }
 
+/// What a click on the picture of an episode does.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EpisodeClick {
+    Play,
+    /// Seiton found no sure release: open them all.
+    Pick,
+    /// Start, pause, go on or try again ([`AppState::click_download`]).
+    Download,
+    /// Not aired yet, or on a disconnected drive.
+    Nothing,
+}
+
+/// Where an episode stands, for the ring on its picture.
+#[derive(Clone, Debug)]
+pub struct EpisodeOffer {
+    pub action: EpisodeAction,
+    pub click: EpisodeClick,
+    /// Only without a file.
+    pub download: Option<EpisodeDownload>,
+}
+
+impl EpisodeOffer {
+    fn new(
+        file: bool,
+        away: bool,
+        upcoming: bool,
+        download: Option<EpisodeDownload>,
+        needs_pick: bool,
+    ) -> Self {
+        // What is there, or on a disconnected drive, is not downloaded again by a click.
+        let download = download.filter(|_| !file && !away);
+        let downloading = download.as_ref().is_some_and(EpisodeDownload::is_download);
+        let click = if file {
+            EpisodeClick::Play
+        } else if away {
+            EpisodeClick::Nothing
+        } else if needs_pick && !downloading {
+            EpisodeClick::Pick
+        } else if !upcoming || download.is_some() {
+            EpisodeClick::Download
+        } else {
+            EpisodeClick::Nothing
+        };
+        let action = match &download {
+            _ if file => EpisodeAction::Play,
+            Some(d) => d.action(),
+            None if upcoming => EpisodeAction::NotAired,
+            None => EpisodeAction::Download,
+        };
+        Self {
+            action,
+            click,
+            download,
+        }
+    }
+}
+
 impl EpisodeDownload {
     /// Whether this represents an actual download job (not merely a search).
     pub fn is_download(&self) -> bool {
@@ -550,6 +607,24 @@ impl AppState {
         )
     }
 
+    /// What there is to do with episode `n`: `file` in the library, on a drive that is `away`, not
+    /// aired yet (`upcoming`).
+    pub fn episode_offer(
+        &self,
+        id: AnimeId,
+        n: u32,
+        file: bool,
+        away: bool,
+        upcoming: bool,
+    ) -> EpisodeOffer {
+        let (download, pick) = if file || away {
+            (None, false)
+        } else {
+            (self.episode_download(id, n), self.torrent.needs_pick(id, n))
+        };
+        EpisodeOffer::new(file, away, upcoming, download, pick)
+    }
+
     /// The download of an episode without a file, `None` when there is none.
     pub fn episode_download(&self, id: AnimeId, n: u32) -> Option<EpisodeDownload> {
         self.episode_download_range(id, n, n)
@@ -862,7 +937,7 @@ impl AppState {
             polls_transfers(s.torrent.settings.download.client)
                 && match s.page() {
                     Page::Torrents => true,
-                    Page::Schedule | Page::Anime(_) => s.has_running_transfer(),
+                    Page::Schedule | Page::Anime(_) | Page::NowPlaying => s.has_running_transfer(),
                     _ => false,
                 }
         };
@@ -1040,6 +1115,36 @@ mod tests {
             library_roots: roots,
             now: NOW,
         }
+    }
+
+    #[test]
+    fn a_click_on_an_episode_does_what_its_ring_says() {
+        let searching = Some(EpisodeDownload::Searching { active: false });
+        let held = Some(EpisodeDownload::Held(1));
+        let offer = |file, away, upcoming, download, pick| {
+            let o = EpisodeOffer::new(file, away, upcoming, download, pick);
+            (o.action, o.click)
+        };
+        use {EpisodeAction as A, EpisodeClick as C};
+        assert_eq!(offer(true, false, false, None, false), (A::Play, C::Play));
+        assert_eq!(
+            offer(false, false, false, None, false),
+            (A::Download, C::Download)
+        );
+        // Not aired: nothing, unless it is on its way already.
+        assert_eq!(
+            offer(false, false, true, None, false),
+            (A::NotAired, C::Nothing)
+        );
+        assert_eq!(
+            offer(false, false, true, held.clone(), false),
+            (A::Held, C::Download)
+        );
+        // No sure release: the user picks, but not once a download runs.
+        assert_eq!(offer(false, false, false, searching, true).1, C::Pick);
+        assert_eq!(offer(false, false, false, held, true).1, C::Download);
+        // On a disconnected drive.
+        assert_eq!(offer(false, true, false, None, false).1, C::Nothing);
     }
 
     #[test]

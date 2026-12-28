@@ -3,7 +3,8 @@
 //! so the feel can be tested: times come in, positions go out.
 //!
 //! The strip never settles on a day by itself. Only what names a day (the arrow keys, the
-//! buttons, the date picker) lands on one.
+//! buttons, the date picker) lands on one. The carousel of Now Playing (NP-01) is the same strip
+//! with episodes for days, and always lands on one ([`Strip::release_to_day`]).
 
 use std::collections::VecDeque;
 use std::time::{Duration, Instant};
@@ -22,6 +23,8 @@ const SPEED_WINDOW: Duration = Duration::from_millis(110);
 const HOLD_STILL: f32 = 0.14;
 /// The fastest glide, px/s.
 const MAX_SPEED: f32 = 3500.0;
+/// The share of a day a drag needs to reach the next one.
+const LEAST_DRAG: f32 = 0.18;
 /// Below this speed (px/s) a glide has stopped: a quarter of a pixel per frame.
 const REST_SPEED: f32 = 16.0;
 /// Stiffness of the critically damped spring behind keys, buttons and the ends.
@@ -182,7 +185,7 @@ struct Press {
 }
 
 /// The strip: `days` sideways, and the page's scroll while it is dragged.
-pub(super) struct Strip {
+pub(in crate::pages) struct Strip {
     x: Axis,
     y: Axis,
     press: Option<Press>,
@@ -195,7 +198,7 @@ pub(super) struct Strip {
 }
 
 impl Strip {
-    pub(super) fn new() -> Self {
+    pub(in crate::pages) fn new() -> Self {
         Self {
             x: Axis::new(1.0),
             y: Axis::new(1.0),
@@ -208,45 +211,45 @@ impl Strip {
     }
 
     /// The left edge of the view, in days from today.
-    pub(super) fn at(&self) -> f32 {
+    pub(in crate::pages) fn at(&self) -> f32 {
         self.x.at
     }
 
     /// The first day in view, for everything that names a day.
-    pub(super) fn day(&self) -> i32 {
+    pub(in crate::pages) fn day(&self) -> i32 {
         self.x.at.round() as i32
     }
 
     /// Whether the left edge is on `day`.
-    pub(super) fn is_on(&self, day: i32) -> bool {
+    pub(in crate::pages) fn is_on(&self, day: i32) -> bool {
         (self.x.at - day as f32).abs() * self.x.px < 1.0
     }
 
     /// Whether the button is down on it.
-    pub(super) fn is_held(&self) -> bool {
+    pub(in crate::pages) fn is_held(&self) -> bool {
         self.press.is_some()
     }
 
-    pub(super) fn is_dragging(&self) -> bool {
+    pub(in crate::pages) fn is_dragging(&self) -> bool {
         self.press.as_ref().is_some_and(|p| p.dragging)
     }
 
-    pub(super) fn is_moving(&self) -> bool {
+    pub(in crate::pages) fn is_moving(&self) -> bool {
         self.x.motion != Motion::Rest || self.y.motion != Motion::Rest
     }
 
     /// Too fast to read, so not worth loading what passes by.
-    pub(super) fn is_rushing(&self) -> bool {
+    pub(in crate::pages) fn is_rushing(&self) -> bool {
         self.x.speed_now().abs() * self.x.px > 1200.0
     }
 
     /// The page scroll a drag asks for; `None` while something else scrolls the page.
-    pub(super) fn scroll(&self) -> Option<f32> {
+    pub(in crate::pages) fn scroll(&self) -> Option<f32> {
         (self.is_dragging() || self.y.motion != Motion::Rest).then_some(self.y.at)
     }
 
     /// The width of a day and the first and last day the left edge can be on.
-    pub(super) fn set_range(&mut self, day_px: f32, first: i32, last: i32) {
+    pub(in crate::pages) fn set_range(&mut self, day_px: f32, first: i32, last: i32) {
         self.x.px = day_px.max(1.0);
         let (lo, hi) = (first as f32, last.max(first) as f32);
         if (lo, hi) == (self.x.lo, self.x.hi) {
@@ -260,24 +263,24 @@ impl Strip {
     }
 
     /// How far the page can scroll.
-    pub(super) fn set_scroll_max(&mut self, max: f32) {
+    pub(in crate::pages) fn set_scroll_max(&mut self, max: f32) {
         self.y.hi = max.max(0.0);
     }
 
     /// Put the left edge on `day` without moving there.
-    pub(super) fn jump(&mut self, day: i32) {
+    pub(in crate::pages) fn jump(&mut self, day: i32) {
         self.x.at = (day as f32).clamp(self.x.lo, self.x.hi);
         self.x.stop();
     }
 
     /// Move the left edge to `day`.
-    pub(super) fn glide(&mut self, day: i32, now: Instant) {
+    pub(in crate::pages) fn glide(&mut self, day: i32, now: Instant) {
         self.wake(now);
         self.x.spring_to(day as f32);
     }
 
     /// Move `days` on from the day it is on, or is on its way to.
-    pub(super) fn step_days(&mut self, days: i32, now: Instant) {
+    pub(in crate::pages) fn step_days(&mut self, days: i32, now: Instant) {
         let from = if self.x.motion == Motion::Spring {
             self.x.goal
         } else {
@@ -288,7 +291,7 @@ impl Strip {
 
     /// An arrow key. A held key repeats faster than the days can follow, so a repeat waits
     /// until the strip has nearly arrived: it then moves evenly and stops soon after the key.
-    pub(super) fn key(&mut self, days: i32, now: Instant) {
+    pub(in crate::pages) fn key(&mut self, days: i32, now: Instant) {
         let repeat = self
             .last_key
             .is_some_and(|t| now.duration_since(t) < Duration::from_millis(60));
@@ -300,7 +303,7 @@ impl Strip {
     }
 
     /// A sideways scroll by `px` (positive is later); `coarse` for the notches of a wheel.
-    pub(super) fn wheel(&mut self, px: f32, coarse: bool, now: Instant) {
+    pub(in crate::pages) fn wheel(&mut self, px: f32, coarse: bool, now: Instant) {
         self.y.stop();
         let from = match self.x.motion {
             Motion::Ease(WHEEL) => self.x.goal,
@@ -317,12 +320,12 @@ impl Strip {
     }
 
     /// Something else scrolls the page.
-    pub(super) fn leave_scroll(&mut self) {
+    pub(in crate::pages) fn leave_scroll(&mut self) {
         self.y.stop();
     }
 
     /// The button went down at `p` with the page scrolled by `scroll`: a moving strip stops.
-    pub(super) fn press(&mut self, p: (f32, f32), scroll: f32, now: Instant) {
+    pub(in crate::pages) fn press(&mut self, p: (f32, f32), scroll: f32, now: Instant) {
         let caught = self.x.speed_now().abs() * self.x.px > 40.0 || self.y.speed_now().abs() > 40.0;
         self.x.stop();
         self.y.at = scroll;
@@ -337,7 +340,7 @@ impl Strip {
     }
 
     /// The pointer moved to `p` with the button down. True when the strip moves with it.
-    pub(super) fn drag(&mut self, p: (f32, f32), now: Instant) -> bool {
+    pub(in crate::pages) fn drag(&mut self, p: (f32, f32), now: Instant) -> bool {
         let Some(press) = self.press.as_mut() else {
             return false;
         };
@@ -368,7 +371,7 @@ impl Strip {
     }
 
     /// The button came up. True when that click must not reach a card.
-    pub(super) fn release(&mut self, now: Instant, reduced: bool) -> bool {
+    pub(in crate::pages) fn release(&mut self, now: Instant, reduced: bool) -> bool {
         let Some(press) = self.press.take() else {
             return false;
         };
@@ -386,8 +389,32 @@ impl Strip {
         std::mem::take(&mut self.swallow)
     }
 
+    /// [`Self::release`] for a strip that always comes to rest on a day: where the glide would
+    /// end, and a drag that clearly went one way is at least one day.
+    pub(in crate::pages) fn release_to_day(&mut self, now: Instant, reduced: bool) -> bool {
+        let Some(press) = &self.press else {
+            return false;
+        };
+        let (from, dragged) = (press.at.0.round(), press.dragging);
+        let swallow = self.release(now, reduced);
+        let way = self.x.goal - from;
+        let to = if dragged && way.round() == 0.0 && way.abs() > LEAST_DRAG {
+            from + way.signum()
+        } else {
+            self.x.goal.round()
+        };
+        self.wake(now);
+        self.x.spring_to(to);
+        swallow
+    }
+
+    /// Land on the nearest day.
+    pub(in crate::pages) fn settle(&mut self, now: Instant) {
+        self.glide(self.day(), now);
+    }
+
     /// Move on to `now`. True while it still moves, so another frame is needed.
-    pub(super) fn tick(&mut self, now: Instant, reduced: bool) -> bool {
+    pub(in crate::pages) fn tick(&mut self, now: Instant, reduced: bool) -> bool {
         if !self.is_moving() {
             self.last = None;
             return false;
@@ -609,6 +636,53 @@ mod tests {
         s.release(t, false);
         settle(&mut s, &mut t);
         assert_eq!(s.at(), 19.0);
+    }
+
+    /// The carousel: every way of letting go ends on an episode.
+    #[test]
+    fn a_strip_of_episodes_always_lands_on_one() {
+        // (dragged px, ms per move, held still before letting go) -> episodes further.
+        for (dx, each, still, to) in [
+            (-100.0, 20, 300, 1),
+            (-40.0, 20, 300, 0),
+            (100.0, 20, 300, -1),
+            (-60.0, 10, 0, 1),
+            (-800.0, 30, 300, 2),
+        ] {
+            let (mut s, mut t) = strip();
+            s.jump(5);
+            drag(&mut s, &mut t, dx, each);
+            pause(&mut s, &mut t, still);
+            assert!(s.release_to_day(t, false));
+            settle(&mut s, &mut t);
+            assert_eq!(s.at(), (5 + to) as f32, "{dx} px");
+        }
+        // Past the last one, and after a press that caught it on its way.
+        let (mut s, mut t) = strip();
+        s.jump(19);
+        drag(&mut s, &mut t, -300.0, 10);
+        s.release_to_day(t, false);
+        settle(&mut s, &mut t);
+        assert_eq!(s.at(), 19.0);
+        s.glide(15, t);
+        for _ in 0..8 {
+            t += ms(16);
+            s.tick(t, false);
+        }
+        s.press((900.0, 300.0), 0.0, t);
+        assert!(s.release_to_day(t, false), "the catch plays nothing");
+        settle(&mut s, &mut t);
+        assert_eq!(s.at(), s.at().round());
+        // A click at rest is one, and moves nothing.
+        s.press((900.0, 300.0), 0.0, t);
+        assert!(!s.release_to_day(t, false));
+        assert!(!s.tick(t, false));
+        // Reduced motion: there at once.
+        drag(&mut s, &mut t, -200.0, 16);
+        let from = s.at();
+        s.release_to_day(t, true);
+        assert!(!s.tick(t + ms(16), true));
+        assert!(s.at() == s.at().round() && s.at() != from);
     }
 
     #[test]

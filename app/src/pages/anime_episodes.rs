@@ -26,8 +26,8 @@ use seiton_ui::button::icon_button;
 use seiton_ui::clip;
 use seiton_ui::dialog::text_tooltip;
 use seiton_ui::episode::{
-    EpisodeAction, EpisodeArt, EpisodeCardModel, EpisodeCardSlots, GAP_X, GAP_Y, card_width,
-    columns_for, episode_card, flash_ring, sync_color,
+    EpisodeArt, EpisodeCardModel, EpisodeCardSlots, GAP_X, GAP_Y, card_width, columns_for,
+    episode_card, flash_ring, sync_color,
 };
 use seiton_ui::frost::frosted;
 use seiton_ui::hover::{hover_amount, hover_listener};
@@ -43,7 +43,7 @@ use super::anime::{AnimePage, AnimePageEvent};
 use super::menu_items::join_sections;
 use super::releases::{EpisodeRef, Place, episode_label, in_view, releases_button, track};
 use super::schedule::strip::{SPRING, step_critical_spring};
-use crate::episode_downloads::EpisodeDownload;
+use crate::episode_downloads::{EpisodeClick, EpisodeDownload, EpisodeOffer};
 use crate::state::AppState;
 use crate::stills::{EpisodeImage, episode_image};
 
@@ -375,7 +375,7 @@ struct CardMenu {
 }
 
 /// Episode `n` for its releases card.
-fn episode_ref(anime: &Anime, n: u32) -> EpisodeRef {
+pub(super) fn episode_ref(anime: &Anime, n: u32) -> EpisodeRef {
     EpisodeRef {
         id: anime.id,
         n,
@@ -779,13 +779,11 @@ impl AnimePage {
         let file = facts.has_file(n);
         let away = facts.away.binary_search(&n).is_ok();
         let resume = self.state.read(cx).resume_position(id, n);
-        let download = (!file && !away)
-            .then(|| self.state.read(cx).episode_download(id, n))
-            .flatten();
-        let needs_pick = !file
-            && !away
-            && !download.as_ref().is_some_and(EpisodeDownload::is_download)
-            && self.state.read(cx).torrent.needs_pick(id, n);
+        let offer = self
+            .state
+            .read(cx)
+            .episode_offer(id, n, file, away, upcoming);
+        let click = offer.click;
         let sync = if facts.in_list {
             episode_sync(facts.queued.as_ref(), n)
         } else {
@@ -797,8 +795,7 @@ impl AnimePage {
         } else {
             hover_amount(&key, window, cx)
         };
-        let model =
-            self.episode_card_model(facts, look, i, n, resume, download.as_ref(), hover, cx);
+        let model = self.episode_card_model(facts, look, i, n, resume, &offer, hover, cx);
         let place = Place::default();
         let of = episode_ref(facts.anime, n);
         // On disk or on a disconnected drive there is nothing to fetch: right click has Releases.
@@ -816,9 +813,7 @@ impl AnimePage {
         };
         let has_menu = has_card_menu(file, facts.in_list, !upcoming, facts.has_folder);
         let resume_at = self.state.read(cx).resumes_at(id, n);
-        let tip = card_tip(facts, n, resume_at, download.as_ref());
-        // What is on a disconnected drive is not downloaded again by a click.
-        let downloads = !away && (!upcoming || download.is_some());
+        let tip = card_tip(facts, n, resume_at, offer.download.as_ref());
         let pick_of = of.clone();
         let pick_place = place.clone();
         let card = div()
@@ -831,17 +826,21 @@ impl AnimePage {
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.episode_menu = None;
                         this.episode_flash = None;
-                        if file {
-                            this.state.update(cx, |s, cx| s.play_episode(id, n, cx));
-                        } else if needs_pick {
-                            cx.emit(AnimePageEvent::Releases(pick_of.clone(), pick_place.get()));
-                        } else if downloads {
-                            this.state
-                                .update(cx, |s, cx| s.click_download(id, n, None, cx));
-                        } else {
-                            // A new key per click restarts the animation.
-                            let key = this.episode_shake.map_or(0, |(_, k)| k + 1);
-                            this.episode_shake = Some((n, key));
+                        match click {
+                            EpisodeClick::Play => {
+                                this.state.update(cx, |s, cx| s.play_episode(id, n, cx));
+                            }
+                            EpisodeClick::Pick => {
+                                cx.emit(AnimePageEvent::Releases(pick_of.clone(), pick_place.get()))
+                            }
+                            EpisodeClick::Download => this
+                                .state
+                                .update(cx, |s, cx| s.click_download(id, n, None, cx)),
+                            EpisodeClick::Nothing => {
+                                // A new key per click restarts the animation.
+                                let key = this.episode_shake.map_or(0, |(_, k)| k + 1);
+                                this.episode_shake = Some((n, key));
+                            }
                         }
                         cx.notify();
                     }))
@@ -876,7 +875,7 @@ impl AnimePage {
         i: usize,
         n: u32,
         resume: Option<seiton_store::EpisodePosition>,
-        download: Option<&EpisodeDownload>,
+        offer: &EpisodeOffer,
         hover: f32,
         cx: &mut Context<Self>,
     ) -> EpisodeCardModel {
@@ -930,18 +929,10 @@ impl AnimePage {
                 !upcoming,
                 file || facts.away.contains(&n),
             ),
-            action: if file {
-                EpisodeAction::Play
-            } else if let Some(d) = download {
-                d.action()
-            } else if upcoming {
-                EpisodeAction::NotAired
-            } else {
-                EpisodeAction::Download
-            },
+            action: offer.action,
             // What is on a disconnected drive has nothing to press.
             ringless: !file && facts.away.contains(&n),
-            progress: match download {
+            progress: match &offer.download {
                 Some(d) => d.progress(),
                 None if watched => Some(1.0),
                 None => resume.map(|p| p.fraction()),
@@ -1734,7 +1725,7 @@ fn card_tip(
 }
 
 /// A card's caption: when it airs, or the date it aired.
-fn episode_caption(aired: Airing, date: Option<FuzzyDate>) -> String {
+pub(super) fn episode_caption(aired: Airing, date: Option<FuzzyDate>) -> String {
     match aired {
         Airing::Upcoming { at: Some(at) } => {
             format!("Airs {}", format_relative_time(at, AppState::now(), ""))

@@ -448,7 +448,7 @@ impl AppState {
             done,
         }));
         self.now.started = Some(path.clone());
-        self.now.countdown.stop();
+        self.now.countdown.reset();
         cx.spawn(async move |this, cx| {
             let running = taken.await == Ok(true);
             let opened = if running {

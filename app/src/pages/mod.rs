@@ -321,7 +321,7 @@ impl Shell {
         if page == Page::Schedule {
             return self.schedule_view(cx);
         }
-        // Now Playing draws its own hero with the cover, playback and list update.
+        // Now Playing is its carousel, over the whole page (NP-01).
         if let Page::NowPlaying = page {
             return self.now_playing_view(cx);
         }
@@ -399,7 +399,8 @@ impl Shell {
             Page::Schedule => self.schedule.update(cx, |p, cx| p.opened(cx)),
             Page::Statistics | Page::History => {}
             Page::Browse => self.collections.update(cx, |p, cx| p.browse_opened(cx)),
-            Page::Library | Page::NowPlaying => {}
+            Page::Library => {}
+            Page::NowPlaying => self.now_playing.update(cx, |p, cx| p.opened(cx)),
             Page::Torrents => self.torrents.update(cx, |t, cx| t.torrents_page_opened(cx)),
             Page::Anime(id) => self.anime_page_opened(id, window, cx),
             Page::Settings => self.load_settings_fields(window, cx),

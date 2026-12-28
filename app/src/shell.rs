@@ -242,6 +242,10 @@ impl Shell {
                         .anime
                         .read(cx)
                         .visible_episode_anchor(ev.id, ev.episode),
+                    crate::nav::Page::NowPlaying => this
+                        .now_playing
+                        .read(cx)
+                        .visible_episode_anchor(ev.id, ev.episode),
                     _ => None,
                 };
                 if let Some((of, at)) = anchor {

@@ -4,8 +4,8 @@
 
 use crate::typography::ui_size;
 use gpui::{
-    Div, Hsla, InteractiveElement as _, IntoElement as _, ParentElement as _, SharedString,
-    Styled as _, div, prelude::FluentBuilder as _, px,
+    Div, Hsla, InteractiveElement as _, IntoElement, ParentElement as _, SharedString, Styled as _,
+    div, prelude::FluentBuilder as _, px,
 };
 
 use crate::clip::{even_fill, inner_radius, rounded_segment, segment_corners};
@@ -112,9 +112,25 @@ pub fn icon_button(theme: &Theme, glyph: Icon, enabled: bool) -> Div {
 /// row, so hovering the button keeps the parent hovered instead of hiding controls shown on
 /// hover. Callers stop click propagation when the parent also handles clicks.
 pub fn icon_button_inline(theme: &Theme, glyph: Icon, enabled: bool) -> Div {
+    icon_plate(theme, icon(glyph), enabled).size(px(24.0))
+}
+
+/// [`icon_button`] of `size` px with an icon of `glyph_size`, such as the player controls.
+pub fn icon_button_sized(
+    theme: &Theme,
+    glyph: Icon,
+    enabled: bool,
+    size: f32,
+    glyph_size: f32,
+) -> Div {
+    icon_plate(theme, icon(glyph).size(px(glyph_size)), enabled)
+        .size(px(size))
+        .occlude()
+}
+
+fn icon_plate(theme: &Theme, glyph: impl IntoElement, enabled: bool) -> Div {
     let (muted, text) = (theme.text_muted, theme.text);
     div()
-        .size(px(24.0))
         .flex_none()
         .flex()
         .items_center()
@@ -122,7 +138,7 @@ pub fn icon_button_inline(theme: &Theme, glyph: Icon, enabled: bool) -> Div {
         .rounded(px(layout::CONTROL_RADIUS))
         // The glyph takes the text colour from here, so the hover below brightens it (#348).
         .text_color(muted)
-        .child(icon(glyph))
+        .child(glyph)
         .when(enabled, |el| {
             crate::focus::control(el, theme)
                 .cursor_pointer()

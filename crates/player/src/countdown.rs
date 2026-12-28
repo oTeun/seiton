@@ -1,16 +1,26 @@
 //! The countdown to the next episode on the Now Playing page (NP-01). Pure: the owner tells it
 //! what goes on around it and runs the clock.
 //!
-//! It runs once per episode that played to its end, while its owner looks at the page. Anything
-//! else ends it for good: rather no countdown than an episode nobody asked for.
+//! It runs once per episode that was watched, while its owner looks at the page. Anything else
+//! ends it for good: rather no countdown than an episode nobody asked for.
 
 use std::time::{Duration, Instant};
+
+use crate::mpv::Stop;
+use crate::session::Phase;
 
 /// How long the next episode takes to start.
 pub const LENGTH: Duration = Duration::from_secs(10);
 /// How long Seiton's window may take to become the active one: at the end of an episode that is
 /// still mpv's.
-const FOCUS_GRACE: Duration = Duration::from_secs(3);
+pub const FOCUS_GRACE: Duration = Duration::from_secs(3);
+
+/// Whether an episode counts as watched: its update was made, or it is past `percent`. What
+/// became of the update (cancelled, off, not on the list) makes no difference.
+pub fn watched(phase: Phase, percent: u8, position: Option<(f64, f64)>) -> bool {
+    phase == Phase::Committed
+        || position.is_some_and(|(at, duration)| at / duration * 100.0 >= f64::from(percent))
+}
 
 /// What the countdown depends on.
 #[derive(Clone, Copy, Debug)]
@@ -28,7 +38,7 @@ pub struct Around {
 enum State {
     #[default]
     Off,
-    /// The episode ended; `found`: the next one's file is there.
+    /// The episode is over; `found`: the next one's file is there.
     Ended {
         at: Instant,
         found: bool,
@@ -41,20 +51,31 @@ enum State {
 #[derive(Clone, Debug, Default)]
 pub struct Countdown {
     state: State,
+    /// It was stopped, and what comes next of the same file starts no other.
+    over: bool,
     /// Tells a check or clock of an earlier countdown apart.
     run: u64,
 }
 
 impl Countdown {
-    /// The episode played to its end. It counts once [`Self::found`] is called with the run this
-    /// returns.
-    pub fn ended(&mut self, now: Instant) -> u64 {
+    /// The open episode is over, `watched` or not. At its end, or closed by its viewer who skips
+    /// the outro, the next one may count down once [`Self::found`] is called with the run this
+    /// returns. `None`: nothing new to look for.
+    pub fn finished(&mut self, how: Stop, watched: bool, now: Instant) -> Option<u64> {
+        if how == Stop::Other || !watched {
+            self.stop();
+            return None;
+        }
+        // Closing the player at the end of its file changes nothing about a countdown that runs.
+        if self.over || matches!(self.state, State::Running { .. }) {
+            return None;
+        }
         self.run += 1;
         self.state = State::Ended {
             at: now,
             found: false,
         };
-        self.run
+        Some(self.run)
     }
 
     /// The file of the next episode exists.
@@ -67,6 +88,13 @@ impl Countdown {
     }
 
     pub fn stop(&mut self) {
+        self.over |= self.is_on();
+        self.state = State::Off;
+    }
+
+    /// Another file, or back from the end of this one: a new chance.
+    pub fn reset(&mut self) {
+        self.over = false;
         self.state = State::Off;
     }
 
@@ -81,12 +109,15 @@ impl Countdown {
             self.stop();
         }
         match self.state {
-            State::Ended { at, .. } if now.duration_since(at) > FOCUS_GRACE => self.stop(),
+            State::Ended { at, .. } if now.duration_since(at) > FOCUS_GRACE => {
+                self.state = State::Off
+            }
             State::Ended { found: true, .. } if around.window_active => {
                 self.state = State::Running { since: now };
                 return Some(self.run);
             }
-            State::Running { .. } if !around.window_active => self.stop(),
+            // Off to the player, maybe to close it.
+            State::Running { .. } if !around.window_active => self.state = State::Off,
             _ => {}
         }
         None
@@ -135,7 +166,7 @@ mod tests {
     /// Ended at the returned time, with the next file there.
     fn ended() -> (Countdown, Instant) {
         let (mut c, t) = (Countdown::default(), Instant::now());
-        let run = c.ended(t);
+        let run = c.finished(Stop::End, true, t).unwrap();
         c.found(run);
         (c, t)
     }
@@ -161,11 +192,11 @@ mod tests {
         let mut c = Countdown::default();
         assert_eq!(c.follow(LOOKING, t), None);
         assert!(!c.is_on());
-        let first = c.ended(t);
+        let first = c.finished(Stop::End, true, t).unwrap();
         assert_eq!(c.follow(LOOKING, t), None);
         assert_eq!(c.progress(t), None);
         // The answer about the episode before this one says nothing.
-        c.ended(t);
+        c.finished(Stop::End, true, t);
         c.found(first);
         assert_eq!(c.follow(LOOKING, t), None);
     }
@@ -229,9 +260,80 @@ mod tests {
     fn a_clock_of_an_earlier_countdown_starts_nothing() {
         let (mut c, t) = ended();
         let first = c.follow(LOOKING, t).unwrap();
-        let run = c.ended(t + secs(5.0));
+        c.reset();
+        let run = c.finished(Stop::End, true, t + secs(5.0)).unwrap();
         c.found(run);
         let second = c.follow(LOOKING, t + secs(5.0)).unwrap();
         assert!(!c.runs(first) && c.runs(second));
+    }
+
+    /// "90%, I close the player myself because I'm not watching the outro."
+    #[test]
+    fn closing_the_player_after_the_update_point_counts_like_the_end() {
+        for how in [Stop::End, Stop::Quit] {
+            let (mut c, t) = (Countdown::default(), Instant::now());
+            let run = c.finished(how, true, t).unwrap();
+            c.found(run);
+            assert_eq!(c.follow(LOOKING, t), Some(run), "{how:?}");
+        }
+        // Before the point, or not closed by anyone: replaced, failed.
+        for (how, watched) in [
+            (Stop::Quit, false),
+            (Stop::End, false),
+            (Stop::Other, true),
+            (Stop::Other, false),
+        ] {
+            let (mut c, t) = (Countdown::default(), Instant::now());
+            assert_eq!(c.finished(how, watched, t), None, "{how:?}");
+            assert!(!c.is_on(), "{how:?}");
+        }
+    }
+
+    #[test]
+    fn the_update_point_is_the_same_whatever_became_of_the_update() {
+        let at = |percent: f64| Some((14.4 * percent, 1440.0));
+        for phase in [
+            Phase::Idle,
+            Phase::Watching { percent: 90 },
+            Phase::Cancelled,
+            Phase::Denied(crate::DenyReason::OutsideLibrary),
+            Phase::Confirming { due: true },
+        ] {
+            assert!(watched(phase, 85, at(90.0)), "{phase:?}");
+            assert!(!watched(phase, 85, at(80.0)), "{phase:?}");
+            assert!(!watched(phase, 85, None), "{phase:?}");
+        }
+        // "Update now" early on.
+        assert!(watched(Phase::Committed, 85, at(20.0)));
+    }
+
+    /// `keep-open`: the player stands at the end until it is closed.
+    #[test]
+    fn closing_the_player_at_the_end_neither_stops_nor_repeats_it() {
+        let (mut c, t) = ended();
+        let run = c.follow(LOOKING, t).unwrap();
+        assert_eq!(c.finished(Stop::Quit, true, t + secs(4.0)), None);
+        assert!(c.runs(run));
+        assert_eq!(c.seconds_left(t + secs(4.0)), Some(6));
+
+        // Stopped by hand: closing the player is no change of mind.
+        c.stop();
+        assert_eq!(c.finished(Stop::Quit, true, t + secs(5.0)), None);
+        assert_eq!(c.follow(LOOKING, t + secs(5.0)), None);
+        // The next file is.
+        c.reset();
+        assert!(c.finished(Stop::Quit, true, t + secs(9.0)).is_some());
+
+        // Nobody looked at the end: closing it later is the end.
+        let behind = Around {
+            window_active: false,
+            ..LOOKING
+        };
+        let (mut c, t) = ended();
+        c.follow(behind, t + secs(4.0));
+        assert!(!c.is_on());
+        let run = c.finished(Stop::Quit, true, t + secs(60.0)).unwrap();
+        c.found(run);
+        assert!(c.follow(LOOKING, t + secs(60.0)).is_some());
     }
 }

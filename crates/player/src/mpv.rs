@@ -123,13 +123,21 @@ pub enum PlayerEvent {
     Paused(bool),
     /// Whether an open file stands at its end: mpv with `keep-open` does not close it there.
     AtEnd(bool),
-    /// Nothing is playing any more (file ended, idle, stopped). `ended`: it played to its end,
-    /// rather than being closed or replaced.
-    Stopped {
-        ended: bool,
-    },
+    /// Nothing is playing any more.
+    Stopped(Stop),
     /// The player closed or the connection dropped.
     Disconnected,
+}
+
+/// How a file stopped playing.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Stop {
+    /// It played to its end.
+    End,
+    /// The player was told to quit: its window closed, `q`, or Seiton asked.
+    Quit,
+    /// Replaced, stopped or failed.
+    Other,
 }
 
 /// Accumulated player state; [`MpvState::apply`] turns one IPC message into events.
@@ -154,9 +162,13 @@ impl MpvState {
             Some("property-change") => {}
             // Comes before the `path` that is gone: the reason is not lost (mpv 0.40).
             Some("end-file") => {
-                return self.stop(v.get("reason").and_then(Value::as_str) == Some("eof"));
+                return self.stop(match v.get("reason").and_then(Value::as_str) {
+                    Some("eof") => Stop::End,
+                    Some("quit") => Stop::Quit,
+                    _ => Stop::Other,
+                });
             }
-            Some("idle") => return self.stop(false),
+            Some("idle") => return self.stop(Stop::Other),
             _ => return Vec::new(),
         }
         let data = v.get("data").cloned().unwrap_or(Value::Null);
@@ -172,7 +184,7 @@ impl MpvState {
                 self.at_end = false;
                 match &self.path {
                     Some(_) => vec![self.media_changed()],
-                    None => self.stop(false),
+                    None => self.stop(Stop::Other),
                 }
             }
             "media-title" => {
@@ -207,7 +219,7 @@ impl MpvState {
             "idle-active" => {
                 self.idle = data.as_bool().unwrap_or(false);
                 if self.idle {
-                    self.stop(false)
+                    self.stop(Stop::Other)
                 } else {
                     Vec::new()
                 }
@@ -241,7 +253,7 @@ impl MpvState {
         }
     }
 
-    fn stop(&mut self, ended: bool) -> Vec<PlayerEvent> {
+    fn stop(&mut self, how: Stop) -> Vec<PlayerEvent> {
         let was_playing = self.path.is_some() || self.title.is_some();
         self.path = None;
         self.title = None;
@@ -249,7 +261,7 @@ impl MpvState {
         self.duration = None;
         self.at_end = false;
         if was_playing {
-            vec![PlayerEvent::Stopped { ended }]
+            vec![PlayerEvent::Stopped(how)]
         } else {
             Vec::new()
         }
@@ -587,7 +599,7 @@ mod tests {
         );
         assert_eq!(
             s.apply(r#"{"event":"end-file","reason":"eof"}"#),
-            vec![PlayerEvent::Stopped { ended: true }]
+            vec![PlayerEvent::Stopped(Stop::End)]
         );
         assert!(s.apply(r#"{"event":"end-file"}"#).is_empty(), "stops once");
     }
@@ -595,11 +607,16 @@ mod tests {
     /// The messages of a real mpv 0.40: only a file that ran out has ended.
     #[test]
     fn tells_the_end_of_a_file_from_closing_it() {
-        for reason in ["quit", "stop", "error", "redirect"] {
+        for (reason, how) in [
+            ("quit", Stop::Quit),
+            ("stop", Stop::Other),
+            ("error", Stop::Other),
+            ("redirect", Stop::Other),
+        ] {
             let mut s = MpvState::default();
             s.apply(&change("path", json!("/1.mkv")));
             let end = json!({"event": "end-file", "reason": reason}).to_string();
-            assert_eq!(s.apply(&end), vec![PlayerEvent::Stopped { ended: false }]);
+            assert_eq!(s.apply(&end), vec![PlayerEvent::Stopped(how)]);
         }
         // `keep-open`: the file stays, and seeking back takes it from its end.
         let mut s = MpvState::default();
@@ -616,7 +633,7 @@ mod tests {
         s.apply(&change("eof-reached", json!(true)));
         assert_eq!(
             s.apply(r#"{"event":"end-file","reason":"quit"}"#),
-            vec![PlayerEvent::Stopped { ended: false }]
+            vec![PlayerEvent::Stopped(Stop::Quit)]
         );
         assert!(s.apply(&change("path", Value::Null)).is_empty());
         assert!(s.apply(&change("eof-reached", Value::Null)).is_empty());
@@ -634,7 +651,7 @@ mod tests {
         );
         assert_eq!(
             s.apply(&change("idle-active", json!(true))),
-            vec![PlayerEvent::Stopped { ended: false }]
+            vec![PlayerEvent::Stopped(Stop::Other)]
         );
     }
 

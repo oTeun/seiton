@@ -3247,6 +3247,7 @@ impl Shell {
             crate::nav::Page::Anime(_) if matches!(step, Step::Left | Step::Right) => {
                 self.anime.update(cx, |p, cx| p.episode_key(step, cx));
             }
+            crate::nav::Page::NowPlaying => self.now_playing.update(cx, |p, cx| p.key(step, cx)),
             _ => self.step_focus(step, false, cx),
         }
     }

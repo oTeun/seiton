@@ -197,7 +197,7 @@ pub(super) fn format_running(download_speed: u64, eta: Option<i64>) -> SharedStr
 }
 
 /// Countdown for a queued retry backoff: `"Retry in 9m"`.
-pub(super) fn format_retry_in(next_at: i64, now: i64) -> SharedString {
+pub(in crate::pages) fn format_retry_in(next_at: i64, now: i64) -> SharedString {
     let secs = (next_at - now).max(60);
     if secs >= 3600 {
         let h = secs / 3600;

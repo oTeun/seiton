@@ -5,6 +5,8 @@ use crate::db::{Store, opt};
 use crate::error::Result;
 use rusqlite::{Row, params};
 use seiton_core::AnimeId;
+use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, BTreeSet};
 
 // ---- search -----------------------------------------------------------------------------
 
@@ -22,6 +24,44 @@ pub struct AiringRow {
     pub episode: u32,
     /// Unix seconds.
     pub airing_at: i64,
+}
+
+/// What was asked of one stretch of the past (`Store::airing_past`).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PastAiring {
+    /// Fetched up to here (unix seconds).
+    pub until: i64,
+    /// The anime it was fetched for.
+    pub ids: BTreeSet<u32>,
+}
+
+/// kv key: when the schedule was last refreshed.
+pub(crate) const AIRING_FETCHED_KEY: &str = "schedule.fetched_at";
+/// kv key: the stretches of the past that were fetched, as JSON.
+pub(crate) const AIRING_PAST_KEY: &str = "schedule.past";
+
+const KV_PUT: &str = "INSERT INTO kv(key, value) VALUES (?1, ?2)
+     ON CONFLICT(key) DO UPDATE SET value = excluded.value";
+
+fn put_airing(tx: &rusqlite::Transaction, rows: &[AiringRow], now: i64) -> Result<()> {
+    let mut st = tx.prepare(
+        "INSERT OR REPLACE INTO airing(anime_id, episode, airing_at, fetched_at)
+         VALUES (?1,?2,?3,?4)",
+    )?;
+    for r in rows {
+        st.execute(params![r.anime_id.0, r.episode, r.airing_at, now])?;
+    }
+    Ok(())
+}
+
+/// Forget what is cached of `ids` in `[from, to)`: the rows that replace it follow.
+fn drop_airing(tx: &rusqlite::Transaction, ids: &[AnimeId], from: i64, to: i64) -> Result<()> {
+    let mut st = tx
+        .prepare("DELETE FROM airing WHERE anime_id = ?1 AND airing_at >= ?2 AND airing_at < ?3")?;
+    for id in ids {
+        st.execute(params![id.0, from, to])?;
+    }
+    Ok(())
 }
 
 // ---- mapping ----------------------------------------------------------------------------
@@ -197,19 +237,59 @@ impl Store {
     }
 
     // airing
-    /// Replace the whole cached schedule.
-    pub fn airing_replace(&self, rows: &[AiringRow], now: i64) -> Result<()> {
+    /// A refresh of the schedule from `from` on, for the anime `ids`: it replaces what is ahead,
+    /// and what `ids` had since `from`. Older rows stay: past air times hardly change.
+    pub fn airing_refresh(
+        &self,
+        rows: &[AiringRow],
+        ids: &[AnimeId],
+        from: i64,
+        now: i64,
+    ) -> Result<()> {
         self.write(|tx| {
-            tx.execute("DELETE FROM airing", [])?;
-            let mut st = tx.prepare(
-                "INSERT OR REPLACE INTO airing(anime_id, episode, airing_at, fetched_at)
-                 VALUES (?1,?2,?3,?4)",
-            )?;
-            for r in rows {
-                st.execute(params![r.anime_id.0, r.episode, r.airing_at, now])?;
-            }
+            tx.execute("DELETE FROM airing WHERE airing_at >= ?1", [now])?;
+            drop_airing(tx, ids, from, now)?;
+            put_airing(tx, rows, now)?;
+            tx.execute(KV_PUT, (AIRING_FETCHED_KEY, now.to_string()))?;
             Ok(())
         })
+    }
+
+    /// Older rows of `ids`, fetched for `[from, until)`: the start of stretch `block` of the past.
+    pub fn airing_add_past(
+        &self,
+        rows: &[AiringRow],
+        ids: &[AnimeId],
+        block: i64,
+        from: i64,
+        until: i64,
+    ) -> Result<()> {
+        let mut past = self.airing_past()?;
+        let had = past.entry(block).or_default();
+        let asked: BTreeSet<u32> = ids.iter().map(|id| id.0).collect();
+        *had = if had.ids.is_subset(&asked) {
+            PastAiring { until, ids: asked }
+        } else {
+            PastAiring {
+                until: had.until.min(until),
+                ids: &had.ids | &asked,
+            }
+        };
+        let past = serde_json::to_string(&past)?;
+        self.write(|tx| {
+            drop_airing(tx, ids, from, until)?;
+            put_airing(tx, rows, until)?;
+            tx.execute(KV_PUT, (AIRING_PAST_KEY, past))?;
+            Ok(())
+        })
+    }
+
+    /// The stretches of the past that were fetched, by number.
+    pub fn airing_past(&self) -> Result<BTreeMap<i64, PastAiring>> {
+        Ok(self
+            .kv_get(AIRING_PAST_KEY)?
+            .and_then(|v| serde_json::from_str(&v).ok())
+            .unwrap_or_default())
     }
 
     /// Rows with `from <= airing_at < to`, soonest first.
@@ -230,8 +310,12 @@ impl Store {
         })
     }
 
-    /// When the schedule was last refreshed (None if never).
+    /// When the schedule was last refreshed (None if never). Loading older days does not count.
     pub fn airing_fetched_at(&self) -> Result<Option<i64>> {
+        if let Some(at) = self.kv_get(AIRING_FETCHED_KEY)? {
+            return Ok(at.parse().ok());
+        }
+        // Cached by a version without the key.
         self.read(|c| Ok(c.query_row("SELECT MAX(fetched_at) FROM airing", [], |r| r.get(0))?))
     }
 

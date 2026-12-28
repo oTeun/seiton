@@ -4,19 +4,23 @@
 
 use crate::engine::SyncService;
 use crate::events::{Activity, Result, SyncError, SyncEvent};
+use crate::past::{block_range, can_air, in_past, past_missing, past_until};
 use futures_util::future::{self, try_join_all};
 use futures_util::stream::{self, StreamExt};
 use seiton_anilist::{AiringQuery, MediaDetails, SearchParams};
-use seiton_core::{AiringStatus, Anime, AnimeId, FuzzyDate, ListStatus};
+use seiton_core::{AiringStatus, Anime, AnimeId, FuzzyDate, ListEntry, ListStatus};
 use seiton_mapping::{AnimeMapping, MappingError};
 use seiton_store::{AiringRow, is_stale};
+use std::collections::{HashMap, HashSet};
 
 const DAY: i64 = 86_400;
-/// Schedule window cached for the list: last week through the next three weeks.
+/// What a refresh of the list's schedule fetches: last week through the next three weeks.
 pub const SCHEDULE_PAST_SECS: i64 = 7 * DAY;
 pub const SCHEDULE_FUTURE_SECS: i64 = 21 * DAY;
 const SCHEDULE_MAX_PAGES: u32 = 20;
 const SCHEDULE_IDS_PER_QUERY: usize = 100;
+/// Fewer for the past: 13 weeks of these fit in the pages of one query.
+const PAST_IDS_PER_QUERY: usize = 50;
 /// A mapping with an episode airing this close to today (either way) is still changing.
 const MAPPING_LIVE_DAYS: i64 = 14;
 /// Requests of one kind a library scan's [`SyncService::fetch_missing`] keeps in flight.
@@ -316,8 +320,8 @@ impl SyncService {
         Ok(n)
     }
 
-    /// Refresh the cached schedule of the list's Watching/Planning/Rewatching entries when
-    /// stale (or `force`). Returns whether it was refreshed. Offline: keeps the cache (the page
+    /// Refresh the cached schedule of the list's Watching/Planning/Rewatching entries, and of
+    /// what was just finished, when stale (or `force`). Returns whether it was refreshed. Offline: keeps the cache (the page
     /// shows it with an "as of" stamp from `Store::airing_fetched_at`).
     pub async fn refresh_schedule(&self, force: bool) -> Result<bool> {
         let store = self.store();
@@ -330,26 +334,94 @@ impl SyncService {
         if !self.is_online() {
             return Ok(false);
         }
-        let ids: Vec<AnimeId> = store
-            .list_entries()?
-            .into_iter()
+        let (from, to) = (now - SCHEDULE_PAST_SECS, now + SCHEDULE_FUTURE_SECS);
+        let (list, animes) = self.schedule_list()?;
+        let finished = |e: &ListEntry| e.status == ListStatus::Completed;
+        let asked: Vec<&ListEntry> = list
+            .iter()
+            // Of a finished show only what already aired is on the Schedule.
             .filter(|e| {
-                !e.pending_delete
-                    && matches!(
-                        e.status,
-                        ListStatus::Current | ListStatus::Planning | ListStatus::Repeating
-                    )
+                can_air(
+                    animes.get(&e.anime_id),
+                    from,
+                    if finished(e) { now } else { to },
+                )
             })
+            .collect();
+        let ids: Vec<AnimeId> = asked.iter().map(|e| e.anime_id).collect();
+        let done: HashSet<AnimeId> = asked
+            .iter()
+            .filter(|e| finished(e))
             .map(|e| e.anime_id)
             .collect();
         self.emit(SyncEvent::Activity(Activity::Refreshing));
+        let rows = self.airing_rows(&ids, SCHEDULE_IDS_PER_QUERY, from, to);
+        let rows = match rows.await {
+            Ok(rows) => rows,
+            Err(e) => {
+                self.emit(SyncEvent::Activity(Activity::Idle));
+                return Err(e);
+            }
+        };
+        let ahead = |r: &AiringRow| r.airing_at >= now;
+        let rows: Vec<AiringRow> = rows
+            .into_iter()
+            .filter(|r| !(ahead(r) && done.contains(&r.anime_id)))
+            .collect();
+        store.airing_refresh(&rows, &ids, from, now)?;
+        self.emit(SyncEvent::ScheduleUpdated);
+        self.emit(SyncEvent::Activity(Activity::Idle));
+        Ok(true)
+    }
+
+    /// Load a stretch of the Schedule's past ([`past_block`](crate::past_block)) for the anime it
+    /// was not fetched for yet (#435). It is kept, and says nothing about how fresh the schedule
+    /// is. No event: who asked reads the cache again.
+    pub async fn load_past_schedule(&self, block: i64) -> Result<()> {
+        let store = self.store();
+        let until = past_until(store.airing_fetched_at()?, self.now());
+        let (list, animes) = self.schedule_list()?;
+        let list = list
+            .iter()
+            .map(|e| (e.anime_id, e.status, animes.get(&e.anime_id)));
+        let ids = past_missing(&store.airing_past()?, block, until, list);
+        if ids.is_empty() {
+            return Ok(());
+        }
+        let (from, end) = block_range(block);
+        let until = end.min(until);
+        let rows = self
+            .airing_rows(&ids, PAST_IDS_PER_QUERY, from, until)
+            .await?;
+        store.airing_add_past(&rows, &ids, block, from, until)?;
+        Ok(())
+    }
+
+    /// The entries the Schedule has episodes of, and what is cached of their anime.
+    fn schedule_list(&self) -> Result<(Vec<ListEntry>, HashMap<AnimeId, Anime>)> {
+        let store = self.store();
+        let mut list = store.list_entries()?;
+        list.retain(|e| !e.pending_delete && in_past(e.status));
+        let ids: Vec<AnimeId> = list.iter().map(|e| e.anime_id).collect();
+        let animes = store.get_animes(&ids)?;
+        Ok((list, animes.into_iter().map(|a| (a.id, a)).collect()))
+    }
+
+    /// The air times of `ids` from `from` to `to`, `per_query` anime in a request.
+    async fn airing_rows(
+        &self,
+        ids: &[AnimeId],
+        per_query: usize,
+        from: i64,
+        to: i64,
+    ) -> Result<Vec<AiringRow>> {
         // The chunks do not depend on each other: send them together (the client's rate
         // limiter still paces them) and stop at the first failure.
-        let chunks = ids.chunks(SCHEDULE_IDS_PER_QUERY).map(|chunk| {
+        let chunks = ids.chunks(per_query).map(|chunk| {
             let q = AiringQuery {
                 media_ids: chunk.to_vec(),
-                from: Some(now - SCHEDULE_PAST_SECS),
-                to: Some(now + SCHEDULE_FUTURE_SECS),
+                from: Some(from),
+                to: Some(to),
                 ..Default::default()
             };
             self.inner.api.airing_schedule_all(q, SCHEDULE_MAX_PAGES)
@@ -358,14 +430,13 @@ impl SyncService {
             Ok(entries) => entries,
             Err(e) => {
                 self.note_error(&e);
-                self.emit(SyncEvent::Activity(Activity::Idle));
                 return Err(e.into());
             }
         };
         if !entries.is_empty() {
             self.note_success();
         }
-        let rows: Vec<AiringRow> = entries
+        Ok(entries
             .into_iter()
             .flatten()
             .map(|e| AiringRow {
@@ -373,11 +444,7 @@ impl SyncService {
                 episode: e.episode,
                 airing_at: e.airing_at,
             })
-            .collect();
-        store.airing_replace(&rows, now)?;
-        self.emit(SyncEvent::ScheduleUpdated);
-        self.emit(SyncEvent::Activity(Activity::Idle));
-        Ok(true)
+            .collect())
     }
 
     /// Every airing anime in a window (AIR-02 "show all"); media not cached yet are stored for

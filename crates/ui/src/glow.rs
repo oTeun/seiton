@@ -481,6 +481,19 @@ pub fn paint_sidebar_bleed(
     out
 }
 
+/// An RGBA texture with one texel more on every side, which repeats the texel next to it.
+pub fn repeat_border(px: &[u8], width: u32, height: u32) -> (Vec<u8>, u32, u32) {
+    let (w, h) = (width as usize, height as usize);
+    let mut out = Vec::with_capacity((w + 2) * (h + 2) * 4);
+    for y in 0..h + 2 {
+        let row = &px[y.saturating_sub(1).min(h - 1) * w * 4..][..w * 4];
+        out.extend_from_slice(&row[..4]);
+        out.extend_from_slice(row);
+        out.extend_from_slice(&row[(w - 1) * 4..]);
+    }
+    (out, width + 2, height + 2)
+}
+
 /// Dot size and opacity follow the wave. Density changes the spacing, never the phase.
 pub fn grid_dot(style: &GlowStyle, fx: f32, fy: f32) -> Option<(f32, [f32; 3], f32)> {
     let hot = style.hot.map(to_linear);
@@ -715,6 +728,24 @@ mod tests {
 
     fn alpha(px: &[u8], w: u32, x: u32, y: u32) -> u8 {
         px[((y * w + x) * 4 + 3) as usize]
+    }
+
+    #[test]
+    fn a_border_repeats_the_outermost_texels() {
+        // 2 x 2 texels, each named by its alpha.
+        let px: Vec<u8> = [1, 2, 3, 4]
+            .into_iter()
+            .flat_map(|a| [0, 0, 0, a])
+            .collect();
+        let (out, w, h) = repeat_border(&px, 2, 2);
+        assert_eq!((w, h, out.len()), (4, 4, 64));
+        let rows: Vec<Vec<u8>> = (0..h)
+            .map(|y| (0..w).map(|x| alpha(&out, w, x, y)).collect())
+            .collect();
+        assert_eq!(
+            rows,
+            [[1, 1, 2, 2], [1, 1, 2, 2], [3, 3, 4, 4], [3, 3, 4, 4]]
+        );
     }
 
     #[test]

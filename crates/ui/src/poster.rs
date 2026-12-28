@@ -12,6 +12,11 @@ use crate::theme::{Theme, ink};
 /// Poster aspect ratio (width / height).
 pub const ASPECT: f32 = 2.0 / 3.0;
 
+/// The rounding of a poster's corners, for what is drawn over it.
+pub fn radius(width: f32) -> f32 {
+    (width * 0.06).clamp(4.0, 10.0)
+}
+
 /// A `width`-px wide poster (height = 1.5 x width). `source` is a cached file
 /// path or URL; `None` renders the placeholder. `id` scopes the spinner.
 pub fn poster(
@@ -20,7 +25,7 @@ pub fn poster(
     source: Option<ImageSource>,
     width: f32,
 ) -> Div {
-    let radius = px((width * 0.06).clamp(4.0, 10.0));
+    let radius = px(radius(width));
     let (faint, wash) = (theme.text_faint, ink(0.05));
     let id: ElementId = id.into();
     let frame = div()

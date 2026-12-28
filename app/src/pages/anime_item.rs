@@ -348,6 +348,7 @@ pub(crate) trait ItemHost: 'static + Sized {
         self.open_item_menu(
             ContextMenu {
                 anime: id,
+                episode: None,
                 position,
             },
             cx,

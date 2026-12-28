@@ -238,7 +238,12 @@ pub fn prepare(dirs: DataDirs, settings: &Settings) -> Result<Prepared, String> 
         Arc::new(seiton_torrent::ReqwestHttp::local()?),
         Arc::new(crate::torrent_service::AppLauncher),
         Arc::new(seiton_torrent::SystemClock),
-        crate::torrent_service::service_config(dirs.root(), settings.app.title_language, &username),
+        crate::torrent_service::service_config(
+            dirs.root(),
+            settings.app.title_language,
+            settings.content.show_adult,
+            &username,
+        ),
     )
     .map_err(|e| e.to_string())?;
     torrents.set_client_secrets(crate::torrent_service::load_secrets());

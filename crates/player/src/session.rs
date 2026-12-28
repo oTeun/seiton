@@ -101,6 +101,14 @@ pub fn decide(
     Decision::Allow
 }
 
+/// Whether writing `number` would take progress back: never for a watched episode, except in a
+/// rewatch (#431).
+pub fn goes_back(entry: Option<&ListEntry>, number: u32) -> bool {
+    entry.is_some_and(|e| {
+        !e.pending_delete && e.status != ListStatus::Repeating && number < e.progress
+    })
+}
+
 /// Session settings (SET-REC-03): the NP-09 percent trigger.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SessionConfig {
@@ -197,6 +205,14 @@ impl NowPlayingSession {
         self.evaluate()
     }
 
+    /// The list entry of the playing anime changed (#431). An update that is now due comes with
+    /// the next position.
+    pub fn redecide(&mut self, decision: Decision) {
+        if self.episode.is_some() {
+            self.decision = Some(decision);
+        }
+    }
+
     /// Unrecognized media or nothing playing.
     pub fn clear(&mut self) {
         *self = NowPlayingSession::new(self.config.clone());
@@ -209,14 +225,12 @@ impl NowPlayingSession {
         }
         let first = !self.seen_position;
         self.seen_position = true;
-        if !first && !self.percent_reached {
-            let ratio = time_pos / duration;
-            if ratio > f64::from(self.config.percent.clamp(1, 100)) / 100.0 {
-                self.percent_reached = true;
-                return self.evaluate();
-            }
+        let ratio = time_pos / duration;
+        if !first && ratio > f64::from(self.config.percent.clamp(1, 100)) / 100.0 {
+            self.percent_reached = true;
         }
-        Vec::new()
+        // Also when it was reached before: the decision can have changed since.
+        self.evaluate()
     }
 
     /// The player closed (or stopped playing this file).
@@ -494,5 +508,52 @@ mod tests {
         // A different episode starts over.
         s.start(ep(&[3], Some(12)), Decision::Allow);
         assert_eq!(s.phase(), Phase::Watching { percent: 85 });
+    }
+
+    /// #431: the list changes while the episode plays.
+    #[test]
+    fn a_changed_entry_decides_again() {
+        let at = |progress, status| {
+            let mut e = ListEntry::new(AnimeId(1));
+            (e.progress, e.status) = (progress, status);
+            e
+        };
+        let redecide = |s: &mut NowPlayingSession, e: &ListEntry| {
+            let ep = s.episode().unwrap();
+            s.redecide(decide(ep, Some(e), false, AheadPolicy::Confirm));
+        };
+        let play = |entry: &ListEntry, n: u32| {
+            let ep = ep(&[n], Some(12));
+            let decision = decide(&ep, Some(entry), false, AheadPolicy::Confirm);
+            let mut s = NowPlayingSession::new(SessionConfig::default());
+            s.start(ep, decision);
+            s.position(0.0, 100.0);
+            s
+        };
+
+        // Episode 5 plays, and another device is already at 8.
+        let mut s = play(&at(4, ListStatus::Current), 5);
+        redecide(&mut s, &at(8, ListStatus::Current));
+        assert_eq!(s.phase(), Phase::Denied(DenyReason::AlreadyWatched));
+        assert!(s.position(95.0, 100.0).is_empty());
+
+        // Rewatch, chosen after the percentage was reached: the next position updates the list.
+        let mut s = play(&at(12, ListStatus::Completed), 1);
+        assert!(s.position(95.0, 100.0).is_empty());
+        redecide(&mut s, &at(0, ListStatus::Repeating));
+        let commit = Output::Commit {
+            anime_id: AnimeId(1),
+            number: 1,
+        };
+        assert_eq!(s.position(96.0, 100.0), vec![commit]);
+        // Its own update changes the entry too, and says nothing new.
+        redecide(&mut s, &at(1, ListStatus::Repeating));
+        assert_eq!(s.phase(), Phase::Committed);
+        assert!(s.position(97.0, 100.0).is_empty());
+
+        assert!(goes_back(Some(&at(8, ListStatus::Current)), 5));
+        assert!(!goes_back(Some(&at(8, ListStatus::Repeating)), 5));
+        assert!(!goes_back(Some(&at(4, ListStatus::Current)), 5));
+        assert!(!goes_back(None, 5));
     }
 }

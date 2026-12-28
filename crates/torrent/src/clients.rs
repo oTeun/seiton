@@ -79,7 +79,7 @@ pub struct ClientTorrent {
     pub eta: i64,
     pub seeds: i64,
     pub status: TorrentStatus,
-    /// Why it stopped; resuming tries again. Only the built-in client tells.
+    /// Why it stopped by itself; resuming tries again.
     pub error: Option<String>,
     pub content_path: String,
 }
@@ -174,6 +174,15 @@ pub fn qbit_status(state: &str) -> TorrentStatus {
         | "forcedDL" => TorrentStatus::Downloading,
         "pausedUP" | "stoppedUP" => TorrentStatus::Stopped,
         _ => TorrentStatus::Other,
+    }
+}
+
+/// Why qBittorrent stopped a torrent. It keeps the reason to itself.
+fn qbit_error(state: &str) -> Option<String> {
+    match state {
+        "missingFiles" => Some("Files missing".into()),
+        "error" => Some("Error".into()),
+        _ => None,
     }
 }
 
@@ -436,7 +445,7 @@ impl ClientBackend for QBittorrent {
                     eta: t["eta"].as_i64().unwrap_or(-1),
                     seeds: t["num_seeds"].as_i64().unwrap_or(0),
                     status: qbit_status(t["state"].as_str().unwrap_or_default()),
-                    error: None,
+                    error: qbit_error(t["state"].as_str().unwrap_or_default()),
                     content_path: qbit_content_path(t),
                 })
                 .collect())
@@ -547,6 +556,15 @@ pub fn transmission_status(code: i64, finished: bool) -> TorrentStatus {
     }
 }
 
+/// Why Transmission stopped a torrent: its own errors (3), such as missing files or a full disk.
+/// 1 and 2 are what a tracker says, and the torrent goes on.
+fn transmission_error(t: &Value) -> Option<String> {
+    (t["error"].as_i64() == Some(3)).then(|| {
+        let text = t["errorString"].as_str().unwrap_or_default().trim();
+        if text.is_empty() { "Error" } else { text }.into()
+    })
+}
+
 const FIELDS: &[&str] = &[
     "id",
     "name",
@@ -561,6 +579,8 @@ const FIELDS: &[&str] = &[
     "downloadDir",
     "addedDate",
     "isFinished",
+    "error",
+    "errorString",
 ];
 
 impl Transmission {
@@ -839,7 +859,7 @@ impl ClientBackend for Transmission {
                                 t["status"].as_i64().unwrap_or(-1),
                                 t["isFinished"].as_bool().unwrap_or(false),
                             ),
-                            error: None,
+                            error: transmission_error(t),
                             content_path: format!(
                                 "{}/{}",
                                 t["downloadDir"].as_str().unwrap_or_default(),
@@ -1074,6 +1094,20 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn qbittorrent_says_what_stopped() {
+        let http = Arc::new(FakeHttp::default());
+        http.push(resp(200, &[("Set-Cookie", "SID=1")], "Ok."));
+        http.push(resp(
+            200,
+            &[],
+            r#"[{"hash":"a","state":"missingFiles"},{"hash":"b","state":"error"},{"hash":"c","state":"stalledDL"}]"#,
+        ));
+        let list = qbit(http).list().await.unwrap();
+        let errors: Vec<_> = list.iter().map(|t| t.error.as_deref()).collect();
+        assert_eq!(errors, [Some("Files missing"), Some("Error"), None]);
+    }
+
+    #[tokio::test]
     async fn transmission_flow() {
         let http = Arc::new(FakeHttp::default());
         http.push(resp(409, &[("X-Transmission-Session-Id", "abc")], ""));
@@ -1164,6 +1198,28 @@ mod tests {
         );
         assert_eq!(snake_case("delete-local-data"), "delete_local_data");
         assert_eq!(snake_case("peersSendingToUs"), "peers_sending_to_us");
+    }
+
+    #[tokio::test]
+    async fn only_a_local_error_stops_a_transmission_torrent() {
+        let http = Arc::new(FakeHttp::default());
+        http.push(resp(200, &[], SESSION_V6));
+        http.push(resp(
+            200,
+            &[],
+            r#"{"jsonrpc":"2.0","result":{"torrents":[{"error":0,"error_string":""},{"error":1,"error_string":"tracker warning"},{"error":2,"error_string":"tracker error"},{"error":3,"error_string":"No data found!"},{"error":3,"error_string":""}]},"id":1}"#,
+        ));
+        let t = Transmission::new(http.clone(), TransmissionSettings::default(), String::new());
+        let list = t.list().await.unwrap();
+        let errors: Vec<_> = list.iter().map(|t| t.error.as_deref()).collect();
+        assert_eq!(
+            errors,
+            [None, None, None, Some("No data found!"), Some("Error")]
+        );
+        let body: Value =
+            serde_json::from_slice(http.requests()[1].body.as_ref().unwrap()).unwrap();
+        let fields = body["params"]["fields"].as_array().unwrap();
+        assert!(fields.contains(&json!("error")) && fields.contains(&json!("error_string")));
     }
 
     #[test]

@@ -45,6 +45,8 @@ pub struct Shell {
     pub(crate) filter: SharedString,
     pub(crate) selected: Option<AnimeId>,
     pub(crate) menu: Option<ContextMenu>,
+    /// The releases of an episode, open beside it (#438).
+    pub(crate) releases: Option<Entity<crate::pages::releases::Releases>>,
     pub(crate) confirm: Option<Confirm>,
     /// Exit animations of the context menu and confirmations (MOTION.md 3.2).
     pub(crate) menu_fx: seiton_ui::motion::Presence<ContextMenu>,
@@ -102,6 +104,8 @@ pub struct Shell {
 #[derive(Clone, Debug)]
 pub struct ContextMenu {
     pub anime: AnimeId,
+    /// The episode it was opened on, on the Schedule.
+    pub episode: Option<crate::pages::releases::EpisodeRef>,
     pub position: Point<Pixels>,
 }
 
@@ -163,7 +167,7 @@ impl Shell {
                 // A drive may have been plugged in or out meanwhile.
                 if active {
                     s.services.sync.window_activated();
-                    s.recheck_shown_folders(cx);
+                    s.check_library_folders(cx);
                 }
             });
             crate::desktop::after_activation_change(&this.state, window, cx);
@@ -217,12 +221,20 @@ impl Shell {
         .detach();
         let focus = cx.focus_handle();
         let torrents = {
-            let (state, focus) = (state.clone(), focus.clone());
-            cx.new(|cx| crate::pages::torrents::TorrentsPage::new(state, focus, window, cx))
+            let state = state.clone();
+            cx.new(|cx| crate::pages::torrents::TorrentsPage::new(state, window, cx))
         };
-        cx.subscribe_in(&torrents, window, |this, _, ev, window, cx| {
-            this.on_page_event(ev.clone(), window, cx)
+        cx.subscribe_in(&torrents, window, |this, _, ev, _, cx| {
+            this.on_page_event(ev.clone(), cx)
         })
+        .detach();
+        cx.subscribe_in(
+            &state,
+            window,
+            |this, _, ev: &crate::episode_downloads::ReleaseNotFound, window, cx| {
+                this.open_find_torrents(ev.id, Some(ev.episode), window, cx);
+            },
+        )
         .detach();
         let scroll = ScrollHandle::new();
         let history =
@@ -237,10 +249,8 @@ impl Shell {
         })
         .detach();
         let settings = {
-            let (state, torrents, scroll) = (state.clone(), torrents.clone(), scroll.clone());
-            cx.new(|cx| {
-                crate::pages::settings::SettingsView::new(state, torrents, scroll, window, cx)
-            })
+            let (state, scroll) = (state.clone(), scroll.clone());
+            cx.new(|cx| crate::pages::settings::SettingsView::new(state, scroll, window, cx))
         };
         cx.subscribe(&settings, |this, _, ev, cx| this.on_settings_event(ev, cx))
             .detach();
@@ -298,6 +308,7 @@ impl Shell {
             filter: SharedString::default(),
             selected: None,
             menu: None,
+            releases: None,
             confirm: None,
             menu_fx: Default::default(),
             confirm_fx: Default::default(),
@@ -349,18 +360,12 @@ impl Shell {
     }
 
     /// Requests from a page entity (#126).
-    fn on_page_event(
-        &mut self,
-        ev: crate::pages::torrents::PageEvent,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    fn on_page_event(&mut self, ev: crate::pages::torrents::PageEvent, cx: &mut Context<Self>) {
         use crate::pages::torrents::PageEvent;
         match ev {
-            PageEvent::OpenSettings(page) => self.open_settings_at(page, cx),
-            PageEvent::OpenTorrentSettings(place) => self.open_torrent_settings_at(place, cx),
-            PageEvent::SearchAniList(title) => self.search_for(title, false, window, cx),
+            PageEvent::OpenTorrentSettings => self.open_torrent_settings(cx),
             PageEvent::OpenDetails(id) => self.open_details(id, cx),
+            PageEvent::WantAnime(ids) => self.want_anime(ids, cx),
         }
         cx.notify();
     }
@@ -781,6 +786,7 @@ impl Shell {
     fn on_clear_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if cx.stop_active_drag(window)
             || self.menu.take().is_some()
+            || self.releases.take().is_some()
             || self.anime.update(cx, |a, cx| a.close_on_escape(cx))
             || self.pages.browser.file_menu.take().is_some()
             || self.close_setup_helper()
@@ -858,16 +864,10 @@ impl Shell {
     fn with_focus_actions(el: Stateful<gpui::Div>, cx: &mut Context<Self>) -> Stateful<gpui::Div> {
         el.on_action(|_: &FocusNext, window, cx| seiton_ui::focus::tab(true, window, cx))
             .on_action(|_: &FocusPrev, window, cx| seiton_ui::focus::tab(false, window, cx))
-            .on_action(cx.listener(|this, _: &FocusUp, _, cx| this.step_focus(Step::Up, false, cx)))
-            .on_action(
-                cx.listener(|this, _: &FocusDown, _, cx| this.step_focus(Step::Down, false, cx)),
-            )
-            .on_action(
-                cx.listener(|this, _: &FocusLeft, _, cx| this.step_focus(Step::Left, false, cx)),
-            )
-            .on_action(
-                cx.listener(|this, _: &FocusRight, _, cx| this.step_focus(Step::Right, false, cx)),
-            )
+            .on_action(cx.listener(|this, _: &FocusUp, _, cx| this.arrow_key(Step::Up, cx)))
+            .on_action(cx.listener(|this, _: &FocusDown, _, cx| this.arrow_key(Step::Down, cx)))
+            .on_action(cx.listener(|this, _: &FocusLeft, _, cx| this.arrow_key(Step::Left, cx)))
+            .on_action(cx.listener(|this, _: &FocusRight, _, cx| this.arrow_key(Step::Right, cx)))
             .on_action(cx.listener(|this, _: &ExtendUp, _, cx| this.step_focus(Step::Up, true, cx)))
             .on_action(
                 cx.listener(|this, _: &ExtendDown, _, cx| this.step_focus(Step::Down, true, cx)),
@@ -978,6 +978,7 @@ impl Render for Shell {
             .child(self.render_titlebar(frame, window, cx))
             .children(self.render_drop_shelf(&theme, sidebar_w, window, cx))
             .children(self.render_menu(window, cx))
+            .children(self.releases.clone())
             .children(self.render_dialog(window, cx))
             .children(
                 self.torrents

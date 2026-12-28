@@ -2,8 +2,8 @@
 //!
 //! Most glyphs are **Solar Icons** (Linear weight) by 480 Design (R4IN80W),
 //! licensed CC BY 4.0 (<https://creativecommons.org/licenses/by/4.0/>); see
-//! `THIRD_PARTY_NOTICES.md`. `plus`, `minus`, `spinner`, `download`, `magnet`, `sort-asc`,
-//! `sort-desc` and `smiley-*` are hand-drawn in the same linear style. gpui tints an SVG only with the
+//! `THIRD_PARTY_NOTICES.md`. `plus`, `minus`, `stop`, `spinner`, `download`, `magnet`, `sort-asc`,
+//! `sort-desc`, `days-*` and `smiley-*` are hand-drawn in the same linear style. gpui tints an SVG only with the
 //! text colour set on the svg itself and skips painting it without one; [`Glyph`] falls back
 //! to the inherited text colour, so an icon follows its button's colour and hover (#116).
 
@@ -50,12 +50,16 @@ icons! {
     List => "list",
     Grid => "widget",
     Calendar => "calendar",
+    Days3 => "days-3",
+    Days7 => "days-7",
     Search => "magnifer",
     History => "clock-circle",
     Folder => "folder",
     Settings => "settings",
     Sync => "refresh",
     Play => "action-play",
+    Pause => "pause",
+    Stop => "stop",
     Close => "close",
     CloseCircle => "close-circle",
     WindowMinimize => "window-minimize",
@@ -70,6 +74,7 @@ icons! {
     Plus => "plus",
     Minus => "minus",
     Star => "star",
+    StarFilled => "star-filled",
     More => "more-horizontal",
     Filter => "tuning",
     Warning => "danger-triangle",
@@ -80,6 +85,7 @@ icons! {
     Trash => "trash-bin-minimalistic",
     Cloud => "cloud",
     Download => "download",
+    DownloadOff => "download-off",
     Magnet => "magnet",
     User => "user-circle",
     SidebarLeft => "sidebar-minimalistic-left",

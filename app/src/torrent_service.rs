@@ -25,6 +25,8 @@ use crate::state::{AppState, OrLog};
 /// Keyring account names for the client passwords (never written to disk in plain text).
 pub const QBT_SECRET: &str = "qbittorrent-password";
 pub const TRANSMISSION_SECRET: &str = "transmission-password";
+/// The password of the built-in client's own proxy; the app's is `services::PROXY_SECRET`.
+pub const BUILTIN_PROXY_SECRET: &str = "torrent-proxy";
 
 /// Notification action id that opens the Torrents page.
 pub const NOTIFY_ACTION: &str = "torrents:new";
@@ -72,7 +74,7 @@ pub fn service_config(
 }
 
 /// Client passwords from the keyring (missing or unreadable = empty).
-pub fn load_secrets() -> ClientSecrets {
+pub fn load_secrets(settings: &TorrentSettings) -> ClientSecrets {
     let read = |k: &str| {
         seiton_platform::secrets::load_secret(k)
             .map_err(|e| tracing::warn!("could not read {k} from the keyring: {e}"))
@@ -83,6 +85,12 @@ pub fn load_secrets() -> ClientSecrets {
     ClientSecrets {
         qbittorrent_password: read(QBT_SECRET),
         transmission_password: read(TRANSMISSION_SECRET),
+        // No username, so no password is used: leave the keyring alone.
+        builtin_proxy_password: if settings.clients.builtin.proxy.username.is_empty() {
+            String::new()
+        } else {
+            read(BUILTIN_PROXY_SECRET)
+        },
     }
 }
 
@@ -352,6 +360,8 @@ impl AppState {
                 self.torrent.downloads = svc.downloads();
                 self.torrent.client_waits = svc.client_waits();
                 self.torrent.client_wait = self.torrent.client_waits.first().cloned();
+                // Also what a waiting download says of it.
+                self.torrent.builtin_error = svc.builtin_error();
             }
             TorrentEvent::ClientWaitChanged => {
                 self.torrent.client_waits = svc.client_waits();

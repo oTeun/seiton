@@ -774,17 +774,24 @@ impl TorrentService {
             // Its state in the database while it is worked on. Whoever cancels, removes or retries
             // it changes that, and then this run has nothing to say about it any more.
             let mut from = job.state;
+            let blocked = self.blocked(&job);
             if from == DownloadState::Queued
-                && let Some(root) = self.missing_root(&job)
+                && let Some(waits) = (self.missing_root(&job))
+                    .map(|root| format!("{} is not connected.", root.display()))
+                    .or_else(|| blocked.map(Into::into))
             {
-                // Not a failed attempt: a drive comes back.
-                let waits = format!("{} is not connected.", root.display());
+                // Not a failed attempt: a drive comes back, and a proxy is put right.
                 let news = job.last_error.as_ref() != Some(&waits);
-                job.last_error = Some(waits);
+                let notify =
+                    blocked.is_some_and(|why| why == waits) && self.builtin_error().is_none();
+                job.last_error = Some(waits.clone());
                 job.next_attempt_at = Some(now + FOLDER_WAIT_SECS);
                 self.update_from(&mut job, from);
                 if news {
                     self.emit(TorrentEvent::DownloadsChanged);
+                }
+                if notify {
+                    self.emit(TorrentEvent::Notify(crate::notify::download_error(&waits)));
                 }
                 continue;
             }
@@ -924,6 +931,20 @@ impl TorrentService {
             }
             self.emit(TorrentEvent::DownloadsChanged);
         }
+    }
+
+    /// Why the `.torrent` of a job for the built-in client may not be fetched: its proxy cannot
+    /// be used. A job with a magnet goes to the client, which says the same itself.
+    fn blocked(&self, job: &DownloadRequest) -> Option<&'static str> {
+        #[cfg(feature = "builtin-client")]
+        if job.client == ClientKind::Builtin
+            && job.effective_hash().is_none()
+            && !job.torrent_file.as_ref().is_some_and(|p| p.is_file())
+        {
+            return self.inner.builtin.blocked();
+        }
+        let _ = job;
+        None
     }
 
     fn missing_root(&self, job: &DownloadRequest) -> Option<PathBuf> {
@@ -1593,9 +1614,7 @@ impl TorrentService {
             ..HttpRequest::get(&url).header("Accept", "application/x-bittorrent, */*")
         };
         let resp = self
-            .inner
-            .http
-            .send(req)
+            .fetch_for(job.client, req)
             .await
             .map_err(|e| JobError::Transient(e.to_string()))?;
         if resp.status == 429 || resp.status == 503 || resp.status == 403 {

@@ -278,7 +278,7 @@ fn proxy_config_builds() {
             host: "proxy.local".into(),
             port: 1080,
             username: Some("u".into()),
-            password: Some("p".into()),
+            password: Some("hunter2".into()),
         },
         ..Default::default()
     };
@@ -289,6 +289,11 @@ fn proxy_config_builds() {
     assert_eq!(
         mk(ProxyKind::Http).proxy.url().as_deref(),
         Some("http://proxy.local:1080")
+    );
+    let shown = format!("{:?}", mk(ProxyKind::Socks5));
+    assert!(
+        shown.contains("proxy.local") && !shown.contains("hunter2"),
+        "{shown}"
     );
     mk(ProxyKind::Socks5).build_client().unwrap();
     mk(ProxyKind::Http).build_client().unwrap();

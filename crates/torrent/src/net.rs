@@ -113,6 +113,20 @@ impl ReqwestHttp {
             .map(ReqwestHttp)
             .map_err(|e| e.to_string())
     }
+
+    /// A client that sends everything through `proxy`, and has it look the names up.
+    #[cfg(feature = "builtin-client")]
+    pub(crate) fn through(proxy: &crate::builtin::Socks5) -> Result<Self, HttpError> {
+        // Not the error itself, which can hold the proxy's password.
+        let failed = |_| HttpError::Other("Invalid proxy.".into());
+        reqwest::Client::builder()
+            .proxy(reqwest::Proxy::all(proxy.url()).map_err(failed)?)
+            .connect_timeout(Duration::from_secs(10))
+            .user_agent(concat!("Seiton/", env!("CARGO_PKG_VERSION")))
+            .build()
+            .map(ReqwestHttp)
+            .map_err(failed)
+    }
 }
 
 fn map_err(e: reqwest::Error) -> HttpError {

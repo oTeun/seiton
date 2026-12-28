@@ -1,6 +1,8 @@
 //! The task that owns the engine and makes it follow the `builtin_torrent` rows.
 
+use super::engine::Cut;
 use super::files::{self, TorrentFiles};
+use super::proxy::{self, NO_HTTP_TRACKER, Route};
 use super::storage::VideoStorage;
 use super::{Builtin, Engine, EngineConfig, Removal, lock, none_chosen, stop_seeding};
 use crate::clients::{ClientError, ClientResult, ClientTorrent};
@@ -116,6 +118,8 @@ impl UploadMeter {
 
 #[derive(Default)]
 struct Driver {
+    /// What the engine was started for; it never outlives a change of this.
+    route: Option<Route>,
     engine: Option<(Engine, StartedWith)>,
     loaded: HashMap<String, Loaded>,
     /// Magnets waiting for peers to send the metadata.
@@ -264,23 +268,40 @@ impl Builtin {
         watched
     }
 
-    /// Ask peers for a magnet's `.torrent` until they send it.
-    async fn resolve(self, session: Arc<Session>, hash: String, magnet: String) {
-        loop {
-            let options = AddTorrentOptions {
-                list_only: true,
-                initial_peers: self.shared.local_peers.clone(),
-                ..Default::default()
-            };
-            let added = session.add_torrent(AddTorrent::from_url(&magnet), Some(options));
-            match added.await {
-                Ok(AddTorrentResponse::ListOnly(found)) => {
-                    return self.resolved(&hash, &found.torrent_bytes);
+    /// Ask peers for a magnet's `.torrent` until they send it. `magnet` is what the engine gets,
+    /// which leaves out trackers of the `original` with a proxy.
+    async fn resolve(
+        self,
+        session: Arc<Session>,
+        hash: String,
+        magnet: String,
+        original: Option<String>,
+    ) {
+        let found = async {
+            loop {
+                let options = AddTorrentOptions {
+                    list_only: true,
+                    initial_peers: self.shared.local_peers.clone(),
+                    ..Default::default()
+                };
+                let added = session.add_torrent(AddTorrent::from_url(&magnet), Some(options));
+                match added.await {
+                    Ok(AddTorrentResponse::ListOnly(found)) => return Some(found.torrent_bytes),
+                    Ok(_) => return None,
+                    Err(e) => tracing::debug!("no metadata for {hash}: {e:#}"),
                 }
-                Ok(_) => return,
-                Err(e) => tracing::debug!("no metadata for {hash}: {e:#}"),
+                tokio::time::sleep(RETRY).await;
             }
-            tokio::time::sleep(RETRY).await;
+        };
+        // Asking for metadata does not end with the session by itself.
+        let found = tokio::select! {
+            biased;
+            _ = session.cancellation_token().cancelled() => None,
+            found = found => found,
+        };
+        if let Some(torrent) = found {
+            let whole = original.and_then(|m| proxy::with_trackers_of(&m, &torrent));
+            self.resolved(&hash, whole.as_deref().unwrap_or(&torrent));
         }
     }
 
@@ -321,8 +342,32 @@ impl Builtin {
 }
 
 impl Driver {
+    fn proxied(&self) -> bool {
+        matches!(self.route, Some(Route::Socks5(_)))
+    }
+
+    /// Another proxy, or none any more: stop the engine, which [`Builtin::set_proxy`] cut off
+    /// already.
+    async fn follow_route(&mut self, b: &Builtin) {
+        let route = lock(&b.shared.network).route.clone();
+        // Also when it changed back in the meantime: the engine is cut off all the same.
+        let cut = (self.engine.as_ref())
+            .is_some_and(|(e, _)| e.session.cancellation_token().is_cancelled());
+        if self.route == route && !cut {
+            return;
+        }
+        self.stop_engine(b).await;
+        self.route = route;
+        self.retry_at = None;
+        let rows = b.shared.db.builtin_torrents().unwrap_or_default();
+        for t in (rows.iter()).filter(|t| t.error.as_deref() == Some(NO_HTTP_TRACKER)) {
+            let _ = (b.shared.db).edit_builtin_torrent(&t.hash, |t| t.error = None);
+        }
+    }
+
     /// One look at everything. Returns when to look again without being woken.
     async fn pass(&mut self, b: &Builtin) -> Option<Duration> {
+        self.follow_route(b).await;
         // Before the rows are read: a torrent that is added again waits for this.
         self.finish_removals(b).await;
         let rows = match b.shared.db.builtin_torrents() {
@@ -369,6 +414,10 @@ impl Driver {
             }
             let session = engine.session.clone();
             for t in &rows {
+                // The proxy changed: the next look, which comes at once, stops the engine.
+                if session.cancellation_token().is_cancelled() {
+                    break;
+                }
                 let look = self.follow(b, &session, &settings, t).await;
                 next = [next, look].into_iter().flatten().min();
             }
@@ -399,11 +448,21 @@ impl Driver {
                 return None;
             }
             if !t.has_metadata {
-                if let Some(magnet) = &t.magnet {
-                    self.resolving.entry(t.hash.clone()).or_insert_with(|| {
-                        let (b, hash) = (b.clone(), t.hash.clone());
-                        tokio::spawn(b.resolve(session.clone(), hash, magnet.clone()))
-                    });
+                if let Some(magnet) = &t.magnet
+                    && !self.resolving.contains_key(&t.hash)
+                {
+                    let (magnet, original) = if self.proxied() {
+                        let Some(left) = proxy::magnet_for_proxy(&t.hash, magnet) else {
+                            b.fail(t, NO_HTTP_TRACKER);
+                            return None;
+                        };
+                        (left, Some(magnet.clone()))
+                    } else {
+                        (magnet.clone(), None)
+                    };
+                    let resolve =
+                        (b.clone()).resolve(session.clone(), t.hash.clone(), magnet, original);
+                    (self.resolving).insert(t.hash.clone(), tokio::spawn(resolve));
                 }
                 return Some(SLOW);
             }
@@ -531,6 +590,20 @@ impl Driver {
             // The edit makes the next look come at once.
             return Ok(false);
         }
+        let (bytes, trackers) = if self.proxied() {
+            let (bytes, trackers) = proxy::torrent_for_proxy(&bytes)?;
+            if trackers.is_empty() {
+                if t.done_at.is_none() {
+                    return Err(other(NO_HTTP_TRACKER.into()));
+                }
+                // It only cannot seed: nothing to notify about.
+                b.edit(&t.hash, |row| row.error = Some(NO_HTTP_TRACKER.into()))?;
+                return Ok(false);
+            }
+            (bytes, Some(trackers))
+        } else {
+            (bytes.to_vec(), None)
+        };
         b.check_again_if_moved(&t.hash, &files, &t.unwanted)
             .map_err(|e| other(e.to_string()))?;
         let mut videos = files.videos();
@@ -548,11 +621,15 @@ impl Driver {
             overwrite: true,
             storage_factory: Some(storage.boxed()),
             initial_peers: b.shared.local_peers.clone(),
+            trackers,
             ..Default::default()
         };
-        let handle = session
-            .add_torrent(AddTorrent::from_bytes(bytes), Some(options))
-            .await
+        let added = tokio::select! {
+            biased;
+            _ = session.cancellation_token().cancelled() => return Ok(false),
+            added = session.add_torrent(AddTorrent::from_bytes(bytes), Some(options)) => added,
+        };
+        let handle = added
             .map_err(|e| other(engine_error(&e)))?
             .into_handle()
             .ok_or_else(|| other("The engine did not take the torrent.".into()))?;
@@ -703,6 +780,17 @@ impl Driver {
 
     /// Whether the engine runs, with the current settings.
     async fn start_engine(&mut self, b: &Builtin, settings: &BuiltinSettings) -> bool {
+        let proxy = match &self.route {
+            Some(Route::Direct) => None,
+            Some(Route::Socks5(proxy)) => Some(proxy.clone()),
+            Some(Route::Blocked(why)) => {
+                if b.set_engine_error(Some((*why).into())) {
+                    b.emit(TorrentEvent::Notify(notify::download_error(why)));
+                }
+                return false;
+            }
+            None => return false,
+        };
         let with = StartedWith::new(settings);
         if self.engine.as_ref().is_some_and(|(_, w)| *w == with) {
             return true;
@@ -715,8 +803,15 @@ impl Driver {
         }
         self.stop_engine(b).await;
         let state_dir = b.shared.state_dir.clone();
-        // librqbit would load its own list from here; ours is in the database.
-        let _ = std::fs::remove_file(state_dir.join("session.json"));
+        // librqbit would load its own list from here; ours is in the database. That list can have
+        // UDP trackers, so with a proxy it has to be gone.
+        let cleared = match std::fs::remove_file(state_dir.join("session.json")) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound && proxy.is_some() => {
+                Err(ClientError::Other(e.to_string()))
+            }
+            _ => Ok(()),
+        };
+        let proxied = proxy.is_some();
         let saved = b.shared.db.builtin_port();
         let config = EngineConfig {
             state_dir,
@@ -726,12 +821,37 @@ impl Driver {
             },
             upnp: with.upnp,
             local_only: b.shared.local_peers.is_some(),
+            proxy,
         };
-        match Engine::start(&config).await {
+        let ready = |cut: Cut| {
+            let mut network = lock(&b.shared.network);
+            if network.route == self.route {
+                network.cut = Some(cut);
+            } else {
+                network.cut = None;
+                cut();
+            }
+        };
+        let started = match cleared {
+            Ok(()) => {
+                let started = Engine::start_with(&config, ready).await;
+                if lock(&b.shared.network).cut.is_none() {
+                    // The proxy changed. The next look, which comes at once, starts it anew.
+                    if let Ok(engine) = started {
+                        engine.stop().await;
+                    }
+                    return false;
+                }
+                started
+            }
+            Err(e) => Err(e),
+        };
+        match started {
             Ok(engine) => {
                 self.retry_at = None;
                 b.set_engine_error(None);
                 if let Some(port) = engine.listen_port()
+                    && !proxied
                     && with.port == 0
                     && saved != Some(port)
                 {
@@ -825,6 +945,7 @@ mod tests {
     use crate::service::SystemClock;
     use anyhow::Context;
     use seiton_store::Store;
+    use seiton_store::settings::{ProxyKind, ProxySettings};
     use std::io::Error;
 
     /// A client whose task does not run.
@@ -833,6 +954,63 @@ mod tests {
         let (tx, _) = async_channel::unbounded();
         let settings = BuiltinSettings::default();
         Builtin::new(db, Arc::new(SystemClock), tx, dir.to_path_buf(), settings)
+    }
+
+    /// The app has not said yet whether there is a proxy, so going directly could be wrong.
+    #[tokio::test]
+    async fn no_engine_before_the_proxy_is_known() {
+        let dir = tempfile::tempdir().unwrap();
+        let b = idle(dir.path());
+        let row = BuiltinTorrent {
+            hash: "a".repeat(40),
+            ..Default::default()
+        };
+        b.shared.db.add_builtin_torrent(&row, None).unwrap();
+        let mut driver = Driver::default();
+        driver.pass(&b).await;
+        assert!(driver.engine.is_none());
+        assert_eq!(b.engine_error(), None);
+    }
+
+    /// Not only at the driver's next look, which can be busy with a slow disk.
+    #[tokio::test]
+    async fn another_proxy_ends_the_traffic_at_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let (tx, _) = async_channel::unbounded();
+        let b = Builtin::build(
+            TorrentDb::open(Store::open_in_memory().unwrap()).unwrap(),
+            Arc::new(SystemClock),
+            tx,
+            dir.path().to_path_buf(),
+            BuiltinSettings::default(),
+            Some(Vec::new()),
+        );
+        let row = BuiltinTorrent {
+            hash: "a".repeat(40),
+            ..Default::default()
+        };
+        b.shared.db.add_builtin_torrent(&row, None).unwrap();
+        let direct = ProxySettings::default();
+        let proxy = ProxySettings {
+            kind: ProxyKind::Socks5,
+            host: "proxy.invalid".into(),
+            port: 1080,
+            ..Default::default()
+        };
+        b.set_proxy(&direct);
+        let mut driver = Driver::default();
+        let session = |d: &Driver| d.engine.as_ref().unwrap().0.session.clone();
+        driver.pass(&b).await;
+        let first = session(&driver);
+        b.set_proxy(&direct);
+        assert!(!first.cancellation_token().is_cancelled(), "no change");
+        b.set_proxy(&proxy);
+        assert!(first.cancellation_token().is_cancelled());
+        // Changed back before the driver saw it: the engine that was cut off is of no use.
+        b.set_proxy(&direct);
+        driver.pass(&b).await;
+        assert!(!session(&driver).cancellation_token().is_cancelled());
+        driver.stop_engine(&b).await;
     }
 
     /// More of a batch is chosen just when it has seeded enough.

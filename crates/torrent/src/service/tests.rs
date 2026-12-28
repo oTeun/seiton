@@ -2707,6 +2707,76 @@ async fn built_in_client_takes_downloads_and_finishes_their_rows() {
     svc.close().await;
 }
 
+/// #392: with a proxy that cannot be used, a `.torrent` for the built-in client is not fetched.
+/// The download waits, and goes on as soon as the proxy is right.
+#[cfg(feature = "builtin-client")]
+#[tokio::test(start_paused = true)]
+async fn a_download_waits_for_the_proxy_of_the_built_in_client() {
+    use crate::download::DownloadRequest;
+    use crate::settings::BuiltinProxyKind;
+    let dir = tempfile::tempdir().unwrap();
+    let torrent = "d4:infod6:lengthi1e4:name5:a.mkv12:piece lengthi16384e6:pieces20:\
+                   xxxxxxxxxxxxxxxxxxxxee";
+    let web = Arc::new(FakeHttp::with(Box::new(move |_: &HttpRequest| {
+        Some(resp(200, &[], torrent))
+    })));
+    let (svc, rx) = service(
+        store(),
+        web.clone(),
+        Arc::new(FakeLauncher::default()),
+        dir.path(),
+    );
+    svc.set_proxy(&Default::default());
+    let choose = |kind| {
+        let mut s = svc.settings();
+        s.download.client = ClientKind::Builtin;
+        s.clients.builtin.proxy.kind = kind;
+        svc.set_settings(s);
+    };
+    choose(BuiltinProxyKind::Socks5);
+    let download = || {
+        let item = TorrentItem {
+            title: "Sousou no Frieren - 12".into(),
+            link: "https://nyaa.si/download/1234567.torrent".into(),
+            ..Default::default()
+        };
+        let mut req = DownloadRequest::from_item(&item, None, None, DownloadOrigin::Manual);
+        req.client = ClientKind::Builtin;
+        req.destination = Some(dir.path().join("anime"));
+        svc.db().insert_download(&req, svc.now()).unwrap()
+    };
+    let ids = [download(), download()];
+    drain(&rx);
+    svc.process_downloads().await;
+    let why = "The proxy is incomplete.";
+    for id in ids {
+        let d = svc.db().download(id).unwrap().unwrap();
+        assert_eq!((d.state, d.attempts), (DownloadState::Queued, 0));
+        assert_eq!(d.last_error.as_deref(), Some(why));
+    }
+    assert!(web.requests().is_empty());
+    assert_eq!(svc.builtin_error().as_deref(), Some(why));
+    svc.remove_download(ids[0]);
+    assert_eq!(svc.builtin_error().as_deref(), Some(why));
+    svc.remove_download(ids[1]);
+    assert_eq!(svc.builtin_error(), None);
+    let ids = [download(), download()];
+    svc.process_downloads().await;
+    let told = |e: &TorrentEvent| matches!(e, TorrentEvent::Notify(n) if n.body.contains(why));
+    // Once for each time it starts to wait.
+    assert_eq!(drain(&rx).iter().filter(|e| told(e)).count(), 2);
+
+    choose(BuiltinProxyKind::App);
+    svc.process_downloads().await;
+    assert_eq!(web.requests().len(), 2);
+    for id in ids {
+        let d = svc.db().download(id).unwrap().unwrap();
+        assert_eq!((d.state, d.last_error), (DownloadState::HandedOff, None));
+    }
+    assert_eq!(svc.builtin_error(), None);
+    svc.close().await;
+}
+
 /// #361: without a library or a download folder (a new install) the built-in client saves to
 /// its default folder.
 #[cfg(feature = "builtin-client")]
@@ -2983,6 +3053,7 @@ mod batch {
             let dir = tempfile::tempdir().unwrap();
             let launcher = Arc::new(FakeLauncher::default());
             let (svc, _) = service(store(), Arc::new(http), launcher.clone(), dir.path());
+            svc.set_proxy(&Default::default());
             let mut s = svc.settings();
             s.download.client = ClientKind::Builtin;
             svc.set_settings(s);

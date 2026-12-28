@@ -17,7 +17,7 @@ pub enum ProxyKind {
 }
 
 /// Proxy settings (SET-ADV-01).
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Default, PartialEq, Eq)]
 pub enum ProxyConfig {
     /// Use the system/environment proxy (reqwest default).
     #[default]
@@ -31,6 +31,19 @@ pub enum ProxyConfig {
         username: Option<String>,
         password: Option<String>,
     },
+}
+
+/// Without the login: the password must not reach a log.
+impl std::fmt::Debug for ProxyConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            ProxyConfig::System => f.write_str("System"),
+            ProxyConfig::Disabled => f.write_str("Disabled"),
+            ProxyConfig::Custom { .. } => (f.debug_tuple("Custom"))
+                .field(&self.url().unwrap_or_default())
+                .finish(),
+        }
+    }
 }
 
 impl ProxyConfig {

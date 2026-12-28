@@ -857,6 +857,17 @@ impl TorrentDb {
         })
     }
 
+    /// The queued jobs of `client` that wait because of `error` are due at `now`. Returns how many.
+    pub fn retry_client_jobs(&self, client: ClientKind, error: &str, now: i64) -> Result<usize> {
+        self.store.write(|tx| {
+            Ok(tx.execute(
+                "UPDATE torrent_download SET next_attempt_at = ?3, last_error = NULL
+                 WHERE client = ?1 AND state = 'queued' AND last_error = ?2",
+                params![client.as_str(), error, now],
+            )?)
+        })
+    }
+
     /// Jobs of `client` that need it: queued or waiting for their file list (#285).
     pub fn client_job_count(&self, client: ClientKind) -> Result<usize> {
         self.store.read(|c| {

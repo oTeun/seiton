@@ -9,12 +9,14 @@
 mod driver;
 mod engine;
 mod files;
+mod proxy;
 mod storage;
 #[cfg(test)]
 mod tests;
 mod video;
 
 pub use engine::{Engine, EngineConfig};
+pub use proxy::Socks5;
 
 use crate::clients::{
     AddOutcome, AddRequest, ClientBackend, ClientError, ClientFile, ClientResult, ClientTorrent,
@@ -22,12 +24,15 @@ use crate::clients::{
 };
 use crate::magnet::extract_info_hash;
 use crate::model::MediaId;
-use crate::net::BoxFuture;
+use crate::net::{BoxFuture, Http, HttpError, HttpRequest, HttpResponse, ReqwestHttp};
 use crate::repo::{BuiltinTorrent, TorrentDb};
 use crate::service::{Clock, TorrentEvent};
 use crate::settings::BuiltinSettings;
+use engine::Cut;
 use files::{NONE_CHOSEN, TorrentFiles};
 use librqbit::ManagedTorrent;
+use proxy::Route;
+use seiton_store::settings::ProxySettings;
 use std::collections::HashMap;
 use std::net::SocketAddr;
 use std::path::PathBuf;
@@ -53,6 +58,9 @@ struct Shared {
     events: async_channel::Sender<TorrentEvent>,
     state_dir: PathBuf,
     settings: Mutex<BuiltinSettings>,
+    network: Mutex<Network>,
+    /// `network.route` is another one.
+    route_changed: Notify,
     /// What the engine has loaded, by hash: the live numbers for [`ClientBackend::list`].
     live: Mutex<HashMap<String, Arc<ManagedTorrent>>>,
     /// Removed torrents whose files are still to be cleaned up. Their rows are gone.
@@ -65,6 +73,14 @@ struct Shared {
     running: watch::Sender<bool>,
     /// Tests: stay on this computer and connect to these peers.
     local_peers: Option<Vec<SocketAddr>>,
+}
+
+#[derive(Default)]
+struct Network {
+    /// `None` until the app has said it: the engine must not start before that.
+    route: Option<Route>,
+    /// For the engine that was started last.
+    cut: Option<Cut>,
 }
 
 #[derive(Clone)]
@@ -109,6 +125,8 @@ impl Builtin {
                 events,
                 state_dir,
                 settings: Mutex::new(settings),
+                network: Mutex::default(),
+                route_changed: Notify::new(),
                 live: Mutex::default(),
                 removals: Mutex::default(),
                 engine_error: Mutex::default(),
@@ -126,6 +144,66 @@ impl Builtin {
             *current = settings;
             drop(current);
             self.shared.wake.notify_one();
+        }
+    }
+
+    /// The client's proxy, password included (#392): see [`BuiltinProxy::effective`]. The engine
+    /// does not start before the first call. A change ends its traffic before this returns; the
+    /// driver then starts another engine.
+    ///
+    /// [`BuiltinProxy::effective`]: crate::settings::BuiltinProxy::effective
+    pub fn set_proxy(&self, proxy: &ProxySettings) {
+        let route = Some(Route::new(proxy));
+        let mut network = lock(&self.shared.network);
+        if network.route != route {
+            network.route = route;
+            if let Some(cut) = network.cut.take() {
+                cut();
+            }
+            drop(network);
+            self.shared.route_changed.notify_waiters();
+            // Before that, a wake would only skip the delay of `run`.
+            if *self.shared.running.borrow() {
+                self.shared.wake.notify_one();
+            }
+        }
+    }
+
+    /// Why nothing of the client may use the network.
+    pub(crate) fn blocked(&self) -> Option<&'static str> {
+        match lock(&self.shared.network).route {
+            Some(Route::Blocked(why)) => Some(why),
+            _ => None,
+        }
+    }
+
+    /// Fetch what the client needs from a site, such as a `.torrent`, the way its own traffic
+    /// goes; `direct` is asked for the transport when that is without a proxy. It starts over when
+    /// the proxy changes, and waits until there is a first one.
+    pub(crate) async fn fetch(
+        &self,
+        direct: impl Fn() -> Arc<dyn Http>,
+        req: HttpRequest,
+    ) -> Result<HttpResponse, HttpError> {
+        loop {
+            let mut changed = std::pin::pin!(self.shared.route_changed.notified());
+            // Before the route is read, so a change between the two is not lost.
+            changed.as_mut().enable();
+            let route = lock(&self.shared.network).route.clone();
+            let http: Arc<dyn Http> = match &route {
+                Some(Route::Direct) => direct(),
+                Some(Route::Socks5(proxy)) => Arc::new(ReqwestHttp::through(proxy)?),
+                Some(Route::Blocked(why)) => return Err(HttpError::Other((*why).into())),
+                None => {
+                    changed.await;
+                    continue;
+                }
+            };
+            tokio::select! {
+                biased;
+                _ = changed => {}
+                got = http.send(req.clone()) => return got,
+            }
         }
     }
 

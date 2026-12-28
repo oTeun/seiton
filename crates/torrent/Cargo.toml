@@ -43,5 +43,5 @@ anyhow = { version = "1", optional = true }
 rlimit = { version = "0.11", optional = true }
 
 [dev-dependencies]
-tokio = { workspace = true, features = ["rt", "macros", "time", "sync", "test-util"] }
+tokio = { workspace = true, features = ["rt", "macros", "time", "sync", "net", "io-util", "test-util"] }
 tempfile.workspace = true

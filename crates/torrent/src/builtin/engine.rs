@@ -1,5 +1,6 @@
 //! librqbit's `Session` with Seiton's options: start and stop.
 
+use super::proxy::Socks5;
 use crate::clients::{ClientError, ClientResult};
 use librqbit::dht::DhtPersistenceConfig;
 use librqbit::{
@@ -19,6 +20,16 @@ const OPEN_FILES: u64 = 65536;
 /// Connections per torrent.
 const MAX_PEERS: usize = 100;
 
+/// With a proxy, sockets that do not go to it are held on this computer, where the system can do
+/// that. There is one: librqbit opens a UDP socket for trackers, also when it has none to ask.
+const LOOPBACK: Option<&str> = if cfg!(target_os = "linux") {
+    Some("lo")
+} else if cfg!(target_os = "macos") {
+    Some("lo0")
+} else {
+    None
+};
+
 /// How to run the engine.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct EngineConfig {
@@ -30,7 +41,14 @@ pub struct EngineConfig {
     pub upnp: bool,
     /// No DHT, trackers or LAN discovery, and only this computer can connect (tests).
     pub local_only: bool,
+    /// All traffic goes through this one: no DHT, LAN discovery, listener or UPnP, and the other
+    /// options above do not count. The caller must not add UDP trackers, see [`super::proxy`].
+    pub proxy: Option<Socks5>,
 }
+
+/// Ends all the network traffic of an engine at once, also of one that is still starting. It is
+/// not [`Engine::stop`], which still has to follow.
+pub(super) type Cut = Box<dyn Fn() + Send>;
 
 /// A running engine. Call [`Engine::stop`] before the process ends, so resume data is written.
 pub struct Engine {
@@ -40,9 +58,50 @@ pub struct Engine {
 impl Engine {
     /// Must run on the tokio runtime that will drive the transfers.
     pub async fn start(config: &EngineConfig) -> ClientResult<Engine> {
+        Self::start_with(config, |_| ()).await
+    }
+
+    /// [`Self::start`], with `ready` called before the engine does anything.
+    pub(super) async fn start_with(
+        config: &EngineConfig,
+        ready: impl FnOnce(Cut),
+    ) -> ClientResult<Engine> {
         // Never lowers it, and does nothing on Windows, which has no such limit.
         if let Err(e) = rlimit::increase_nofile_limit(OPEN_FILES) {
             tracing::warn!("the limit on open files stays as it is: {e}");
+        }
+        // librqbit does not export the type.
+        let running = SessionOptions::default()
+            .cancellation_token
+            .unwrap_or_default();
+        ready(Box::new({
+            let running = running.clone();
+            move || running.cancel()
+        }));
+        let start = async |mut options: SessionOptions| {
+            let attempt = running.child_token();
+            options.cancellation_token = Some(attempt.clone());
+            let started = tokio::select! {
+                biased;
+                _ = running.cancelled() => Err(anyhow::anyhow!("Stopped.")),
+                started = Session::new_with_opts(config.state_dir.clone(), options) => started,
+            };
+            if started.is_err() {
+                // What it had started already, such as the DHT, would go on.
+                attempt.cancel();
+            }
+            started
+        };
+        if let Some(proxy) = &config.proxy {
+            // Older kernels allow the first only to root.
+            for device in LOOPBACK.map(Some).into_iter().chain([None]) {
+                match start(proxy_options(config, proxy, device)).await {
+                    Ok(session) => return Ok(Engine { session }),
+                    // Not its text, which can hold the proxy's password.
+                    Err(_) => tracing::warn!("no engine with a proxy on device {device:?}"),
+                }
+            }
+            return Err(ClientError::Other("The client could not start.".into()));
         }
         let mut error = String::new();
         // IPv4 alone last: `[::]` cannot be bound on a computer with IPv6 turned off.
@@ -53,7 +112,7 @@ impl Engine {
                     continue;
                 }
                 let options = session_options(config, *port, ipv4_only);
-                match Session::new_with_opts(config.state_dir.clone(), options).await {
+                match start(options).await {
                     Ok(session) => return Ok(Engine { session }),
                     Err(e) => error = format!("{e:#}"),
                 }
@@ -110,10 +169,6 @@ fn session_options(config: &EngineConfig, port: u16, ipv4_only: bool) -> Session
             }),
             ..Default::default()
         }),
-        fastresume: true,
-        persistence: Some(SessionPersistenceConfig::Json {
-            folder: Some(config.state_dir.clone()),
-        }),
         listen: Some(ListenerOptions {
             // uTP is still experimental in librqbit 9.1.
             mode: ListenerMode::TcpOnly,
@@ -122,13 +177,39 @@ fn session_options(config: &EngineConfig, port: u16, ipv4_only: bool) -> Session
             enable_upnp_port_forwarding: config.upnp && !config.local_only,
             ..Default::default()
         }),
+        disable_trackers: config.local_only,
+        disable_local_service_discovery: config.local_only,
+        ipv4_only,
+        ..common_options(config)
+    }
+}
+
+/// #392: what librqbit does not send through a proxy is off.
+fn proxy_options(config: &EngineConfig, proxy: &Socks5, device: Option<&str>) -> SessionOptions {
+    SessionOptions {
+        dht: None,
+        disable_local_service_discovery: true,
+        // No incoming connections, and so no UPnP either.
+        listen: None,
+        connect: Some(ConnectionOptions {
+            proxy_url: Some(proxy.url().into()),
+            ..Default::default()
+        }),
+        bind_device_name: device.map(Into::into),
+        ..common_options(config)
+    }
+}
+
+fn common_options(config: &EngineConfig) -> SessionOptions {
+    SessionOptions {
+        fastresume: true,
+        persistence: Some(SessionPersistenceConfig::Json {
+            folder: Some(config.state_dir.clone()),
+        }),
         connect: Some(ConnectionOptions::default()),
         // Disk reads and hash checks at the same time. librqbit assumes 8; the app has 2 workers.
         runtime_worker_threads: Some(tokio::runtime::Handle::current().metrics().num_workers()),
         peer_limit: Some(MAX_PEERS),
-        disable_trackers: config.local_only,
-        disable_local_service_discovery: config.local_only,
-        ipv4_only,
         ..Default::default()
     }
 }
@@ -147,6 +228,7 @@ pub(super) mod tests {
             listen_ports: vec![0],
             upnp: false,
             local_only,
+            proxy: None,
         }
     }
 

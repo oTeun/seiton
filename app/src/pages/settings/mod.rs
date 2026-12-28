@@ -13,6 +13,7 @@ mod kit;
 mod library;
 mod network;
 mod playback;
+mod proxy;
 mod reset;
 mod shortcuts;
 mod torrents;
@@ -260,6 +261,13 @@ pub struct SettingsView {
 
 impl gpui::EventEmitter<SettingsEvent> for SettingsView {}
 
+/// A proxy password is not in the settings, so a reset removes it too (#249).
+fn forget_proxy_password(account: &str) {
+    if let Err(e) = seiton_platform::secrets::save_secret(account, "") {
+        tracing::warn!("could not remove the proxy password: {e}");
+    }
+}
+
 impl SettingsView {
     pub fn new(
         state: Entity<AppState>,
@@ -475,19 +483,20 @@ impl SettingsView {
             SettingsPage::Appearance => {
                 crate::appearance::update(&self.state, cx, |a| *a = Default::default())
             }
-            SettingsPage::Torrents => self
-                .state
-                .update(cx, |s, _| s.update_torrent_settings(reset::reset_torrents)),
+            SettingsPage::Torrents => {
+                self.state
+                    .update(cx, |s, _| s.update_torrent_settings(reset::reset_torrents));
+                forget_proxy_password(crate::torrent_service::BUILTIN_PROXY_SECRET);
+                let svc = &self.state.read(cx).services.torrents;
+                let mut secrets = svc.client_secrets();
+                secrets.builtin_proxy_password.clear();
+                svc.set_client_secrets(secrets);
+            }
             _ => {
                 let before = self.state.read(cx).settings.clone();
                 self.update_settings(cx, |s| reset::reset_settings(page, s));
                 if page == SettingsPage::Network {
-                    // The proxy password is not in the settings: remove it too (#249).
-                    if let Err(e) =
-                        seiton_platform::secrets::save_secret(crate::services::PROXY_SECRET, "")
-                    {
-                        tracing::warn!("could not remove the proxy password: {e}");
-                    }
+                    forget_proxy_password(crate::services::PROXY_SECRET);
                 }
                 let after = self.state.read(cx).settings.clone();
                 self.state.update(cx, |s, cx| {

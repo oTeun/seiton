@@ -3,6 +3,8 @@
 use super::{TorrentService, TransferAction};
 use crate::clients::{ClientBackend, ClientError, ClientTorrent};
 use crate::download::validate_torrent_response;
+#[cfg(feature = "builtin-client")]
+use crate::download::{DownloadRequest, DownloadState};
 use crate::net::HttpRequest;
 use crate::settings::ClientKind;
 use std::sync::Arc;
@@ -31,7 +33,8 @@ impl TorrentService {
     }
 
     /// Files inside a `.torrent`, checking the SQLite cache by `info_hash` first so already
-    /// inspected torrents open instantaneously without another HTTP request.
+    /// inspected torrents open instantaneously without another HTTP request. That request goes
+    /// the way the download would.
     pub async fn torrent_files_cached(
         &self,
         info_hash: &str,
@@ -50,7 +53,9 @@ impl TorrentService {
             max_bytes: 5 * 1024 * 1024,
             ..HttpRequest::get(link).header("Accept", "application/x-bittorrent, */*")
         };
-        let resp = self.inner.http.send(req).await.map_err(|e| e.to_string())?;
+        let client = self.settings_snapshot().download.client;
+        let resp = self.fetch_for(client, req).await;
+        let resp = resp.map_err(|e| e.to_string())?;
         let meta = validate_torrent_response(
             link,
             resp.status,
@@ -123,10 +128,19 @@ impl TorrentService {
     }
 
     /// Why the built-in client does not run while it has something to do, whichever client is
-    /// selected. Changes come as [`super::TorrentEvent::ClientWaitChanged`].
+    /// selected. Changes come as [`super::TorrentEvent::ClientWaitChanged`] or `DownloadsChanged`.
     pub fn builtin_error(&self) -> Option<String> {
         #[cfg(feature = "builtin-client")]
-        return self.inner.builtin.engine_error();
+        return self.inner.builtin.engine_error().or_else(|| {
+            // It does not get a torrent whose `.torrent` cannot be fetched.
+            let why = self.inner.builtin.blocked()?;
+            let waits = |d: &DownloadRequest| {
+                d.client == ClientKind::Builtin
+                    && d.state == DownloadState::Queued
+                    && d.last_error.as_deref() == Some(why)
+            };
+            self.downloads().iter().any(waits).then(|| why.into())
+        });
         #[cfg(not(feature = "builtin-client"))]
         None
     }

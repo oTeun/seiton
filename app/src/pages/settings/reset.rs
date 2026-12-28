@@ -1,6 +1,6 @@
 //! Settings > Reset page (#36): put one page's settings back to their defaults. Data that is
 //! not a preference stays: library folders, matching rules, the AniList username, feed
-//! sources and keyring passwords.
+//! sources and keyring passwords, except those of the proxies.
 
 use seiton_store::Settings;
 use seiton_store::settings::{LibrarySettings, RecognitionSettings};
@@ -140,6 +140,8 @@ mod tests {
         t.filter.filters_initialized = true;
         t.discovery.search_source_id = "nyaa".into();
         t.clients.qbittorrent.port = 1;
+        t.clients.builtin.proxy.kind = seiton_torrent::settings::BuiltinProxyKind::Socks5;
+        t.clients.builtin.proxy.host = "proxy".into();
         t.download.client = seiton_torrent::ClientKind::Transmission;
         t.download.fallback_folder = "/x".into();
         reset_torrents(&mut t);

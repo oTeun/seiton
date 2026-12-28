@@ -1,5 +1,7 @@
 //! `Builtin` against a seeder on this computer: no network.
 
+mod proxy;
+
 use super::engine::tests::{bytes, local_engine, seed};
 use super::*;
 use crate::download::{DownloadOrigin, DownloadRequest, DownloadState};
@@ -49,21 +51,31 @@ impl Rig {
     }
 
     fn client_with_peers(&self, settings: BuiltinSettings, peers: bool) -> Client {
-        let (tx, events) = async_channel::unbounded();
         let port = self.seeder.listen_port().unwrap();
         let peers = if peers {
             vec![(std::net::Ipv4Addr::LOCALHOST, port).into()]
         } else {
             Vec::new()
         };
+        self.start(settings, Some(peers), &ProxySettings::default())
+    }
+
+    fn start(
+        &self,
+        settings: BuiltinSettings,
+        local_peers: Option<Vec<SocketAddr>>,
+        proxy: &ProxySettings,
+    ) -> Client {
+        let (tx, events) = async_channel::unbounded();
         let b = Builtin::build(
             TorrentDb::open(self.store.clone()).unwrap(),
             Arc::new(SystemClock),
             tx,
             self.state_dir(),
             settings,
-            Some(peers),
+            local_peers,
         );
+        b.set_proxy(proxy);
         let task = tokio::spawn({
             let b = b.clone();
             async move { b.run().await }

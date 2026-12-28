@@ -9,12 +9,14 @@
 mod driver;
 mod engine;
 mod files;
+mod proxy;
 mod storage;
 #[cfg(test)]
 mod tests;
 mod video;
 
 pub use engine::{Engine, EngineConfig};
+pub use proxy::Socks5;
 
 use crate::clients::{
     AddOutcome, AddRequest, ClientBackend, ClientError, ClientFile, ClientResult, ClientTorrent,
@@ -26,8 +28,11 @@ use crate::net::BoxFuture;
 use crate::repo::{BuiltinTorrent, TorrentDb};
 use crate::service::{Clock, TorrentEvent};
 use crate::settings::BuiltinSettings;
+use engine::Cut;
 use files::{NONE_CHOSEN, TorrentFiles};
 use librqbit::ManagedTorrent;
+use proxy::Route;
+use seiton_store::settings::ProxySettings;
 use std::collections::HashMap;
 use std::net::SocketAddr;
 use std::path::PathBuf;
@@ -53,6 +58,7 @@ struct Shared {
     events: async_channel::Sender<TorrentEvent>,
     state_dir: PathBuf,
     settings: Mutex<BuiltinSettings>,
+    network: Mutex<Network>,
     /// What the engine has loaded, by hash: the live numbers for [`ClientBackend::list`].
     live: Mutex<HashMap<String, Arc<ManagedTorrent>>>,
     /// Removed torrents whose files are still to be cleaned up. Their rows are gone.
@@ -65,6 +71,14 @@ struct Shared {
     running: watch::Sender<bool>,
     /// Tests: stay on this computer and connect to these peers.
     local_peers: Option<Vec<SocketAddr>>,
+}
+
+#[derive(Default)]
+struct Network {
+    /// `None` until the app has said it: the engine must not start before that.
+    route: Option<Route>,
+    /// For the engine that was started last.
+    cut: Option<Cut>,
 }
 
 #[derive(Clone)]
@@ -109,6 +123,7 @@ impl Builtin {
                 events,
                 state_dir,
                 settings: Mutex::new(settings),
+                network: Mutex::default(),
                 live: Mutex::default(),
                 removals: Mutex::default(),
                 engine_error: Mutex::default(),
@@ -126,6 +141,24 @@ impl Builtin {
             *current = settings;
             drop(current);
             self.shared.wake.notify_one();
+        }
+    }
+
+    /// The app's proxy, password included (#392). The engine does not start before the first call.
+    /// A change ends its traffic before this returns; the driver then starts another engine.
+    pub fn set_proxy(&self, proxy: &ProxySettings) {
+        let route = Some(Route::new(proxy));
+        let mut network = lock(&self.shared.network);
+        if network.route != route {
+            network.route = route;
+            if let Some(cut) = network.cut.take() {
+                cut();
+            }
+            drop(network);
+            // Before that, a wake would only skip the delay of `run`.
+            if *self.shared.running.borrow() {
+                self.shared.wake.notify_one();
+            }
         }
     }
 

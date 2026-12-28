@@ -418,6 +418,13 @@ impl TorrentService {
         self.state().secrets = s;
     }
 
+    /// The app's proxy (SET-ADV-01), password included, for the built-in client, which does not
+    /// start before this is called. A change applies at once.
+    #[cfg(feature = "builtin-client")]
+    pub fn set_proxy(&self, proxy: &seiton_store::settings::ProxySettings) {
+        self.inner.builtin.set_proxy(proxy);
+    }
+
     /// How a search gets a missing episode mapping. Without it, only what is stored counts.
     pub fn set_mapping_fetch(&self, fetch: MappingFetch) {
         self.state().mapping_fetch = Some(fetch);

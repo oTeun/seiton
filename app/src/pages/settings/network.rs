@@ -212,7 +212,8 @@ impl NewInput for Context<'_, SettingsView> {
 }
 
 impl SettingsView {
-    /// Change the proxy; it is read at startup, so say so when it changed.
+    /// Change the proxy. All but the built-in torrent client read it at startup, so say so when it
+    /// changed.
     fn update_proxy(&mut self, cx: &mut Context<Self>, f: impl FnOnce(&mut ProxySettings)) {
         let before = self.state.read(cx).settings.proxy.clone();
         self.update_settings(cx, |s| f(&mut s.proxy));

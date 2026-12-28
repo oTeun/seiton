@@ -203,7 +203,7 @@ struct DayLayout {
     bottom_gap: f32,
     /// Compact split button sizing (narrow 1320 and below).
     compact_button: bool,
-    /// The title gets the room: "N behind" sits at the end of the episode line (3-day view).
+    /// Not enough width for "N behind" beside the title (3-day) or episode label (7-day).
     behind_below: bool,
     /// Vertical space between two air times.
     group_gap: f32,
@@ -344,6 +344,17 @@ fn day_layout(content: f32, rem_size: f32, days: i32) -> DayLayout {
     } else {
         card_fit(column)
     };
+    let card_w = (column - RAIL_INSET).max(0.0);
+    let text_w = match fit {
+        CardFit::Beside => card_w - 2.0 * CARD_PAD - cover_w - layout::SPACE_SM_MD,
+        CardFit::Above | CardFit::Bare => card_w - 2.0 * CARD_PAD,
+    };
+    let behind_below = text_w < 135.0 * rem_size / 16.0;
+    let wrap_extra = if behind_below {
+        (12.0 * rem_size / 16.0).round()
+    } else {
+        0.0
+    };
     DayLayout {
         three_day: false,
         column,
@@ -355,12 +366,12 @@ fn day_layout(content: f32, rem_size: f32, days: i32) -> DayLayout {
         card_gap: layout::SPACE_SM_MD,
         bottom_gap: layout::SPACE_XS,
         compact_button: true,
-        behind_below: false,
+        behind_below,
         group_gap: RAIL_GROUP_GAP,
         beside_h: text.max(cover_h) + 2.0 * CARD_PAD,
         inner_h: text.max(cover_h),
-        above_h: cover_h + layout::SPACE_XS_SM + text + 2.0 * CARD_PAD,
-        bare_h: text + 2.0 * CARD_PAD,
+        above_h: cover_h + layout::SPACE_XS_SM + text + wrap_extra + 2.0 * CARD_PAD,
+        bare_h: text + wrap_extra + 2.0 * CARD_PAD,
         time_h,
         now_h,
     }
@@ -3025,15 +3036,16 @@ impl SchedulePage {
         let mut meta = div()
             .flex()
             .flex_row()
+            .flex_wrap()
             .items_center()
-            .gap(px(layout::SPACE_XS_SM))
-            .whitespace_nowrap()
-            .overflow_hidden()
+            .gap_x(px(layout::SPACE_XS_SM))
+            .gap_y(px(layout::SPACE_2XS))
             .text_size(ui_size(layout::TEXT_SMALL))
             .text_color(theme.text_muted)
             .child(
                 div()
                     .flex_none()
+                    .whitespace_nowrap()
                     .font_features(tabular())
                     .child(slot.label.clone()),
             );
@@ -3041,6 +3053,7 @@ impl SchedulePage {
             meta = meta.child(
                 div()
                     .flex_none()
+                    .whitespace_nowrap()
                     .text_color(theme.accent)
                     .font_weight(gpui::FontWeight::MEDIUM)
                     .child("In list"),
@@ -3056,6 +3069,7 @@ impl SchedulePage {
                     .text_color(theme.on_accent)
                     .font_weight(gpui::FontWeight::SEMIBOLD)
                     .font_features(tabular())
+                    .whitespace_nowrap()
                     .child(format!("{n} behind")),
             );
         }
@@ -3506,6 +3520,11 @@ mod tests {
         assert_eq!(week.beside_h, 104.0);
         assert_eq!(day_layout(1600.0, 24.0, 7).beside_h, 135.5);
         assert_eq!(day_layout(0.0, 16.0, 7).column, 0.0);
+        // At 1320px window width (~1004px content), 7-day cards wrap "N behind" below "Ep N".
+        let week_mid = day_layout(1004.0, 16.0, 7);
+        assert_eq!(week_mid.fit, CardFit::Above);
+        assert!(week_mid.behind_below);
+        assert!(week_mid.above_h > day_layout(1300.0, 16.0, 7).above_h);
 
         // B3 3-day steps: wide (2000px) -> 146 px card, 80x120 poster;
         // 1320px -> 136 px card, 76x114 poster; compact (900px) -> 123 px card, 70x105 poster.

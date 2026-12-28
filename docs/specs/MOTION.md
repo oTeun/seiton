@@ -306,9 +306,13 @@ from `seiton_ui::tabs`.
 
 - **Show more / Show less**: animate the height (`COLLAPSE`) with an edge fade at the clamp line
   (`with_edge_fade`), so the cut-off text dissolves instead of being sliced.
-- **Episode pager**: the outgoing page doesn't stay. The incoming grid enters with a 12 px offset
-  in the paging direction plus a fade (`BASE`). The minimap's current segment and the range
-  chip's selected wash slide (`MOVE`).
+- **Episode pager**: the outgoing page glides out while the incoming page glides in over the
+  full grid width, clipped to the grid, with the Schedule's critically damped spring (`SPRING`),
+  keeping velocity on repeated presses and gliding evenly on held Left/Right arrow keys. Jumps
+  across several pages (chips, minimap, First/Last, Up next, Go to episode) glide one page
+  width straight to the target page. Opening an anime, progress-driven page changes and reduced
+  motion snap with no movement. While gliding, only two pages are built (one at rest), cards do
+  not react to the pointer, and the grid holds the taller of the two heights until at rest.
 - **Go to episode** smooth-scrolls to the card, then flashes it (the flash exists already).
 - Optional (★, M): subtle **banner parallax**, where the banner scrolls at 0.6× and dims as the
   page scrolls. It looks great on anime art, but the anime page view has to re-render on every

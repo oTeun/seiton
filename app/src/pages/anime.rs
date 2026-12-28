@@ -160,9 +160,8 @@ pub struct AnimePage {
     pub(super) mapping: Option<(AnimeId, Arc<AnimeMapping>)>,
     /// Episode page; `None` shows the one with the next episode to watch.
     pub(super) episode_page: Option<usize>,
-    /// The episode page last drawn, the direction of the last page change and how many
-    /// changes there were: the grid slides in from that side (MOTION.md 4.10).
-    pub(super) episode_page_shown: std::cell::Cell<(usize, f32, u64)>,
+    /// Spring glide between episode pages (MOTION.md 4.10).
+    pub(super) episode_glide: super::anime_episodes::PageGlide,
     /// Episode cube last shaken because it has no file: episode, animation key.
     pub(super) episode_shake: Option<(u32, usize)>,
     /// Episode card whose context menu is open, and where (#108).
@@ -286,7 +285,7 @@ impl AnimePage {
             refreshing: None,
             mapping: None,
             episode_page: None,
-            episode_page_shown: std::cell::Cell::new((usize::MAX, 0.0, 0)),
+            episode_glide: super::anime_episodes::PageGlide::new(),
             episode_shake: None,
             episode_menu: None,
             episode_flash: None,
@@ -336,6 +335,11 @@ impl AnimePage {
             .as_ref()
             .filter(|(m, _)| *m == id)
             .map(|(_, m)| m.as_ref())
+    }
+
+    /// Whether an anime-page menu, select or date picker is open.
+    pub(super) fn has_open_overlay(&self) -> bool {
+        self.episode_menu.is_some() || self.select_open.is_some() || self.dates.is_open()
     }
 
     /// Esc (#14): the episode menu, an open select of the list panel or its date picker.
@@ -392,7 +396,7 @@ impl AnimePage {
             self.flush_recognition(cx);
             self.shown = Some(id);
             self.episode_page = None;
-            self.episode_page_shown.set((usize::MAX, 0.0, 0));
+            self.episode_glide.reset();
             self.episode_shake = None;
             self.episode_menu = None;
             self.episode_flash = None;

@@ -7,7 +7,7 @@
 //! the context menu, the global search box) through [`ScheduleEvent`]s.
 
 pub(super) mod card;
-mod strip;
+pub(super) mod strip;
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
@@ -3222,12 +3222,32 @@ impl Shell {
             .into_any_element()
     }
 
-    /// An arrow key: the Schedule moves its days, the other pages the focused anime.
+    /// Whether a shell-level menu, dialog, popover or drawer is open over the page.
+    fn has_overlay_open(&self, cx: &App) -> bool {
+        self.menu.is_some()
+            || self.releases.is_some()
+            || self.confirm.is_some()
+            || self.palette.is_some()
+            || self.setup.open
+            || self.select_open.is_some()
+            || self.dates.is_open()
+            || self.pages.list.batch.is_some()
+            || self.pages.browser.matching.is_some()
+            || self.torrents.read(cx).is_find_open()
+    }
+
+    /// An arrow key: the Schedule moves its days, the anime page flips episode pages on Left
+    /// and Right, and the other pages move the focused anime.
     pub(crate) fn arrow_key(&mut self, step: Step, cx: &mut Context<Self>) {
-        if self.state.read(cx).page() == crate::nav::Page::Schedule {
-            self.schedule.update(cx, |p, cx| p.key(step, cx));
-        } else {
-            self.step_focus(step, false, cx);
+        if self.has_overlay_open(cx) {
+            return;
+        }
+        match self.state.read(cx).page() {
+            crate::nav::Page::Schedule => self.schedule.update(cx, |p, cx| p.key(step, cx)),
+            crate::nav::Page::Anime(_) if matches!(step, Step::Left | Step::Right) => {
+                self.anime.update(cx, |p, cx| p.episode_key(step, cx));
+            }
+            _ => self.step_focus(step, false, cx),
         }
     }
 

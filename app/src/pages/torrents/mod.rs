@@ -160,6 +160,11 @@ impl TorrentsPage {
         closed
     }
 
+    /// Whether the Find torrents drawer is open.
+    pub(crate) fn is_find_open(&self) -> bool {
+        self.ui.find.is_some()
+    }
+
     /// Esc with the Find torrents drawer open: an open select inside it first, then the
     /// drawer. False when the drawer is not open.
     pub(crate) fn close_find_on_escape(&mut self, cx: &mut Context<Self>) -> bool {

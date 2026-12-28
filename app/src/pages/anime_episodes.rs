@@ -5,9 +5,10 @@
 //! title and air date, watched, up next and not downloaded, and whether the change that set
 //! them reached AniList. Long shows page with range chips, or a minimap and pager.
 
+use std::collections::HashMap;
 use std::f32::consts::PI;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use gpui::{
     Animation, AnimationExt as _, AnyElement, App, Bounds, Context, Div, InteractiveElement as _,
@@ -36,10 +37,12 @@ use seiton_ui::menu::{menu_heading, menu_row, menu_row_danger, menu_separator, p
 use seiton_ui::theme::{Theme, grey, ink, layout};
 use seiton_ui::typography::ui_size;
 
+use super::Step;
 use super::anime::section_with;
 use super::anime::{AnimePage, AnimePageEvent};
 use super::menu_items::join_sections;
 use super::releases::{EpisodeRef, Place, episode_label, in_view, releases_button, track};
+use super::schedule::strip::step_critical_spring;
 use crate::episode_downloads::EpisodeDownload;
 use crate::state::AppState;
 use crate::stills::{EpisodeImage, episode_image};
@@ -57,6 +60,236 @@ const PAGE_CHIPS_MAX: usize = 8;
 const GRID_W_GUESS: f32 = 700.0;
 const MINIMAP_H: f32 = 22.0;
 const MINIMAP_GAP: f32 = 2.0;
+/// Key presses closer than this in the same direction count as a held key (matches `Strip::key`).
+const KEY_REPEAT: Duration = Duration::from_millis(60);
+
+/// Which episode page(s) to build for this frame.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) enum VisiblePages {
+    /// At rest: build only this one page.
+    One(usize),
+    /// Gliding: build `left` and `right` side by side, shifted left by `frac` page widths
+    /// (`0.0..=1.0`).
+    Two {
+        left: usize,
+        right: usize,
+        frac: f32,
+    },
+}
+
+/// Spring glide between episode pages (MOTION.md 4.10): a virtual strip stepped by the
+/// Schedule's critically damped spring so repeated keys keep their speed, a held key moves
+/// evenly, and a jump across many pages glides only one page width straight to its target.
+pub(super) struct PageGlide {
+    initialized: bool,
+    target_page: usize,
+    at: f32,
+    speed: f32,
+    goal: i32,
+    moving: bool,
+    last: Option<Instant>,
+    last_key: Option<(Instant, i32)>,
+    /// Contiguous slot range around `at`..=`goal` mapped to episode page indices.
+    slots: HashMap<i32, usize>,
+}
+
+impl PageGlide {
+    pub(super) fn new() -> Self {
+        Self {
+            initialized: false,
+            target_page: 0,
+            at: 0.0,
+            speed: 0.0,
+            goal: 0,
+            moving: false,
+            last: None,
+            last_key: None,
+            slots: HashMap::new(),
+        }
+    }
+
+    /// Drop state when opening another anime so its initial page snaps without gliding.
+    pub(super) fn reset(&mut self) {
+        *self = Self::new();
+    }
+
+    pub(super) fn target(&self) -> usize {
+        self.target_page
+    }
+
+    /// Snap to `page` at rest with no motion.
+    fn jump(&mut self, page: usize) {
+        self.initialized = true;
+        self.target_page = page;
+        self.at = 0.0;
+        self.speed = 0.0;
+        self.goal = 0;
+        self.moving = false;
+        self.last = None;
+        self.slots.clear();
+        self.slots.insert(0, page);
+    }
+
+    /// Reconcile with the shown page before drawing: first draw, progress-driven page
+    /// changes or shrinking page counts snap without starting a glide.
+    pub(super) fn sync(&mut self, current: usize, page_count: usize) {
+        if page_count <= 1 {
+            self.jump(0);
+            return;
+        }
+        let max = page_count - 1;
+        let current = current.min(max);
+        if !self.initialized || self.target_page != current {
+            self.jump(current);
+            return;
+        }
+        for page in self.slots.values_mut() {
+            *page = (*page).min(max);
+        }
+    }
+
+    /// Glide to `target` from the current position and velocity. A jump across several pages
+    /// from rest glides one page width straight to `target`. Returns `true` when the target
+    /// changed.
+    pub(super) fn go_to(&mut self, target: usize, page_count: usize, now: Instant) -> bool {
+        if page_count <= 1 {
+            return false;
+        }
+        let target = target.min(page_count - 1);
+        if target == self.target_page {
+            return false;
+        }
+        let dir: i32 = if target > self.target_page { 1 } else { -1 };
+        let new_goal = if !self.moving {
+            self.slots.insert(dir, target);
+            self.last = Some(now);
+            dir
+        } else {
+            let (vis_lo, vis_hi) = self.visible_slot_pair();
+            if self.slots.get(&vis_lo) == Some(&target) {
+                vis_lo
+            } else if self.slots.get(&vis_hi) == Some(&target) {
+                vis_hi
+            } else if target.abs_diff(self.target_page) == 1 {
+                let cand = self.goal + dir;
+                let clashes =
+                    (cand == vis_lo || cand == vis_hi) && self.slots.get(&cand) != Some(&target);
+                let slot = if clashes {
+                    if dir > 0 { vis_hi + 1 } else { vis_lo - 1 }
+                } else {
+                    cand
+                };
+                self.slots.insert(slot, target);
+                slot
+            } else {
+                // Multi-page jump mid-flight: place on the nearest off-screen slot so what is
+                // currently visible does not pop.
+                let slot = if dir > 0 { vis_hi + 1 } else { vis_lo - 1 };
+                self.slots.insert(slot, target);
+                slot
+            }
+        };
+        self.goal = new_goal;
+        self.target_page = target;
+        self.moving = true;
+        true
+    }
+
+    /// Step by `delta` pages (`-1` or `+1`), e.g. from the Prev/Next buttons.
+    pub(super) fn step(&mut self, delta: i32, page_count: usize, now: Instant) -> Option<usize> {
+        if page_count <= 1 || delta == 0 {
+            return None;
+        }
+        let next = (self.target_page as isize + delta as isize).clamp(0, (page_count - 1) as isize)
+            as usize;
+        self.go_to(next, page_count, now).then_some(next)
+    }
+
+    /// An arrow key (`-1` for Left, `+1` for Right). Held repeats wait until the glide has
+    /// nearly arrived (like `Strip::key`), so holding moves evenly and stops soon after.
+    pub(super) fn key(&mut self, delta: i32, page_count: usize, now: Instant) -> Option<usize> {
+        if page_count <= 1 || delta == 0 {
+            return None;
+        }
+        let repeat = self
+            .last_key
+            .is_some_and(|(t, d)| d == delta && now.duration_since(t) < KEY_REPEAT);
+        self.last_key = Some((now, delta));
+        let left = (self.goal as f32 - self.at).abs();
+        if repeat && self.moving && left > delta.abs() as f32 * 0.6 {
+            return None;
+        }
+        self.step(delta, page_count, now)
+    }
+
+    /// Advance to `now` with `step_px` pixels per page width. Returns `true` while still
+    /// moving and needing another frame.
+    pub(super) fn tick(&mut self, now: Instant, step_px: f32, reduced: bool) -> bool {
+        if !self.moving {
+            self.last = None;
+            return false;
+        }
+        if reduced {
+            self.jump(self.target_page);
+            return false;
+        }
+        let dt = self
+            .last
+            .map_or(0.0, |t| now.duration_since(t).as_secs_f32())
+            .min(0.1);
+        self.last = Some(now);
+        if !step_critical_spring(
+            &mut self.at,
+            &mut self.speed,
+            self.goal as f32,
+            dt,
+            step_px.max(1.0),
+        ) {
+            self.jump(self.target_page);
+        }
+        self.moving
+    }
+
+    /// The one page at rest, or the two adjacent pages currently in view while gliding.
+    pub(super) fn visible_pages(&self) -> VisiblePages {
+        if !self.moving {
+            return VisiblePages::One(self.target_page);
+        }
+        let min_slot = self.slots.keys().copied().min().unwrap_or(self.goal);
+        let max_slot = self.slots.keys().copied().max().unwrap_or(self.goal);
+        if min_slot == max_slot {
+            return VisiblePages::One(self.target_page);
+        }
+        let (lo, hi) = self.visible_slot_pair();
+        let at = self.at.clamp(min_slot as f32, max_slot as f32);
+        let frac = (at - lo as f32).clamp(0.0, 1.0);
+        let left = self.slots.get(&lo).copied().unwrap_or(self.target_page);
+        let right = self.slots.get(&hi).copied().unwrap_or(self.target_page);
+        if left == right {
+            VisiblePages::One(left)
+        } else {
+            VisiblePages::Two { left, right, frac }
+        }
+    }
+
+    fn visible_slot_pair(&self) -> (i32, i32) {
+        let min_slot = self.slots.keys().copied().min().unwrap_or(self.goal);
+        let max_slot = self.slots.keys().copied().max().unwrap_or(self.goal);
+        let at = self.at.clamp(min_slot as f32, max_slot as f32);
+        let lo = if at == at.floor() {
+            let k = at as i32;
+            if (self.goal as f32) < at || k >= max_slot {
+                k - 1
+            } else {
+                k
+            }
+        } else {
+            at.floor() as i32
+        }
+        .clamp(min_slot, (max_slot - 1).max(min_slot));
+        (lo, lo + 1)
+    }
+}
 
 /// Sync state of one episode's watched mark.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -295,6 +528,8 @@ struct GridLook {
     backdrop: Option<(gpui::ImageSource, f32, bool)>,
     blur_unwatched: bool,
     reduced: bool,
+    /// Cards do not react to the pointer while two pages glide past.
+    gliding: bool,
 }
 
 impl AnimePage {
@@ -331,6 +566,14 @@ impl AnimePage {
         } else {
             GRID_W_GUESS
         };
+        let step_px = grid_w + GAP_X;
+        self.episode_glide.sync(current, pages.len());
+        if self
+            .episode_glide
+            .tick(Instant::now(), step_px, cx.reduce_motion())
+        {
+            window.request_animation_frame();
+        }
         let nav = match pages.len() {
             1 => None,
             n if n <= PAGE_CHIPS_MAX => {
@@ -353,9 +596,56 @@ impl AnimePage {
                     )),
             ),
         };
-        let look = self.grid_look(anime, grid_w, cx);
-        let grid = self.episode_grid(theme, &facts, pages[current], &look, window, cx);
-        let grid = self.slide_on_page_change(self.measured_grid(grid, cx), current);
+        let visible = self.episode_glide.visible_pages();
+        let gliding = matches!(visible, VisiblePages::Two { .. });
+        tracing::trace!(
+            total_pages = pages.len(),
+            built_pages = if gliding { 2 } else { 1 },
+            ?visible,
+            "episode grid"
+        );
+        let look = self.grid_look(anime, grid_w, gliding, cx);
+        self.episode_anchors.borrow_mut().clear();
+        let content = match visible {
+            VisiblePages::One(page) => {
+                self.episode_grid(theme, &facts, pages[page], &look, window, cx)
+            }
+            VisiblePages::Two { left, right, frac } => {
+                let left_grid = self
+                    .episode_grid(theme, &facts, pages[left], &look, window, cx)
+                    .flex_none()
+                    .w(px(grid_w));
+                let right_grid = self
+                    .episode_grid(theme, &facts, pages[right], &look, window, cx)
+                    .flex_none()
+                    .w(px(grid_w));
+                // On whole device pixels, so card lines and text move as one (as on the Schedule).
+                let scale = window.scale_factor();
+                let x = ((-frac * step_px) * scale).round() / scale;
+                let track = div()
+                    .relative()
+                    .left(px(x))
+                    .flex()
+                    .flex_row()
+                    .items_start()
+                    .gap(px(GAP_X))
+                    .child(left_grid)
+                    .child(right_grid);
+                // Keep the 4 px up-next outline unclipped top and bottom while clipping sideways.
+                // The flex row takes the taller of the two pages so nothing below jumps.
+                div()
+                    .relative()
+                    .w_full()
+                    .min_w_0()
+                    .py(px(layout::SPACE_XS))
+                    .my(px(-layout::SPACE_XS))
+                    .overflow_hidden()
+                    .child(track)
+                    // Over the cards while gliding: they neither light up nor take clicks.
+                    .child(div().absolute().inset_0().occlude())
+            }
+        };
+        let grid = self.measured_grid(content, cx);
         let menu = self.episode_card_menu(theme, &facts, cx);
         section_with(theme, "Episodes", summary)
             .children(nav)
@@ -407,7 +697,7 @@ impl AnimePage {
     }
 
     /// Columns, card width and the backdrop for cards without a still.
-    fn grid_look(&self, anime: &Anime, grid_w: f32, cx: &App) -> GridLook {
+    fn grid_look(&self, anime: &Anime, grid_w: f32, gliding: bool, cx: &App) -> GridLook {
         let cols = columns_for(grid_w);
         let state = self.state.read(cx);
         let backdrop = {
@@ -425,6 +715,7 @@ impl AnimePage {
             backdrop,
             blur_unwatched: state.settings.appearance.blur_unwatched_stills,
             reduced: cx.reduce_motion(),
+            gliding,
         }
     }
 
@@ -453,7 +744,6 @@ impl AnimePage {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Div {
-        self.episode_anchors.borrow_mut().clear();
         let mut grid = div()
             .grid()
             .grid_cols(look.cols as u16)
@@ -495,18 +785,23 @@ impl AnimePage {
             EpisodeSync::Synced
         };
         let key = SharedString::from(format!("anime-ep-card-{n}"));
-        let hover = hover_amount(&key, window, cx);
+        let hover = if look.gliding {
+            0.0
+        } else {
+            hover_amount(&key, window, cx)
+        };
         let model =
             self.episode_card_model(facts, look, i, n, resume, download.as_ref(), hover, cx);
         let place = Place::default();
         let of = episode_ref(facts.anime, n);
         // On disk or on a disconnected drive there is nothing to fetch: right click has Releases.
-        let corner = (!file && !away && of.has_card(self.state.read(cx))).then(|| {
-            self.episode_anchors
-                .borrow_mut()
-                .insert(n, (of.clone(), place.clone()));
-            self.releases_corner(theme, n, &of, &place, cx)
-        });
+        let corner =
+            (!look.gliding && !file && !away && of.has_card(self.state.read(cx))).then(|| {
+                self.episode_anchors
+                    .borrow_mut()
+                    .insert(n, (of.clone(), place.clone()));
+                self.releases_corner(theme, n, &of, &place, cx)
+            });
         let slots = EpisodeCardSlots {
             sync: self.episode_sync_icon(theme, id, n, sync, cx),
             overlay: self.flash_overlay(theme, n, look.reduced),
@@ -524,32 +819,34 @@ impl AnimePage {
             .relative()
             .min_w_0()
             .on_hover(hover_listener(key, window))
-            .tooltip(text_tooltip(tip))
-            .on_click(cx.listener(move |this, _, _, cx| {
-                this.episode_menu = None;
-                this.episode_flash = None;
-                if file {
-                    this.state.update(cx, |s, cx| s.play_episode(id, n, cx));
-                } else if needs_pick {
-                    cx.emit(AnimePageEvent::Releases(pick_of.clone(), pick_place.get()));
-                } else if downloads {
-                    this.state
-                        .update(cx, |s, cx| s.click_download(id, n, None, cx));
-                } else {
-                    // A new key per click restarts the animation.
-                    let key = this.episode_shake.map_or(0, |(_, k)| k + 1);
-                    this.episode_shake = Some((n, key));
-                }
-                cx.notify();
-            }))
-            .on_mouse_down(
-                MouseButton::Right,
-                cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
-                    this.episode_menu = has_menu.then_some((n, ev.position));
-                    cx.stop_propagation();
-                    cx.notify();
-                }),
-            )
+            .when(!look.gliding, |el| {
+                el.tooltip(text_tooltip(tip))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.episode_menu = None;
+                        this.episode_flash = None;
+                        if file {
+                            this.state.update(cx, |s, cx| s.play_episode(id, n, cx));
+                        } else if needs_pick {
+                            cx.emit(AnimePageEvent::Releases(pick_of.clone(), pick_place.get()));
+                        } else if downloads {
+                            this.state
+                                .update(cx, |s, cx| s.click_download(id, n, None, cx));
+                        } else {
+                            // A new key per click restarts the animation.
+                            let key = this.episode_shake.map_or(0, |(_, k)| k + 1);
+                            this.episode_shake = Some((n, key));
+                        }
+                        cx.notify();
+                    }))
+                    .on_mouse_down(
+                        MouseButton::Right,
+                        cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
+                            this.episode_menu = has_menu.then_some((n, ev.position));
+                            cx.stop_propagation();
+                            cx.notify();
+                        }),
+                    )
+            })
             .child(episode_card(theme, &model, slots));
         // The last shaken card keeps its wrapper after the shake settles: dropping it would
         // change the card's element id between mouse down and up and lose the click.
@@ -698,6 +995,7 @@ impl AnimePage {
         div()
             .relative()
             .w_full()
+            .min_w_0()
             .child(grid)
             .child(super::anime::measure_width(self.episode_grid_w.clone(), cx))
             .child(
@@ -716,29 +1014,6 @@ impl AnimePage {
                 .absolute()
                 .inset_0(),
             )
-    }
-
-    /// Paging slides the new grid in from the side it came from (MOTION.md 4.10); the first
-    /// draw of an anime's grid doesn't move.
-    fn slide_on_page_change(&self, grid: Div, current: usize) -> AnyElement {
-        let (last_page, mut dir, mut changes) = self.episode_page_shown.get();
-        if last_page != current {
-            if last_page != usize::MAX {
-                dir = if current > last_page { 1.0 } else { -1.0 };
-                changes += 1;
-            }
-            self.episode_page_shown.set((current, dir, changes));
-        }
-        if changes > 0 {
-            grid.with_animation(
-                gpui::ElementId::NamedInteger("episode-page".into(), changes),
-                seiton_ui::motion::BASE.animation(),
-                move |el, t| el.opacity(t).left(px(12.0 * dir * (1.0 - t))),
-            )
-            .into_any_element()
-        } else {
-            grid.into_any_element()
-        }
     }
 
     /// The open episode card menu, if any.
@@ -818,21 +1093,14 @@ impl AnimePage {
         Some(el)
     }
 
-    /// "Go to episode" (#144): jump to the page of the typed episode and flash its card.
-    pub(super) fn go_to_episode(&mut self, cx: &mut Context<Self>) {
-        let Some(id) = self.shown else {
-            return;
-        };
-        let Some(anime) = self
-            .state
-            .read(cx)
+    /// Episode count, number of pages and the default (up-next) page of the shown anime.
+    fn episode_page_bounds(&self, cx: &App) -> Option<(u32, usize, usize)> {
+        let id = self.shown?;
+        let state = self.state.read(cx);
+        let anime = state
             .row(id)
             .map(|r| r.anime.clone())
-            .or_else(|| self.anime(id))
-        else {
-            return;
-        };
-        let state = self.state.read(cx);
+            .or_else(|| self.anime(id))?;
         let progress = state.row(id).map_or(0, |r| r.entry.progress);
         let known = self
             .mapping_for(id)
@@ -843,11 +1111,78 @@ impl AnimePage {
                     .map_or(0, |l| l.episodes(id).iter().copied().max().unwrap_or(0)),
             );
         let count = episode_count(&anime, progress, known);
+        let pages = episode_pages(count, PAGE_SIZE).len();
+        Some((count, pages, default_page(progress, count)))
+    }
+
+    /// Left/Right arrow keys on the anime page: flip episode pages like on the Schedule.
+    pub(crate) fn episode_key(&mut self, step: Step, cx: &mut Context<Self>) {
+        if self.has_open_overlay() {
+            return;
+        }
+        let delta = match step {
+            Step::Left => -1,
+            Step::Right => 1,
+            Step::Up | Step::Down => return,
+        };
+        let Some((_, page_count, up_next)) = self.episode_page_bounds(cx) else {
+            return;
+        };
+        if page_count <= 1 {
+            return;
+        }
+        let current = self.episode_page.unwrap_or(up_next).min(page_count - 1);
+        self.episode_glide.sync(current, page_count);
+        if let Some(target) = self.episode_glide.key(delta, page_count, Instant::now()) {
+            self.episode_page = Some(target);
+            cx.notify();
+        }
+    }
+
+    /// Glide straight to episode page `target` (chips, minimap, First/Last, Up next, Go to).
+    fn go_to_episode_page(&mut self, target: usize, cx: &mut Context<Self>) {
+        let Some((_, page_count, up_next)) = self.episode_page_bounds(cx) else {
+            return;
+        };
+        if page_count <= 1 {
+            return;
+        }
+        let current = self.episode_page.unwrap_or(up_next).min(page_count - 1);
+        self.episode_menu = None;
+        self.episode_glide.sync(current, page_count);
+        if self.episode_glide.go_to(target, page_count, Instant::now()) {
+            self.episode_page = Some(self.episode_glide.target());
+            cx.notify();
+        }
+    }
+
+    /// Glide by `delta` pages (`-1` or `+1`) from the Prev/Next pager buttons.
+    fn step_episode_page(&mut self, delta: i32, cx: &mut Context<Self>) {
+        let Some((_, page_count, up_next)) = self.episode_page_bounds(cx) else {
+            return;
+        };
+        if page_count <= 1 {
+            return;
+        }
+        let current = self.episode_page.unwrap_or(up_next).min(page_count - 1);
+        self.episode_menu = None;
+        self.episode_glide.sync(current, page_count);
+        if let Some(target) = self.episode_glide.step(delta, page_count, Instant::now()) {
+            self.episode_page = Some(target);
+            cx.notify();
+        }
+    }
+
+    /// "Go to episode" (#144): jump to the page of the typed episode and flash its card.
+    pub(super) fn go_to_episode(&mut self, cx: &mut Context<Self>) {
+        let Some((count, _, _)) = self.episode_page_bounds(cx) else {
+            return;
+        };
         let field = self.episode_goto.clone();
         let Some(n) = parse_episode(&field.read(cx).value(), count) else {
             return;
         };
-        self.episode_page = Some(page_of(n));
+        self.go_to_episode_page(page_of(n), cx);
         let key = self.episode_flash.map_or(0, |(_, k)| k + 1);
         self.episode_flash = Some((n, key));
         // Bring the grid into view smoothly; the card then flashes (MOTION.md 4.10).
@@ -1084,8 +1419,7 @@ impl AnimePage {
                     )
                     .tooltip(text_tooltip(page_tip(s)))
                     .on_click(cx.listener(move |this, _, _, cx| {
-                        this.episode_page = Some(i);
-                        cx.notify();
+                        this.go_to_episode_page(i, cx);
                     })),
             );
         }
@@ -1181,8 +1515,7 @@ impl AnimePage {
                     })
                     .tooltip(text_tooltip(page_tip(s)))
                     .on_click(cx.listener(move |this, _, _, cx| {
-                        this.episode_page = Some(i);
-                        cx.notify();
+                        this.go_to_episode_page(i, cx);
                     })),
             );
         }
@@ -1216,20 +1549,35 @@ impl AnimePage {
     ) -> Div {
         let last_page = pages.len() - 1;
         let (first, last) = pages[current];
-        let go = |key: &'static str,
-                  glyph: Icon,
-                  tip: &'static str,
-                  to: usize,
-                  enabled: bool,
-                  cx: &mut Context<Self>| {
+        let go_to = |key: &'static str,
+                     glyph: Icon,
+                     tip: &'static str,
+                     to: usize,
+                     enabled: bool,
+                     cx: &mut Context<Self>| {
             icon_button(theme, glyph, enabled)
                 .id(key)
                 .size(px(28.0))
                 .tooltip(text_tooltip(tip))
                 .when(enabled, |el| {
                     el.on_click(cx.listener(move |this, _, _, cx| {
-                        this.episode_page = Some(to);
-                        cx.notify();
+                        this.go_to_episode_page(to, cx);
+                    }))
+                })
+        };
+        let step_by = |key: &'static str,
+                       glyph: Icon,
+                       tip: &'static str,
+                       delta: i32,
+                       enabled: bool,
+                       cx: &mut Context<Self>| {
+            icon_button(theme, glyph, enabled)
+                .id(key)
+                .size(px(28.0))
+                .tooltip(text_tooltip(tip))
+                .when(enabled, |el| {
+                    el.on_click(cx.listener(move |this, _, _, cx| {
+                        this.step_episode_page(delta, cx);
                     }))
                 })
         };
@@ -1238,7 +1586,7 @@ impl AnimePage {
             .flex_row()
             .items_center()
             .gap(px(4.0))
-            .child(go(
+            .child(go_to(
                 "anime-ep-first",
                 Icon::ArrowLeft,
                 "First page",
@@ -1246,11 +1594,11 @@ impl AnimePage {
                 current > 0,
                 cx,
             ))
-            .child(go(
+            .child(step_by(
                 "anime-ep-prev",
                 Icon::ChevronLeft,
                 "Previous page",
-                current.saturating_sub(1),
+                -1,
                 current > 0,
                 cx,
             ))
@@ -1272,15 +1620,15 @@ impl AnimePage {
                             .child(format!("Page {} of {}", current + 1, pages.len())),
                     ),
             )
-            .child(go(
+            .child(step_by(
                 "anime-ep-next",
                 Icon::ChevronRight,
                 "Next page",
-                (current + 1).min(last_page),
+                1,
                 current < last_page,
                 cx,
             ))
-            .child(go(
+            .child(go_to(
                 "anime-ep-last",
                 Icon::ArrowRight,
                 "Last page",
@@ -1329,8 +1677,7 @@ impl AnimePage {
         seiton_ui::button::btn_ghost(theme, "Up next")
             .id("anime-ep-up-next")
             .on_click(cx.listener(move |this, _, _, cx| {
-                this.episode_page = Some(up_next);
-                cx.notify();
+                this.go_to_episode_page(up_next, cx);
             }))
     }
 }
@@ -1585,5 +1932,182 @@ mod tests {
         assert!((w * 79.0 + MINIMAP_GAP * 78.0 - 790.0).abs() < 0.01);
         assert_eq!(minimap_segment_w(100.0, 1), 100.0);
         assert_eq!(minimap_segment_w(10.0, 200), 0.0);
+    }
+
+    fn ms(n: u64) -> Duration {
+        Duration::from_millis(n)
+    }
+
+    fn settle_glide(g: &mut PageGlide, t: &mut Instant) -> usize {
+        let mut frames = 0;
+        for _ in 0..2000 {
+            *t += ms(16);
+            frames += 1;
+            if !g.tick(*t, 700.0, false) {
+                return frames;
+            }
+        }
+        panic!("the episode glide never came to rest");
+    }
+
+    #[test]
+    fn arrow_keys_step_pages_and_stop_at_the_ends() {
+        let mut g = PageGlide::new();
+        let mut t = Instant::now();
+        g.sync(0, 5);
+        assert_eq!(g.visible_pages(), VisiblePages::One(0));
+
+        // At the first page, Left does nothing.
+        assert_eq!(g.key(-1, 5, t), None);
+        assert_eq!(g.visible_pages(), VisiblePages::One(0));
+
+        // Right glides 0 -> 1.
+        assert_eq!(g.key(1, 5, t), Some(1));
+        t += ms(80);
+        assert!(g.tick(t, 700.0, false));
+        match g.visible_pages() {
+            VisiblePages::Two { left, right, frac } => {
+                assert_eq!((left, right), (0, 1));
+                assert!(frac > 0.0 && frac < 1.0, "{frac}");
+            }
+            other => panic!("expected two gliding pages, got {other:?}"),
+        }
+        settle_glide(&mut g, &mut t);
+        assert_eq!(g.visible_pages(), VisiblePages::One(1));
+
+        // Left glides 1 -> 0, with page 0 entering from the left.
+        t += ms(200);
+        assert_eq!(g.key(-1, 5, t), Some(0));
+        t += ms(80);
+        assert!(g.tick(t, 700.0, false));
+        match g.visible_pages() {
+            VisiblePages::Two { left, right, frac } => {
+                assert_eq!((left, right), (0, 1));
+                assert!(frac > 0.0 && frac < 1.0, "{frac}");
+            }
+            other => panic!("expected two gliding pages, got {other:?}"),
+        }
+        settle_glide(&mut g, &mut t);
+        assert_eq!(g.visible_pages(), VisiblePages::One(0));
+
+        // At the last page, Right does nothing.
+        g.sync(4, 5);
+        assert_eq!(g.key(1, 5, t), None);
+        assert_eq!(g.visible_pages(), VisiblePages::One(4));
+
+        // A single-page show ignores both keys.
+        g.sync(0, 1);
+        assert_eq!(g.key(1, 1, t), None);
+        assert_eq!(g.key(-1, 1, t), None);
+    }
+
+    #[test]
+    fn repeated_key_keeps_position_and_speed() {
+        let mut g = PageGlide::new();
+        let mut t = Instant::now();
+        g.sync(0, 10);
+        assert_eq!(g.key(1, 10, t), Some(1));
+        for _ in 0..6 {
+            t += ms(16);
+            g.tick(t, 700.0, false);
+        }
+        let pos_before = g.at;
+        let speed_before = g.speed;
+        assert!(pos_before > 0.2 && speed_before > 1.0);
+
+        // Second press (> 60 ms later) moves on from here with the same speed.
+        t += ms(20);
+        assert_eq!(g.key(1, 10, t), Some(2));
+        assert_eq!(g.at, pos_before);
+        assert_eq!(g.speed, speed_before);
+
+        settle_glide(&mut g, &mut t);
+        assert_eq!(g.target(), 2);
+        assert_eq!(g.visible_pages(), VisiblePages::One(2));
+    }
+
+    #[test]
+    fn reversing_mid_flight_turns_around_without_jumping() {
+        let mut g = PageGlide::new();
+        let mut t = Instant::now();
+        g.sync(0, 10);
+        assert_eq!(g.key(1, 10, t), Some(1));
+        t += ms(90);
+        g.tick(t, 700.0, false);
+        let pos_before = g.at;
+        let speed_before = g.speed;
+        assert_eq!(g.key(-1, 10, t), Some(0));
+        assert_eq!(g.at, pos_before);
+        assert_eq!(g.speed, speed_before);
+        settle_glide(&mut g, &mut t);
+        assert_eq!(g.visible_pages(), VisiblePages::One(0));
+    }
+
+    #[test]
+    fn held_key_moves_evenly_and_stops_soon_after() {
+        let mut g = PageGlide::new();
+        let mut t = Instant::now();
+        g.sync(0, 79);
+        for _ in 0..30 {
+            g.key(1, 79, t);
+            t += ms(33);
+            g.tick(t, 700.0, false);
+        }
+        let at_release = g.at;
+        let target_at_release = g.target();
+        assert!((3..=12).contains(&target_at_release), "{target_at_release}");
+        assert!(g.goal as f32 - at_release < 1.7);
+        settle_glide(&mut g, &mut t);
+        assert_eq!(g.target(), target_at_release);
+        assert_eq!(g.visible_pages(), VisiblePages::One(target_at_release));
+    }
+
+    #[test]
+    fn multi_page_jump_glides_one_width_and_builds_only_two_pages_on_one_piece() {
+        let pages = episode_pages(1184, PAGE_SIZE);
+        assert_eq!(pages.len(), 79);
+        let mut g = PageGlide::new();
+        let mut t = Instant::now();
+        g.sync(0, pages.len());
+        assert_eq!(g.visible_pages(), VisiblePages::One(0));
+
+        // Jump straight from page 0 to the last page (78): one page width, only pages 0 and 78.
+        assert!(g.go_to(78, pages.len(), t));
+        assert_eq!(g.goal, 1);
+        let mut max_built = 0usize;
+        for _ in 0..2000 {
+            t += ms(16);
+            let moving = g.tick(t, 700.0, false);
+            match g.visible_pages() {
+                VisiblePages::Two { left, right, .. } => {
+                    assert_eq!((left, right), (0, 78));
+                    max_built = max_built.max(2);
+                }
+                VisiblePages::One(p) => {
+                    assert!(!moving);
+                    assert_eq!(p, 78);
+                    break;
+                }
+            }
+        }
+        assert_eq!(max_built, 2);
+        assert_eq!(g.visible_pages(), VisiblePages::One(78));
+    }
+
+    #[test]
+    fn progress_change_and_reduced_motion_do_not_glide() {
+        let mut g = PageGlide::new();
+        let mut t = Instant::now();
+        g.sync(0, 10);
+        // Progress moved default_page from 0 to 1: sync snaps without gliding.
+        g.sync(1, 10);
+        assert_eq!(g.visible_pages(), VisiblePages::One(1));
+        assert!(!g.tick(t, 700.0, false));
+
+        // With reduced motion, a key press snaps immediately on tick.
+        assert_eq!(g.key(1, 10, t), Some(2));
+        t += ms(16);
+        assert!(!g.tick(t, 700.0, true));
+        assert_eq!(g.visible_pages(), VisiblePages::One(2));
     }
 }

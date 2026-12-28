@@ -25,7 +25,30 @@ const MAX_SPEED: f32 = 3500.0;
 /// Below this speed (px/s) a glide has stopped: a quarter of a pixel per frame.
 const REST_SPEED: f32 = 16.0;
 /// Stiffness of the critically damped spring behind keys, buttons and the ends.
-const SPRING: f32 = 13.0;
+pub(crate) const SPRING: f32 = 13.0;
+
+/// One step of the critically damped spring (`SPRING`) from `at` toward `goal` over `dt`
+/// seconds, with `px` pixels per unit. Returns `false` once it has come to rest at `goal`.
+pub(crate) fn step_critical_spring(
+    at: &mut f32,
+    speed: &mut f32,
+    goal: f32,
+    dt: f32,
+    px: f32,
+) -> bool {
+    let x = *at - goal;
+    let c = *speed + SPRING * x;
+    let k = (-SPRING * dt).exp();
+    *at = goal + (x + c * dt) * k;
+    *speed = (*speed - SPRING * c * dt) * k;
+    if (*at - goal).abs() * px < 0.3 && speed.abs() * px < REST_SPEED {
+        *at = goal;
+        *speed = 0.0;
+        false
+    } else {
+        true
+    }
+}
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 enum Motion {
@@ -120,15 +143,7 @@ impl Axis {
                 }
             }
             Motion::Spring => {
-                let x = self.at - self.goal;
-                let c = self.speed + SPRING * x;
-                let k = (-SPRING * dt).exp();
-                self.at = self.goal + (x + c * dt) * k;
-                self.speed = (self.speed - SPRING * c * dt) * k;
-                if (self.at - self.goal).abs() * self.px < 0.3
-                    && self.speed.abs() * self.px < REST_SPEED
-                {
-                    self.at = self.goal;
+                if !step_critical_spring(&mut self.at, &mut self.speed, self.goal, dt, self.px) {
                     self.stop();
                 }
             }

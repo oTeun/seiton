@@ -1216,16 +1216,23 @@ impl AppState {
     /// Go back from Now Playing when it has nothing left to show (playback ended without a next
     /// episode, undo clicked, or post-close question cancelled); Home when no page came before it.
     pub(crate) fn leave_empty_now_playing(&mut self, cx: &mut Context<Self>) {
-        if self.page() == Page::NowPlaying && !self.has_now_page() {
-            self.nav.drop_from_stacks(Page::NowPlaying);
-            if self.can_go_back() {
-                self.go_back(cx);
-            } else {
-                self.nav.replace_current(Page::Home);
-                self.nav_dir = seiton_ui::motion::NavDirection::Jump;
-                self.nav_restore = false;
-                cx.notify();
-            }
+        if !self.has_now_page() {
+            self.leave_now_playing(cx);
+        }
+    }
+
+    pub(crate) fn leave_now_playing(&mut self, cx: &mut Context<Self>) {
+        if self.page() != Page::NowPlaying {
+            return;
+        }
+        self.nav.drop_from_stacks(Page::NowPlaying);
+        if self.can_go_back() {
+            self.go_back(cx);
+        } else {
+            self.nav.replace_current(Page::Home);
+            self.nav_dir = seiton_ui::motion::NavDirection::Jump;
+            self.nav_restore = false;
+            cx.notify();
         }
     }
 

@@ -8,7 +8,6 @@ use std::path::PathBuf;
 use gpui::{App, AppContext as _, Context, Entity, ImageSource};
 use seiton_core::{Anime, AnimeId};
 use seiton_sync::ImageCache;
-use seiton_ui::episode::{ART_ASPECT, EpisodeArt};
 
 use crate::posters::Job;
 use crate::state::AppState;
@@ -339,45 +338,30 @@ pub fn episode_image(
     None
 }
 
-/// What a large episode picture shows without a still: the banner, else the blurred cover when
-/// that is the one on the page (#144).
-pub fn large_backdrop(state: &Entity<AppState>, anime: &Anime, cx: &mut App) -> EpisodeArt {
-    let s = state.read(cx);
-    let image = if let Some(url) = &anime.banner_url {
-        let k = key(url, false, true);
-        if s.stills.is_unknown(&k) {
-            let job = Job {
-                key: k.clone(),
-                url: Some(url.clone()),
-                cached: None,
-                blur: false,
-                large: true,
-            };
-            let state = state.clone();
-            cx.defer(move |cx| state.update(cx, |s, cx| s.request_still(job, cx)));
-            return EpisodeArt::Empty;
-        }
-        s.stills.get(&k)
-    } else {
-        let cover = anime.cover_url.as_deref();
-        cover.and_then(|url| s.banner.get(url, true))
-    };
-    let Some(image) = image else {
-        return EpisodeArt::Empty;
-    };
-    let aspect = match &image {
-        ImageSource::Render(data) => {
-            let size = data.size(0);
-            size.width.0 as f32 / size.height.0.max(1) as f32
-        }
-        _ => 1.0 / ART_ASPECT,
-    };
-    EpisodeArt::Backdrop {
-        image,
-        aspect,
-        slice: 0.5,
-        span: 1.0,
+/// The anime's own picture, for a large card without a still and to choose it by: the banner,
+/// else the cover.
+pub fn anime_image(
+    state: &Entity<AppState>,
+    anime: &Anime,
+    blur: bool,
+    cx: &mut App,
+) -> Option<ImageSource> {
+    let url = anime.banner_url.as_ref().or(anime.cover_url.as_ref())?;
+    let k = key(url, blur, true);
+    let stills = &state.read(cx).stills;
+    if stills.is_unknown(&k) {
+        let job = Job {
+            key: k,
+            url: Some(url.clone()),
+            cached: None,
+            blur,
+            large: true,
+        };
+        let state = state.clone();
+        cx.defer(move |cx| state.update(cx, |s, cx| s.request_still(job, cx)));
+        return None;
     }
+    stills.get(&k)
 }
 
 #[cfg(test)]

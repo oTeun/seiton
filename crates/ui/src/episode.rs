@@ -29,7 +29,9 @@ pub const COLUMNS: [usize; 2] = [3, 5];
 const ART_RADIUS: f32 = 8.0;
 const RING: f32 = 46.0;
 /// The ring on the large cards of the carousel.
-pub const CAROUSEL_RING: f32 = 56.0;
+pub const CAROUSEL_RING: f32 = 60.0;
+/// What is left of the picture there of an episode that is not in the library.
+const MISSING: f32 = 0.45;
 /// How much the art grows on hover.
 const ZOOM: f32 = 0.07;
 /// Height of the watched / resume bar along the art's foot.
@@ -302,11 +304,7 @@ pub fn episode_card(theme: &Theme, m: &EpisodeCardModel, slots: EpisodeCardSlots
         .absolute()
         .top(px(7.0))
         .left(px(7.0))
-        .child(number_badge(
-            m.number,
-            m.watched.then_some(Icon::Check),
-            layout::TEXT_SMALL,
-        ));
+        .child(number_badge(m.number, m.watched.then_some(Icon::Check)));
     let bar = m
         .progress
         .filter(|p| *p > 0.0 || m.action.dims())
@@ -441,86 +439,100 @@ fn art_picture(theme: &Theme, art: &EpisodeArt, w: f32, zoom: f32, greys: bool) 
     }
 }
 
-/// One episode of the carousel on Now Playing (NP-01): only what belongs on the picture.
+/// What the mark before the words on a [`carousel_card`] says.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CardMark {
+    Watched,
+    Playing,
+}
+
+/// One card of the carousel on Now Playing (NP-01): an episode, or an anime to choose.
 pub struct CarouselCardModel {
-    /// `None`: an opening or a special.
-    pub number: Option<u32>,
-    pub watched: bool,
+    /// On the picture: the number, or a name. Empty: nothing.
+    pub tag: SharedString,
+    pub mark: Option<CardMark>,
     pub art: EpisodeArt,
     pub width: f32,
+    /// Its size next to the one in the middle; the tag shrinks with it.
+    pub scale: f32,
     /// How much it is the one in the middle, 0..1: its shadow.
     pub near: f32,
-    /// Black over the picture.
-    pub dim: f32,
-    /// Not in the library: in greys, with the download mark at the number.
+    /// Not in the library: in greys.
     pub missing: bool,
-    /// The number is in the top right corner, the one nearest to the middle.
-    pub number_right: bool,
-    pub number_opacity: f32,
-    /// The bar along the foot: the countdown, or a download.
-    pub bar: Option<f32>,
+    /// The tag is in the right corner, the one nearest to the middle, and how visible it is
+    /// while it changes sides.
+    pub tag_right: bool,
+    pub tag_opacity: f32,
 }
 
 /// The card of [`CarouselCardModel`], to be placed by the caller, who gives it an id and the
-/// listeners. `ring` lies in a layer over the whole picture, `corner` in the top right.
-pub fn carousel_card(
-    theme: &Theme,
-    m: &CarouselCardModel,
-    ring: Option<AnyElement>,
-    corner: Option<AnyElement>,
-) -> Div {
-    let (w, h) = (m.width, m.width * ART_ASPECT);
+/// listeners. `ring` lies in the middle.
+pub fn carousel_card(theme: &Theme, m: &CarouselCardModel, ring: Option<Div>) -> Div {
     let layer = || crate::clip::layer(ART_RADIUS);
-    let mark = if m.watched {
-        Some(Icon::Check)
-    } else {
-        m.missing.then_some(Icon::Download)
-    };
-    let number = m.number.map(|n| {
+    let white = grey(255);
+    let edge = px(layout::SPACE_MD * m.scale);
+    // Whole sizes only: every other one is drawn anew for each step of a move.
+    let sized = |v: f32| ui_size((v * m.scale).round());
+    let tag = (!m.tag.is_empty()).then(|| {
+        let mark = m.mark.map(|mark| match mark {
+            // The plate is dark in both themes; the accent of a light one is too.
+            CardMark::Watched => {
+                icon(Icon::Check).text_color(if theme.is_dark() { theme.accent } else { white })
+            }
+            CardMark::Playing => icon(Icon::Bars).text_color(white),
+        });
         div()
             .absolute()
-            .top(px(layout::SPACE_SM_MD))
+            .bottom(edge)
             .map(|el| {
-                if m.number_right {
-                    el.right(px(layout::SPACE_SM_MD))
+                if m.tag_right {
+                    el.right(edge)
                 } else {
-                    el.left(px(layout::SPACE_SM_MD))
+                    el.left(edge)
                 }
             })
-            .opacity(m.number_opacity)
-            .child(number_badge(n, mark, layout::TEXT_FIELD))
+            .max_w(px(m.width) - 2.0 * edge)
+            .h(sized(28.0))
+            .px(px(layout::SPACE_SM_MD * m.scale))
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(px(layout::SPACE_XS_SM * m.scale))
+            .rounded(px(layout::RADIUS_LG * m.scale))
+            .bg(grey(0).opacity(0.74))
+            .opacity(m.tag_opacity)
+            .text_size(sized(layout::TEXT_NUMBER))
+            .font_weight(gpui::FontWeight::SEMIBOLD)
+            .text_color(white)
+            .children(mark.map(|i| i.size(sized(15.0))))
+            .child(div().min_w_0().truncate().child(m.tag.clone()))
     });
     div()
-        .w(px(w))
-        .h(px(h))
+        .w(px(m.width))
+        .h(px(m.width * ART_ASPECT))
         .rounded(px(ART_RADIUS))
         .bg(theme.surface_raised)
         .when(m.near > 0.0, |el| {
             el.shadow(vec![BoxShadow {
-                color: grey(0).opacity(0.35 * m.near),
-                offset: point(px(0.0), px(12.0 * m.near)),
-                blur_radius: px(36.0 * m.near),
+                color: grey(0).opacity(if theme.is_dark() { 0.55 } else { 0.2 } * m.near),
+                offset: point(px(0.0), px(18.0 * m.near)),
+                blur_radius: px(50.0 * m.near),
                 spread_radius: px(0.0),
                 inset: false,
             }])
         })
-        .child(art_picture(theme, &m.art, w, 0.0, m.missing))
-        .child(layer().bg(grey(0).opacity(m.dim)))
-        .children(m.bar.map(|p| foot_bar(theme, w, h, ART_RADIUS, p)))
+        .child(
+            layer()
+                .when(m.missing, |el| el.opacity(MISSING))
+                .child(art_picture(theme, &m.art, m.width, 0.0, m.missing)),
+        )
         .child(layer().border_1().border_color(theme.border))
-        .children(number)
-        .children(ring.map(|el| layer().child(el)))
-        .children(corner.map(|el| {
-            div()
-                .absolute()
-                .top(px(layout::SPACE_SM))
-                .right(px(layout::SPACE_SM))
-                .child(el)
-        }))
+        .children(tag)
+        .children(ring.map(|ring| layer().flex().items_center().justify_center().child(ring)))
 }
 
-/// The number on a picture, with a mark before it.
-fn number_badge(n: u32, mark: Option<Icon>, text: f32) -> Div {
+/// The number on the picture of a card, with a mark before it.
+fn number_badge(n: u32, mark: Option<Icon>) -> Div {
     let white = grey(255);
     div()
         .flex()
@@ -530,12 +542,12 @@ fn number_badge(n: u32, mark: Option<Icon>, text: f32) -> Div {
         .px(px(6.0))
         .py(px(1.0))
         .rounded(px(layout::RADIUS_SM))
-        .text_size(ui_size(text))
+        .text_size(ui_size(layout::TEXT_SMALL))
         .font_weight(gpui::FontWeight::SEMIBOLD)
         // A neutral plate either way: the accent is kept for progress and the up-next outline.
         .bg(grey(0).opacity(0.65))
         .text_color(white)
-        .children(mark.map(|m| icon(m).size(px(text)).text_color(white)))
+        .children(mark.map(|m| icon(m).size(px(layout::TEXT_SMALL)).text_color(white)))
         .child(SharedString::from(n.to_string()))
 }
 

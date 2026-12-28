@@ -246,10 +246,12 @@ impl NowPlayingSession {
         Vec::new()
     }
 
-    /// "Update now" / "Update to N": commit unless denied.
+    /// "Mark watched" / "Update to N": commit, also what is never updated by itself because it is
+    /// outside the library or skips ahead.
     pub fn accept(&mut self) -> Vec<Output> {
+        use DenyReason::{AlreadyWatched, InvalidEpisode};
         match self.decision {
-            Some(Decision::Deny(_)) | None => Vec::new(),
+            None | Some(Decision::Deny(AlreadyWatched | InvalidEpisode)) => Vec::new(),
             _ if self.committed => Vec::new(),
             _ => self.commit(),
         }
@@ -475,7 +477,7 @@ mod tests {
     fn cancel_accept_and_uncommit() {
         let mut s = NowPlayingSession::new(SessionConfig::default());
         s.start(ep(&[2], Some(12)), Decision::Allow);
-        assert_eq!(s.accept(), commit(2), "Update now commits immediately");
+        assert_eq!(s.accept(), commit(2), "commits immediately");
         s.uncommit();
         assert_eq!(s.phase(), Phase::Cancelled);
         // Further playback does not re-commit after Undo.
@@ -495,6 +497,19 @@ mod tests {
             Decision::Deny(DenyReason::AlreadyWatched),
         );
         assert!(s.accept().is_empty());
+
+        // Only by a click, and not again by itself once that is undone.
+        for reason in [DenyReason::OutsideLibrary, DenyReason::SkipsAhead] {
+            let mut s = NowPlayingSession::new(SessionConfig::default());
+            s.start(ep(&[2], Some(12)), Decision::Deny(reason));
+            assert!(s.position(10.0, 1440.0).is_empty());
+            assert!(s.position(1300.0, 1440.0).is_empty());
+            assert_eq!(s.accept(), commit(2));
+            assert_eq!(s.phase(), Phase::Committed);
+            s.uncommit();
+            assert_eq!(s.phase(), Phase::Denied(reason));
+            assert!(s.position(1310.0, 1440.0).is_empty());
+        }
     }
 
     #[test]

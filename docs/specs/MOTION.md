@@ -301,12 +301,13 @@ from `seiton_ui::tabs`.
 - **Now Playing's carousel** (NP-01): moves with the Schedule's spring, by dragging, wheel, touchpad
   and arrow keys, and always comes to rest on an episode. Size, darkness and place of a card follow
   its distance from the middle, so nothing is animated apart from that. When the episode is over it
-  glides on by one. With reduced motion it jumps. The text and the picture keep their place when the
-  player controls go.
-- **Countdown to the next episode** (NP-01): the accent bar along the foot of the picture in the
-  middle fills evenly over 10 s, drawn from the time the countdown started, so drawing the card again
-  never restarts it. The seconds left stand under the picture. Frames are asked for only while it
-  runs. With reduced motion there is no bar and only the seconds change.
+  glides on by one. With reduced motion it jumps. Nothing else on the page moves: the bar and the
+  buttons keep their place when they have nothing to show, and the line with the episode fades (`FAST`).
+- **The picture behind Now Playing**: crossfades over 500 ms when another episode comes to the
+  middle; with reduced motion it is replaced at once.
+- **Countdown to the next episode** (NP-01): the accent bar under the carousel fills evenly over
+  10 s, drawn from the time the countdown started, so drawing it again never restarts it. Frames are
+  asked for only while it runs. With reduced motion the bar moves on with the seconds.
 - **Status strip**: the old message fades out and the new one fades in (`FAST`), with a 2 px rise
   for higher-priority messages. The progress percentage text doesn't animate.
 - The sidebar collapse already animates and stays as it is.

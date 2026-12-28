@@ -16,8 +16,9 @@ use seiton_matching::{
 use seiton_player::countdown::{self, FOCUS_GRACE};
 use seiton_player::resume::{ResumeTracker, Save};
 use seiton_player::{
-    AheadPolicy, Around, Countdown, Decision, NowPlayingSession, Output, Phase, PlayerCommand,
-    PlayerEvent, PlayingEpisode, SessionConfig, Stop, WatchConfig, decide, goes_back,
+    AheadPolicy, Around, Countdown, Decision, DenyReason, NowPlayingSession, Output, Phase,
+    PlayerCommand, PlayerEvent, PlayingEpisode, SessionConfig, Stop, WatchConfig, decide,
+    goes_back,
 };
 use seiton_store::settings::EpisodeAhead;
 
@@ -209,6 +210,25 @@ impl NowPlaying {
         self.resume = None;
         self.close_generation += 1;
         out
+    }
+
+    /// Take up the episode that closed last again, to mark it watched after all.
+    fn reopen_closed(&mut self) {
+        let Some(done) = self.closed.clone() else {
+            return;
+        };
+        if self.media.is_none() && self.session.episode().is_none() {
+            let episode = PlayingEpisode {
+                anime_id: done.recognized.anime_id,
+                numbers: done.numbers,
+                total: done.recognized.total,
+                outside_library: false,
+            };
+            self.session.start(episode, Decision::Allow);
+            self.recognized = Some(done.recognized);
+            // The timer of an update undone before this one is not this one's.
+            self.close_generation += 1;
+        }
     }
 
     /// An update shown after the player closed, which goes away by itself.
@@ -476,7 +496,7 @@ impl AppState {
     fn decide_update(&self, ep: &PlayingEpisode) -> Decision {
         if !self.now.main_episode {
             // OP/ED/specials never update the list (DET-06).
-            return Decision::Deny(seiton_player::DenyReason::InvalidEpisode);
+            return Decision::Deny(DenyReason::InvalidEpisode);
         }
         let r = &self.settings.recognition;
         let ahead = match r.episode_ahead {
@@ -848,11 +868,15 @@ impl AppState {
         cx.notify();
     }
 
-    /// "Update now" / "Update to N".
+    /// "Mark watched" / "Update to N", also for the episode that closed last.
     pub fn accept_update(&mut self, cx: &mut Context<Self>) {
+        self.now.reopen_closed();
         let out = self.now.session.accept();
         self.handle_outputs(out, cx);
-        // A skip-ahead question answered after the player closed.
+        if self.now.media.is_none() && self.now.phase() != Phase::Committed {
+            self.now.clear_finished();
+        }
+        // The Undo of what was answered after the player closed goes away as well.
         self.expire_closed_update_later(cx);
         cx.notify();
     }
@@ -1021,12 +1045,17 @@ impl AppState {
     }
 
     /// The X on Now Playing: enough for now. Closes mpv when it is still open, and nothing starts
-    /// by itself. The position is saved when it disconnects, as when the user closes it.
+    /// by itself. The position is saved when it disconnects, as when the user closes it. With
+    /// nothing left to stop it closes the page; the bottom bar keeps an Undo that is still there.
     pub fn stop_watching(&mut self, cx: &mut Context<Self>) {
+        let counts = self.now.countdown.is_on();
         self.stop_countdown(cx);
         if self.now.open.is_some() {
             self.now.stopping = true;
             self.player_command(PlayerCommand::Quit);
+        } else if !counts {
+            self.now.closed = None;
+            self.leave_now_playing(cx);
         }
     }
 
@@ -1420,6 +1449,28 @@ mod tests {
         assert!(now.commit_undo.is_none());
     }
 
+    /// Undone after the player closed, or never updated: it can still be marked watched.
+    #[test]
+    fn a_closed_episode_can_still_be_marked() {
+        let mut now = NowPlaying::default();
+        playing_episode_2(&mut now, Decision::Deny(DenyReason::OutsideLibrary));
+        now.reopen_closed();
+        assert_eq!(now.phase(), Phase::Denied(DenyReason::OutsideLibrary));
+        now.position = Some((1300.0, 1440.0));
+        now.close();
+        assert!(!now.is_active());
+        let first = now.close_generation;
+        now.reopen_closed();
+        assert_eq!(now.session.accept().len(), 1);
+        assert_eq!(now.recognized.as_ref().unwrap().number, 2);
+        assert!(!now.expire_closed_update(first));
+        assert!(now.expire_closed_update(now.close_generation));
+        // Nothing closed: nothing to mark.
+        let mut now = NowPlaying::default();
+        now.reopen_closed();
+        assert_eq!(now.phase(), Phase::Idle);
+    }
+
     #[test]
     fn closing_before_the_update_clears_everything() {
         for decision in [Decision::Allow, Decision::Confirm] {
@@ -1450,7 +1501,7 @@ mod tests {
         let done = closed_at(1300.0, Decision::Allow).unwrap();
         assert_eq!((done.recognized.number, done.numbers), (2, vec![2]));
         // Watched before.
-        let again = Decision::Deny(seiton_player::DenyReason::AlreadyWatched);
+        let again = Decision::Deny(DenyReason::AlreadyWatched);
         assert!(closed_at(1300.0, again).is_some());
 
         // "Update now" halfway is watched too, and stays after the update is gone.

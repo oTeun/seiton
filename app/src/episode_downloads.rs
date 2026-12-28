@@ -176,6 +176,11 @@ impl EpisodeDownload {
         }
     }
 
+    /// It is on its way, and can be stopped ([`AppState::stop_download`]).
+    pub fn stops(&self) -> bool {
+        matches!(self, Self::Running { .. } | Self::Waiting(_))
+    }
+
     /// For the bar along the picture; `None`: no bar.
     pub fn progress(&self) -> Option<f32> {
         match self {
@@ -755,6 +760,29 @@ impl AppState {
                 | EpisodeDownload::Downloaded
                 | EpisodeDownload::Complete,
             ) => {}
+        }
+    }
+
+    /// Let go of the download of episode `n`: "Remove" on the Torrents page, which leaves what is
+    /// there already on the disk.
+    pub fn stop_download(&mut self, id: AnimeId, n: u32, cx: &mut Context<Self>) {
+        let jobs = self.torrent.downloads.iter();
+        let Some(job) = jobs
+            .filter(|d| d.media_id == Some(id) && d.state != DownloadState::Cancelled)
+            .filter(|d| d.covers_range(n, n))
+            .max_by_key(|d| d.id)
+        else {
+            return;
+        };
+        // The client has it, or it is still in the queue.
+        let theirs = transfer(job, &|c| self.transfers_of(c)).map(|t| t.hash.clone());
+        let theirs = theirs.or_else(|| job.effective_hash());
+        let (id, client) = (job.id, job.client);
+        match theirs.filter(|_| !job.state.is_active()) {
+            Some(hash) => {
+                self.act_on_transfers(client, vec![hash], TransferAction::Remove, vec![id], cx)
+            }
+            None => self.services.torrents.remove_download(id),
         }
     }
 

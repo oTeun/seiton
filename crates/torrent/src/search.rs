@@ -528,6 +528,10 @@ pub struct TorrentPreview {
     /// First and last episode inside, in this anime's own numbers, when the release was
     /// identified as this anime.
     pub range: Option<(u32, u32)>,
+    /// Exact sorted, deduplicated episodes inside when known from the `.torrent` file list.
+    /// When non-empty, wins over `range` and `episode`.
+    #[serde(default)]
+    pub episodes: Vec<u32>,
 }
 
 /// Whether a release with the episodes `range` is episode `n`, by itself or in a double episode
@@ -536,14 +540,124 @@ pub fn is_episode((first, last): (u32, u32), n: u32) -> bool {
     (first..=last).contains(&n) && last - first <= 1
 }
 
+/// Format sorted, deduplicated episode numbers as a compact badge label: `"Ep 5"`, `"Ep 1–24"`,
+/// `"Ep 1–12, 14"`. Returns `None` when empty.
+pub fn format_episodes(eps: &[u32]) -> Option<String> {
+    if eps.is_empty() {
+        return None;
+    }
+    let mut sorted = eps.to_vec();
+    sorted.sort_unstable();
+    sorted.dedup();
+    let mut runs: Vec<(u32, u32)> = Vec::new();
+    for ep in sorted {
+        match runs.last_mut() {
+            Some((_, end)) if ep == *end + 1 => *end = ep,
+            _ => runs.push((ep, ep)),
+        }
+    }
+    let fmt_run = |(a, b): (u32, u32)| {
+        if a == b {
+            a.to_string()
+        } else {
+            format!("{a}\u{2013}{b}")
+        }
+    };
+    if runs.len() <= 3 {
+        let joined = runs.into_iter().map(fmt_run).collect::<Vec<_>>().join(", ");
+        Some(format!("Ep {joined}"))
+    } else {
+        Some(format!(
+            "Ep {}, \u{2026}, {}",
+            fmt_run(runs[0]),
+            fmt_run(*runs.last().unwrap())
+        ))
+    }
+}
+
 impl TorrentPreview {
-    /// Every episode inside is in `available`. False while that is unknown: `episode` can be the
-    /// number of another season, so only `range` counts.
-    pub fn all_in(&self, available: &[u32]) -> bool {
+    /// Episodes known to belong to this anime (from the `.torrent` file list, else the title
+    /// `range`). Empty while unknown.
+    pub fn known_episodes(&self) -> Vec<u32> {
+        if !self.episodes.is_empty() {
+            return self.episodes.clone();
+        }
         self.range
             // A batch with one number: the rest of what it holds is unknown.
             .filter(|(first, last)| !self.torrent.is_batch || first < last)
-            .is_some_and(|(first, last)| (first..=last).all(|n| available.contains(&n)))
+            .map(|(first, last)| (first..=last).collect())
+            .unwrap_or_default()
+    }
+
+    /// Episodes to display in the row's badge: file list, else identified range, else single
+    /// parsed episode from the title.
+    pub fn badge_episodes(&self) -> Vec<u32> {
+        let known = self.known_episodes();
+        if !known.is_empty() {
+            return known;
+        }
+        if !self.torrent.is_batch
+            && let Some(ep) = self.episode
+        {
+            return vec![ep];
+        }
+        Vec::new()
+    }
+
+    /// Every episode inside is in `available`. False while that is unknown: `episode` can be the
+    /// number of another season, so only `episodes` or `range` counts.
+    pub fn all_in(&self, available: &[u32]) -> bool {
+        let known = self.known_episodes();
+        !known.is_empty() && known.iter().all(|n| available.contains(n))
+    }
+
+    /// Whether inspecting the `.torrent` file list can improve this row's episodes or batch flag.
+    /// Magnets, single-episode results found by episode id, and single clear title episodes do
+    /// not need a `.torrent` fetch.
+    pub fn needs_file_inspection(&self) -> bool {
+        let t = &self.torrent;
+        if t.item.link.is_empty() || t.item.link.starts_with("magnet:") {
+            return false;
+        }
+        if !self.episodes.is_empty() {
+            return false;
+        }
+        // A result found by episode id with a single episode needs no .torrent read.
+        if t.item.extra.contains_key(FOUND_BY_EPISODE_ID) && !t.is_batch && self.episode.is_some() {
+            return false;
+        }
+        t.is_batch || self.episode.is_none() || self.range.is_some_and(|(a, b)| a < b)
+    }
+
+    /// Replace title-derived episode information with the result of reading the `.torrent`'s
+    /// file list. File names win over the title.
+    pub fn apply_file_episodes(&mut self, mut episodes: Vec<u32>, video_count: usize, wanted: u32) {
+        episodes.sort_unstable();
+        episodes.dedup();
+        if episodes.is_empty() {
+            self.episodes.clear();
+            self.range = None;
+            self.episode = None;
+            self.torrent.is_batch = video_count > 1;
+            if video_count == 0 {
+                self.torrent.confirmed = false;
+            }
+            return;
+        }
+        let first = episodes[0];
+        let last = *episodes.last().unwrap();
+        let is_batch = episodes.len() > 1;
+        self.torrent.is_batch = is_batch;
+        self.range = Some((first, last));
+        if is_batch {
+            self.episode = None;
+        } else {
+            self.episode = Some(first);
+            self.torrent.episode_number = i64::from(first);
+        }
+        self.torrent.confirmed = wanted == 0
+            || (episodes.contains(&wanted) && (episodes.len() <= 2 && last - first <= 1));
+        self.episodes = episodes;
     }
 }
 
@@ -579,12 +693,13 @@ pub fn preview(
             torrent: t,
             episode: None,
             range: None,
+            episodes: Vec::new(),
         };
     }
     if t.episode_number == -1 && parsed.episode_numbers.len() == 1 {
         t.episode_number = i64::from(parsed.episode_numbers[0]);
     }
-    if t.confirmed {
+    if t.confirmed && requested_episode > 0 {
         t.episode_number = i64::from(requested_episode);
     }
     if t.episode_number == -1 && media.is_movie_or_single_episode() {
@@ -598,24 +713,29 @@ pub fn preview(
         {
             t.episode_number -= i64::from(offset);
         }
-        if is_probably_same_episode(&parsed.episode_numbers, requested_episode, offset) {
+        if requested_episode > 0 {
+            if is_probably_same_episode(&parsed.episode_numbers, requested_episode, offset) {
+                return TorrentPreview {
+                    torrent: t,
+                    episode: Some(requested_episode),
+                    range: None,
+                    episodes: Vec::new(),
+                };
+            }
             return TorrentPreview {
                 torrent: t,
-                episode: Some(requested_episode),
+                episode: None,
                 range: None,
+                episodes: Vec::new(),
             };
         }
-        return TorrentPreview {
-            torrent: t,
-            episode: None,
-            range: None,
-        };
     }
     let ep = (t.episode_number > 0).then_some(t.episode_number as u32);
     TorrentPreview {
         torrent: t,
         episode: ep,
         range: None,
+        episodes: Vec::new(),
     }
 }
 
@@ -956,6 +1076,7 @@ mod tests {
             },
             episode,
             range,
+            episodes: Vec::new(),
         };
         let disk = [1, 2, 3];
         assert!(p(false, None, Some((2, 2))).all_in(&disk));
@@ -1094,5 +1215,96 @@ mod tests {
         assert_eq!(search_cache_ttl(false, true, false), 60);
         assert_eq!(search_cache_ttl(false, false, true), 300);
         assert_eq!(search_cache_ttl(false, false, false), 1800);
+    }
+
+    #[test]
+    fn format_episodes_ranges_and_gaps() {
+        assert_eq!(format_episodes(&[]), None);
+        assert_eq!(format_episodes(&[5]), Some("Ep 5".into()));
+        assert_eq!(
+            format_episodes(&(1..=24).collect::<Vec<_>>()),
+            Some("Ep 1\u{2013}24".into())
+        );
+        let mut with_gap: Vec<u32> = (1..=12).collect();
+        with_gap.push(14);
+        assert_eq!(
+            format_episodes(&with_gap),
+            Some("Ep 1\u{2013}12, 14".into())
+        );
+        assert_eq!(
+            format_episodes(&[1, 2, 4, 5, 7, 8, 10, 11]),
+            Some("Ep 1\u{2013}2, \u{2026}, 10\u{2013}11".into())
+        );
+    }
+
+    #[test]
+    fn apply_file_episodes_wins_over_title_and_updates_flags() {
+        let mut p = TorrentPreview {
+            torrent: ProviderTorrent {
+                name: "[G] Show (01-12)".into(),
+                is_batch: true,
+                confirmed: false,
+                item: TorrentItem {
+                    link: "https://example.test/1.torrent".into(),
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+            episode: None,
+            range: Some((1, 12)),
+            episodes: Vec::new(),
+        };
+        assert!(p.needs_file_inspection());
+        assert_eq!(
+            format_episodes(&p.badge_episodes()),
+            Some("Ep 1\u{2013}12".into())
+        );
+        // Title says 1-12, files say 1-13 -> files win.
+        p.apply_file_episodes((1..=13).collect(), 13, 0);
+        assert!(p.torrent.is_batch);
+        assert!(p.torrent.confirmed);
+        assert_eq!(p.range, Some((1, 13)));
+        assert_eq!(p.episodes, (1..=13).collect::<Vec<_>>());
+        assert_eq!(
+            format_episodes(&p.badge_episodes()),
+            Some("Ep 1\u{2013}13".into())
+        );
+        assert!(!p.all_in(&(1..=12).collect::<Vec<_>>()));
+        assert!(p.all_in(&(1..=13).collect::<Vec<_>>()));
+        assert!(!p.needs_file_inspection());
+
+        // Single episode with extras -> is_batch flips to false, confirmed when matching wanted.
+        p.apply_file_episodes(vec![5], 1, 5);
+        assert!(!p.torrent.is_batch);
+        assert!(p.torrent.confirmed);
+        assert_eq!(p.episode, Some(5));
+        assert_eq!(p.range, Some((5, 5)));
+
+        // Unnumbered multi-video -> keeps is_batch = true, no known episodes.
+        p.apply_file_episodes(Vec::new(), 3, 0);
+        assert!(p.torrent.is_batch);
+        assert!(p.badge_episodes().is_empty());
+
+        // Single episode found by id needs no .torrent read.
+        let mut by_id = TorrentPreview {
+            torrent: ProviderTorrent {
+                is_batch: false,
+                confirmed: true,
+                item: TorrentItem {
+                    link: "https://example.test/2.torrent".into(),
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+            episode: Some(12),
+            range: Some((12, 12)),
+            episodes: Vec::new(),
+        };
+        by_id
+            .torrent
+            .item
+            .extra
+            .insert(FOUND_BY_EPISODE_ID.into(), "12".into());
+        assert!(!by_id.needs_file_inspection());
     }
 }

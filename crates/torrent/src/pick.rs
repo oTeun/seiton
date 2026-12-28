@@ -224,6 +224,7 @@ mod tests {
             },
             episode: None,
             range,
+            episodes: Vec::new(),
         }
     }
 

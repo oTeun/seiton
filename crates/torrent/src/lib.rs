@@ -111,7 +111,8 @@ pub use model::{
 pub use net::{Http, Launcher, ReqwestHttp, SystemLauncher};
 pub use notify::{Notification, NotificationKind};
 pub use service::{
-    ClientWait, Clock, CompletedFiles, DownloadResult, SearchRequest, SearchResponse,
-    ServiceConfig, SystemClock, TokioClock, TorrentEvent, TorrentService, TransferAction,
+    ClientWait, Clock, CompletedFiles, DownloadResult, INSPECT_CONCURRENCY, INSPECT_PAUSE,
+    InspectOutcome, SearchRequest, SearchResponse, ServiceConfig, SystemClock, TokioClock,
+    TorrentEvent, TorrentService, TransferAction,
 };
 pub use settings::{ClientKind, ClientSecrets, TorrentSettings};

@@ -735,7 +735,7 @@ impl SettingsView {
             .set(folds.first().copied().filter(|_| reveal));
     }
 
-    /// Where releases are searched for (11.1). None until it is chosen (Decisions 21).
+    /// Where releases are searched for (11.1). Defaults to AnimeTosho (Decisions 21).
     fn search_on_row(
         &mut self,
         section: Section,

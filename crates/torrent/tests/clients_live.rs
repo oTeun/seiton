@@ -158,6 +158,7 @@ fn item(title: &str, link: &str, hash: &str) -> TorrentPreview {
         torrent,
         episode: None,
         range: None,
+        episodes: Vec::new(),
     }
 }
 

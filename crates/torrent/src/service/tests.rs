@@ -95,6 +95,7 @@ fn found(torrent: crate::search::ProviderTorrent) -> TorrentPreview {
         torrent,
         episode: None,
         range: None,
+        episodes: Vec::new(),
     }
 }
 
@@ -108,24 +109,61 @@ fn drain(rx: &async_channel::Receiver<TorrentEvent>) -> Vec<TorrentEvent> {
     std::iter::from_fn(|| rx.try_recv().ok()).collect()
 }
 
-/// Decisions 21: a new install contacts no torrent site until the user chooses one.
+/// Decisions 21: a fresh install defaults to AnimeTosho, keeps automatic downloads off, and
+/// contacts no torrent site on start until the user asks for one. A deleted chosen source is not
+/// silently replaced by another.
 #[tokio::test(start_paused = true)]
-async fn nothing_is_contacted_until_a_site_is_chosen() {
+async fn fresh_install_contacts_no_site_on_start_and_keeps_deleted_source_empty() {
     let dir = tempfile::tempdir().unwrap();
     let web = http();
+    let st = store();
+    // Put an aired episode on the list so automatic downloads would search if enabled.
+    st.airing_refresh(
+        &[seiton_store::AiringRow {
+            anime_id: FRIEREN,
+            episode: 12,
+            airing_at: NOW - 3600,
+        }],
+        &[FRIEREN],
+        NOW - 7 * 86_400,
+        NOW,
+    )
+    .unwrap();
     let (svc, _rx) = unconfigured_service(
-        store(),
+        st,
         web.clone(),
         Arc::new(FakeLauncher::default()),
         dir.path(),
     );
     svc.startup();
+    svc.tick().await;
+    assert_eq!(svc.search_source().map(|s| s.id), Some("animetosho".into()));
+    assert!(!svc.settings().automatic.enabled);
+    assert!(web.requests().is_empty());
+
+    // A chosen custom source that was deleted is not silently replaced by another.
+    let custom = crate::model::FeedSource {
+        id: "custom:gone".into(),
+        name: "Gone".into(),
+        kind: Some(crate::model::SourceKind::Generic),
+        latest_url: "https://gone.example/rss".into(),
+        search_url: Some("https://gone.example/rss?q=%title%".into()),
+        enabled: true,
+        builtin: false,
+        position: 99,
+    };
+    svc.save_source(custom.clone());
+    let mut s = svc.settings();
+    s.discovery.search_source_id = custom.id.clone();
+    svc.set_settings(s);
+    assert_eq!(svc.search_source().map(|s| s.id), Some(custom.id.clone()));
+    svc.delete_source(&custom.id);
     assert!(svc.search_source().is_none());
     let want = crate::pick::Want::Episode(12);
-    // Nothing picked: the app opens Find torrents.
     assert_eq!(svc.download_episode(FRIEREN, want).await, Ok(false));
     assert!(web.requests().is_empty());
 
+    // Picking a live source lets an explicit download search.
     let mut s = svc.settings();
     s.discovery.search_source_id = "nyaa".into();
     svc.set_settings(s);
@@ -3128,6 +3166,7 @@ fn preview_release(title: &str, hash: &str, range: Option<(u32, u32)>) -> Torren
         },
         episode: range.map(|(a, _)| a),
         range,
+        episodes: Vec::new(),
     }
 }
 
@@ -4377,4 +4416,172 @@ async fn builtin_pending_removal_deletes_errored_partial_unless_missing_or_drive
         .map(|(_, hash)| hash)
         .collect();
     assert_eq!(pending, vec![h('b'), h('c')]);
+}
+
+/// Build minimal valid bencoded `.torrent` bytes with root folder `root` and relative paths.
+fn bencoded_torrent(root: &str, paths: &[&str]) -> Vec<u8> {
+    let bstr = |s: &str| format!("{}:{s}", s.len());
+    let mut files = String::new();
+    for p in paths {
+        let segs: String = p.split('/').map(bstr).collect();
+        files.push_str(&format!("d6:lengthi100e4:pathl{segs}ee"));
+    }
+    let pieces = "0".repeat(20);
+    format!(
+        "d4:infod5:filesl{files}e4:name{}12:piece lengthi16384e6:pieces20:{pieces}ee",
+        bstr(root)
+    )
+    .into_bytes()
+}
+
+/// Broadened search still runs `preview()`, so season releases get `is_batch` and metadata;
+/// inspecting `.torrent` files wins over the title (1-12 -> 1-13), caches by info hash so the
+/// second run makes zero HTTP requests, and `clear_cache()` removes it.
+#[tokio::test(start_paused = true)]
+async fn inspect_torrent_files_overrides_title_uses_cache_and_clears() {
+    let dir = tempfile::tempdir().unwrap();
+    let files_13: Vec<String> = (1..=13)
+        .map(|n| format!("[Group] Sousou no Frieren - {n:02} (1080p).mkv"))
+        .collect();
+    let refs: Vec<&str> = files_13.iter().map(String::as_str).collect();
+    let torrent_bytes = bencoded_torrent("[Group] Sousou no Frieren (01-12)", &refs);
+    let meta = crate::magnet::parse_torrent(&torrent_bytes).unwrap();
+    let hash = meta.info_hash.clone();
+    let rss = format!(
+        "<rss version=\"2.0\" xmlns:nyaa=\"https://nyaa.si/xmlns/nyaa\"><channel>\
+         <title>Nyaa</title><link>https://nyaa.si/</link>\
+         <item><title>[Group] Sousou no Frieren (01-12) (1080p)</title>\
+         <link>https://nyaa.si/download/1.torrent</link>\
+         <nyaa:infoHash>{hash}</nyaa:infoHash>\
+         <nyaa:seeders>50</nyaa:seeders><nyaa:size>10 GiB</nyaa:size></item>\
+         <item><title>[Group] Sousou no Frieren S1 (1080p)</title>\
+         <link>https://nyaa.si/download/2.torrent</link>\
+         <nyaa:infoHash>{:040x}</nyaa:infoHash>\
+         <nyaa:seeders>40</nyaa:seeders><nyaa:size>12 GiB</nyaa:size></item>\
+         </channel></rss>",
+        2u32
+    );
+    let empty = "<rss version=\"2.0\"><channel><title>Nyaa</title></channel></rss>";
+    let tb = torrent_bytes.clone();
+    let fake = Arc::new(FakeHttp::with(Box::new(move |req: &HttpRequest| {
+        if req.url.ends_with("/1.torrent") {
+            Some(Ok(HttpResponse {
+                status: 200,
+                headers: vec![("content-type".into(), "application/x-bittorrent".into())],
+                body: tb.clone(),
+            }))
+        } else if req.url.ends_with("/2.torrent") {
+            // Simulate 404 / error: must silently keep the title answer.
+            Some(resp(404, &[], "not found"))
+        } else if req.url.contains("q=Sousou%20no%20Frieren") {
+            Some(resp(200, &[], &rss))
+        } else {
+            Some(resp(200, &[], empty))
+        }
+    })));
+    let (svc, _rx) = service(
+        store(),
+        fake.clone(),
+        Arc::new(FakeLauncher::default()),
+        dir.path(),
+    );
+    let req = SearchRequest {
+        media_id: FRIEREN,
+        providers: vec!["nyaa".into()],
+        smart: true,
+        options: SmartSearchOptions {
+            episode_number: 12,
+            ..Default::default()
+        },
+        fresh: true,
+    };
+    let mut r = svc.search_torrents(req.clone()).await.unwrap();
+    assert!(r.broadened);
+    assert_eq!(r.torrents.len(), 2);
+    // Broadened search still detects both as batches from their titles!
+    assert!(r.torrents[0].torrent.is_batch);
+    assert_eq!(r.torrents[0].range, Some((1, 12)));
+    assert!(r.torrents[1].torrent.is_batch);
+    assert_eq!(r.torrents[1].range, None);
+
+    let before_reqs = fake.requests().len();
+    let rate_limited = svc.inspect_previews(FRIEREN, 0, &mut r.torrents).await;
+    assert!(!rate_limited);
+    assert_eq!(fake.requests().len(), before_reqs + 2);
+    // Row 0: title said 1-12, files said 1-13 -> files win!
+    assert_eq!(r.torrents[0].episodes, (1..=13).collect::<Vec<_>>());
+    assert_eq!(r.torrents[0].range, Some((1, 13)));
+    assert!(r.torrents[0].torrent.is_batch);
+    // Row 1: 404 -> silently keeps title answer (is_batch = true, no episodes).
+    assert!(r.torrents[1].episodes.is_empty());
+    assert!(r.torrents[1].torrent.is_batch);
+
+    // Cache is used the second time: zero HTTP requests for /1.torrent!
+    let reqs_after_first = fake.requests().len();
+    let cached = svc
+        .inspect_torrent_episodes(FRIEREN, &hash, "https://nyaa.si/download/1.torrent")
+        .await;
+    assert_eq!(
+        cached,
+        crate::InspectOutcome::Resolved {
+            episodes: (1..=13).collect(),
+            video_count: 13,
+            from_cache: true,
+        }
+    );
+    assert_eq!(fake.requests().len(), reqs_after_first);
+
+    // A fresh search immediately picks up the cached file list inside previews().
+    let r2 = svc.search_torrents(req).await.unwrap();
+    assert_eq!(r2.torrents[0].episodes, (1..=13).collect::<Vec<_>>());
+    assert_eq!(r2.torrents[0].range, Some((1, 13)));
+
+    // Cache bytes include the file-list cache and clear_cache() empties it.
+    assert!(svc.cache_bytes() > 0);
+    svc.clear_cache();
+    assert_eq!(svc.cache_bytes(), 0);
+    assert!(svc.db().cached_torrent_files(&hash).unwrap().is_none());
+}
+
+/// HTTP 429 stops inspecting remaining rows and leaves their title answers untouched.
+#[tokio::test(start_paused = true)]
+async fn inspect_stops_on_429() {
+    let dir = tempfile::tempdir().unwrap();
+    let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let calls_cb = calls.clone();
+    let fake = Arc::new(FakeHttp::with(Box::new(move |req: &HttpRequest| {
+        if req.url.ends_with(".torrent") {
+            calls_cb.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Some(resp(429, &[], "Too Many Requests"))
+        } else {
+            None
+        }
+    })));
+    let (svc, _rx) = service(store(), fake, Arc::new(FakeLauncher::default()), dir.path());
+    let mut rows: Vec<TorrentPreview> = (1..=6)
+        .map(|i| TorrentPreview {
+            torrent: crate::search::ProviderTorrent {
+                name: format!("[G] Sousou no Frieren Batch {i}"),
+                info_hash: format!("{i:040x}"),
+                is_batch: true,
+                item: TorrentItem {
+                    link: format!("https://nyaa.si/download/{i}.torrent"),
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+            episode: None,
+            range: Some((1, 12)),
+            episodes: Vec::new(),
+        })
+        .collect();
+    let rate_limited = svc.inspect_previews(FRIEREN, 0, &mut rows).await;
+    assert!(rate_limited);
+    // Only the first batch (at most INSPECT_CONCURRENCY = 2) was attempted; rows 3..6 were never
+    // requested, and all rows kept their title answers.
+    assert!(calls.load(std::sync::atomic::Ordering::SeqCst) <= crate::INSPECT_CONCURRENCY);
+    for row in &rows {
+        assert_eq!(row.range, Some((1, 12)));
+        assert!(row.episodes.is_empty());
+    }
 }

@@ -1,11 +1,14 @@
 //! Smart search for the "Find torrents" drawer (12.3).
 
 use super::{SearchRequest, SearchResponse, TorrentService};
+use crate::clients::ClientFile;
+use crate::download::validate_torrent_response;
 use crate::examine::is_invalid_anime_type;
 use crate::feed::{FeedError, extract_all, parse_rss};
-use crate::lookup::{EpisodeIds, episode_ids, mapping_offset};
+use crate::lookup::{EpisodeIds, analyze_files, analyzer_media, episode_ids, mapping_offset};
+use crate::magnet::{TorrentFileEntry, normalize_hash};
 use crate::model::{FeedSource, MediaId, TorrentItem};
-use crate::net::{FeedFetch, fetch_feed};
+use crate::net::{FeedFetch, HttpRequest, fetch_feed};
 use crate::repo::Snapshot;
 use crate::search::{
     FOUND_BY_EPISODE_ID, ProviderTorrent, QuerySyntax, SearchMedia, TorrentPreview,
@@ -21,6 +24,26 @@ use std::time::Duration;
 
 /// How long a search waits for the episode mapping before it goes on without.
 const MAPPING_TIMEOUT: Duration = Duration::from_secs(8);
+
+/// Concurrent `.torrent` file-list fetches for Find torrents inspection.
+pub const INSPECT_CONCURRENCY: usize = 2;
+/// Pause between batches of `.torrent` fetches (matches automatic search's 2 req/s limit).
+pub const INSPECT_PAUSE: Duration = Duration::from_millis(500);
+
+/// Result of inspecting a single `.torrent`'s file list for a target anime.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum InspectOutcome {
+    /// File list was parsed (from cache or HTTP) and episodes resolved for the anime.
+    Resolved {
+        episodes: Vec<u32>,
+        video_count: usize,
+        from_cache: bool,
+    },
+    /// HTTP 429 Too Many Requests: stop inspecting remaining rows and keep title answers.
+    RateLimited,
+    /// Magnet, offline, invalid `.torrent`, or other error: silently keep the title answer.
+    Skipped,
+}
 
 /// The query provider `p` is searched with; [`TorrentService::provider_search`] builds its
 /// URLs from the same text. A smart search's absolute-number fallback is not included.
@@ -174,7 +197,8 @@ impl TorrentService {
         };
         let releasing = media.status == Some(AiringStatus::Releasing);
         // Keyed off the request, so a broadened result keeps the 1-minute TTL (12.3).
-        let no_previews = req.smart && response.torrents.iter().all(|t| t.episode.is_none());
+        let no_previews =
+            broadened || (req.smart && response.torrents.iter().all(|t| t.episode.is_none()));
         let ttl = search_cache_ttl(response.torrents.is_empty(), no_previews, releasing);
         self.state()
             .search_cache
@@ -222,6 +246,7 @@ impl TorrentService {
         let snap = self.store_snapshot();
         let ident = self.identifier(&snap);
         let wanted = req.options.episode_number;
+        let (match_media, ep_data) = analyzer_media(self.inner.db.store(), Some(anime.id));
         torrents
             .into_iter()
             .map(|mut t| {
@@ -246,15 +271,9 @@ impl TorrentService {
                             .is_some_and(|e| e.1 == wanted || crate::search::is_episode(e, wanted));
                     range = i.episode;
                 }
-                let mut p = if req.smart {
-                    preview(t, media, wanted, media.absolute_season_offset > 0)
-                } else {
-                    TorrentPreview {
-                        torrent: t,
-                        episode: None,
-                        range: None,
-                    }
-                };
+                // Always run preview() so broadened and non-smart searches still populate batch,
+                // group, resolution, and single-episode info from the title.
+                let mut p = preview(t, media, wanted, media.absolute_season_offset > 0);
                 if by_id {
                     // Several numbers or none: more than the one episode can be inside.
                     if p.torrent.is_batch {
@@ -264,9 +283,185 @@ impl TorrentService {
                         range = Some((wanted, wanted));
                     }
                 }
-                TorrentPreview { range, ..p }
+                p.range = range;
+                // A single-episode result found by episode id needs no .torrent read.
+                if (!by_id || p.torrent.is_batch)
+                    && let Some(hash) = normalize_hash(&p.torrent.info_hash)
+                    && let Ok(Some(files)) = self.inner.db.cached_torrent_files(&hash)
+                {
+                    let client_files = to_client_files(&files);
+                    let analysis = analyze_files(&client_files, &match_media, &ep_data);
+                    p.apply_file_episodes(analysis.episodes, analysis.video_count, wanted);
+                }
+                p
             })
             .collect()
+    }
+
+    /// Inspect a `.torrent` file list (checking the SQLite cache by info hash first) and resolve
+    /// the episodes for `media_id`. Never reports errors to the user; stops on HTTP 429.
+    pub async fn inspect_torrent_episodes(
+        &self,
+        media_id: MediaId,
+        info_hash: &str,
+        link: &str,
+    ) -> InspectOutcome {
+        let norm = normalize_hash(info_hash);
+        if let Some(hash) = &norm
+            && let Ok(Some(files)) = self.inner.db.cached_torrent_files(hash)
+        {
+            let (match_media, ep_data) = analyzer_media(self.inner.db.store(), Some(media_id));
+            let analysis = analyze_files(&to_client_files(&files), &match_media, &ep_data);
+            return InspectOutcome::Resolved {
+                episodes: analysis.episodes,
+                video_count: analysis.video_count,
+                from_cache: true,
+            };
+        }
+        if link.is_empty() || link.starts_with("magnet:") {
+            return InspectOutcome::Skipped;
+        }
+        let req = HttpRequest {
+            max_bytes: 5 * 1024 * 1024,
+            timeout: Duration::from_secs(15),
+            ..HttpRequest::get(link).header("Accept", "application/x-bittorrent, */*")
+        };
+        let Ok(resp) = self.inner.http.send(req).await else {
+            return InspectOutcome::Skipped;
+        };
+        if resp.status == 429 {
+            return InspectOutcome::RateLimited;
+        }
+        let Ok(meta) = validate_torrent_response(
+            link,
+            resp.status,
+            resp.header("content-type"),
+            resp.header("content-disposition").is_some(),
+            &resp.body,
+        ) else {
+            return InspectOutcome::Skipped;
+        };
+        let now = self.now();
+        let _ = self
+            .inner
+            .db
+            .put_torrent_files_cache(&meta.info_hash, &meta.files, now);
+        if let Some(hash) = &norm
+            && *hash != meta.info_hash
+        {
+            let _ = self
+                .inner
+                .db
+                .put_torrent_files_cache(hash, &meta.files, now);
+        }
+        let (match_media, ep_data) = analyzer_media(self.inner.db.store(), Some(media_id));
+        let analysis = analyze_files(&to_client_files(&meta.files), &match_media, &ep_data);
+        InspectOutcome::Resolved {
+            episodes: analysis.episodes,
+            video_count: analysis.video_count,
+            from_cache: false,
+        }
+    }
+
+    /// Inspect up to [`INSPECT_CONCURRENCY`] torrents concurrently, optionally pausing
+    /// [`INSPECT_PAUSE`] beforehand (interrupted immediately when `cancelled` / `cancel` fire).
+    pub async fn inspect_torrent_batch(
+        &self,
+        media_id: MediaId,
+        items: Vec<(String, String, String)>,
+        pause_first: bool,
+        cancel: std::sync::Arc<tokio::sync::Notify>,
+        cancelled: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    ) -> Vec<(String, InspectOutcome)> {
+        use std::sync::atomic::Ordering;
+        if cancelled.load(Ordering::SeqCst) {
+            return Vec::new();
+        }
+        if pause_first {
+            let mut notified = std::pin::pin!(cancel.notified());
+            notified.as_mut().enable();
+            if cancelled.load(Ordering::SeqCst) {
+                return Vec::new();
+            }
+            tokio::select! {
+                _ = tokio::time::sleep(INSPECT_PAUSE) => {}
+                _ = notified => return Vec::new(),
+            }
+        }
+        if cancelled.load(Ordering::SeqCst) {
+            return Vec::new();
+        }
+        let futs = items.into_iter().map(|(key, hash, link)| async move {
+            let outcome = self.inspect_torrent_episodes(media_id, &hash, &link).await;
+            (key, outcome)
+        });
+        let mut notified = std::pin::pin!(cancel.notified());
+        notified.as_mut().enable();
+        if cancelled.load(Ordering::SeqCst) {
+            return Vec::new();
+        }
+        tokio::select! {
+            out = join_all(futs) => out,
+            _ = notified => Vec::new(),
+        }
+    }
+
+    /// Inspect all `previews` that need file-list resolution in rate-limited batches of
+    /// [`INSPECT_CONCURRENCY`], pausing [`INSPECT_PAUSE`] between HTTP batches and stopping on
+    /// HTTP 429. Returns `true` if rate-limited.
+    pub async fn inspect_previews(
+        &self,
+        media_id: MediaId,
+        wanted: u32,
+        previews: &mut [TorrentPreview],
+    ) -> bool {
+        let targets: Vec<usize> = previews
+            .iter()
+            .enumerate()
+            .filter_map(|(i, p)| p.needs_file_inspection().then_some(i))
+            .collect();
+        let mut fetched_any_http = false;
+        for chunk in targets.chunks(INSPECT_CONCURRENCY) {
+            if fetched_any_http {
+                tokio::time::sleep(INSPECT_PAUSE).await;
+            }
+            let futs = chunk.iter().map(|&idx| {
+                let t = &previews[idx].torrent;
+                let hash = t.info_hash.clone();
+                let link = t.item.link.clone();
+                async move {
+                    (
+                        idx,
+                        self.inspect_torrent_episodes(media_id, &hash, &link).await,
+                    )
+                }
+            });
+            let outcomes = join_all(futs).await;
+            let mut rate_limited = false;
+            fetched_any_http = false;
+            for (idx, outcome) in outcomes {
+                match outcome {
+                    InspectOutcome::Resolved {
+                        episodes,
+                        video_count,
+                        from_cache,
+                    } => {
+                        if !from_cache {
+                            fetched_any_http = true;
+                        }
+                        previews[idx].apply_file_episodes(episodes, video_count, wanted);
+                    }
+                    InspectOutcome::RateLimited => {
+                        rate_limited = true;
+                    }
+                    InspectOutcome::Skipped => {}
+                }
+            }
+            if rate_limited {
+                return true;
+            }
+        }
+        false
     }
 
     pub(super) async fn provider_search(
@@ -371,4 +566,15 @@ impl TorrentService {
     ) -> Result<Vec<TorrentItem>, String> {
         self.fetch_items(p, &p.latest_url).await
     }
+}
+
+fn to_client_files(files: &[TorrentFileEntry]) -> Vec<ClientFile> {
+    files
+        .iter()
+        .map(|f| ClientFile {
+            index: f.index,
+            path: f.path.clone(),
+            size: f.size,
+        })
+        .collect()
 }

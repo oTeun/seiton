@@ -383,7 +383,7 @@ All LATER but important. Complete spec: docs/specs/TORRENTS.md.
 
 20. Card size gesture (MOTION.md G2): Ctrl+wheel or a touchpad pinch over a card grid steps the card size (small, medium, large), saved per page. There is no keyboard zoom: Ctrl+= / Ctrl+- stay the episode keys (LIST-06).
 
-21. No torrent site by default: a new install has no search site chosen, so Seiton contacts no torrent site (no automatic downloads, no Find torrents search) until the user picks one or adds their own. The presets stay selectable, and saved choices are kept. Replaces TORRENTS.md D-2.
+21. AnimeTosho is the default search source: a new install (or a saved settings file with no search source) defaults to AnimeTosho. Automatic downloads stay off by default, so Seiton still contacts no torrent site on its own until the user clicks Download, opens Releases, searches, or turns automatic downloads on. Saved choices and feeds from before #438 are kept, and a chosen source that was deleted is not silently replaced by another. Replaces TORRENTS.md D-2.
 
 22. Built-in torrent client (#361): new installs download with the client inside Seiton (TOR-16); installs that saved another client keep it, without a notice. Replaces the earlier "no built-in BitTorrent engine". It downloads video files only, judged by extension and by content (#393), and opens no port on the router unless asked (UPnP is off). A proxy, binding to a network interface and uTP come later (#392). Torrent streaming stays out of scope (NP-15).
 

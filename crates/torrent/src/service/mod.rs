@@ -30,6 +30,8 @@ mod search;
 mod sources;
 mod views;
 
+pub use search::{INSPECT_CONCURRENCY, INSPECT_PAUSE, InspectOutcome};
+
 // ---- clock --------------------------------------------------------------------------------
 
 /// Wall clock in unix seconds (tests drive it with tokio's paused time).

@@ -161,7 +161,7 @@ pub fn parse_bencode(d: &[u8]) -> Option<Bencode> {
 }
 
 /// A file inside a `.torrent`.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct TorrentFileEntry {
     pub index: u32,
     pub path: String,

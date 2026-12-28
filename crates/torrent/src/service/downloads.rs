@@ -248,7 +248,14 @@ impl TorrentService {
                         req.set_episodes(eps.clone());
                     }
                 }
-                None => req.episode = t.range,
+                None => {
+                    let eps = t.known_episodes();
+                    if !eps.is_empty() {
+                        req.set_episodes(eps);
+                    } else {
+                        req.episode = t.range;
+                    }
+                }
             }
             req.destination = destination.clone();
             req.assign_folder = assign;

@@ -384,10 +384,6 @@ impl Shell {
         if page != Page::Settings {
             self.leave_settings_fields(window, cx);
         }
-        if page != Page::Torrents {
-            self.torrents
-                .update(cx, |t, cx| t.release_feed_focus(window, cx));
-        }
         // Episode stills and thumbnails not started yet are for a page no longer shown.
         self.state.update(cx, |s, cx| {
             s.cancel_episode_images();
@@ -484,8 +480,7 @@ impl Shell {
                 self.state
                     .update(cx, |s, cx| s.scan_library(false, true, cx));
             }
-            // TOR-06: F5 checks the feed.
-            Page::Torrents => self.state.read(cx).services.torrents.check_now(),
+            Page::Torrents => self.torrents.update(cx, |t, cx| t.refresh(cx)),
             Page::Anime(id) => self.refresh_anime(id, cx),
             Page::Home | Page::History | Page::Statistics | Page::Settings | Page::NowPlaying => {
                 self.state.read(cx).services.sync.synchronize();

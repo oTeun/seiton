@@ -20,14 +20,13 @@ pub enum NewAction {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct DiscoverySettings {
-    /// Source used for "Check new torrents". Empty until the user chooses one: Seiton contacts
-    /// no torrent site on its own (Decisions 21).
+    /// The feed that was checked before the Schedule decided what downloads (#438). Only read:
+    /// it is the search source of who never chose one.
+    #[serde(skip_serializing)]
     pub source_id: String,
-    /// Search source (`search_url` of this source). Empty: the source above.
+    /// "Search on" (`search_url` of this source). Empty until the user chooses one: Seiton
+    /// contacts no torrent site on its own (Decisions 21).
     pub search_source_id: String,
-    pub auto_check: bool,
-    /// Minutes, 10..=3600.
-    pub check_interval_min: u32,
     pub new_action: NewAction,
 }
 
@@ -36,8 +35,6 @@ impl Default for DiscoverySettings {
         DiscoverySettings {
             source_id: String::new(),
             search_source_id: String::new(),
-            auto_check: true,
-            check_interval_min: 60,
             new_action: NewAction::Notify,
         }
     }
@@ -363,7 +360,10 @@ impl TorrentSettings {
             self.discovery.new_action = NewAction::Notify;
             self.automatic.migrated = true;
         }
-        self.discovery.check_interval_min = self.discovery.check_interval_min.clamp(10, 3600);
+        let feed = std::mem::take(&mut self.discovery.source_id);
+        if self.discovery.search_source_id.is_empty() {
+            self.discovery.search_source_id = feed;
+        }
         let builtin = &mut self.clients.builtin;
         for limit in [&mut builtin.down_limit_kib, &mut builtin.up_limit_kib] {
             if *limit > 0 {
@@ -388,24 +388,18 @@ mod tests {
     #[test]
     fn defaults_and_clamps() {
         let s = TorrentSettings::default();
-        assert_eq!(s.discovery.source_id, "");
-        assert_eq!(s.discovery.search_source_id, "");
-        assert_eq!(s.clone().validated().discovery.source_id, "");
+        assert_eq!(s.clone().validated().discovery.search_source_id, "");
         assert_eq!(s.download.client, ClientKind::default());
         assert_eq!(s.clients.qbittorrent.host, "127.0.0.1");
         assert_eq!(s.clients.qbittorrent.port, 8080);
-        let parsed: TorrentSettings =
-            serde_json::from_str(r#"{"discovery":{"check_interval_min":1}}"#).unwrap();
-        let v = parsed.validated();
-        assert_eq!(v.discovery.check_interval_min, 10);
-        assert!(v.discovery.auto_check);
     }
 
     /// Settings that are gone; a saved file that has them still loads, and loses them.
     #[test]
     fn removed_settings_are_ignored() {
         let old: TorrentSettings = serde_json::from_str(
-            r#"{"discovery":{"search_url_override":"https://a.b/?q=%title%","source_id":"nyaa"},
+            r#"{"discovery":{"search_url_override":"https://a.b/?q=%title%","source_id":"nyaa",
+                    "auto_check":true,"check_interval_min":60},
                 "download":{"sort_by":"release_date","sort_order":"descending",
                     "torrent_file_dir":"/t","use_magnet":true},
                 "filter":{"enabled":false,"archive_limit":0,"debug_trace":true,
@@ -420,6 +414,8 @@ mod tests {
         let saved = serde_json::to_string(&old).unwrap();
         for gone in [
             "search_url_override",
+            "auto_check",
+            "check_interval_min",
             "wait_minutes",
             "sort_by",
             "sort_order",
@@ -434,15 +430,21 @@ mod tests {
         }
     }
 
+    /// The feed someone had is what they search on, unless they chose another site for that.
     #[test]
-    fn saved_feed_choice_is_kept() {
-        // Existing installs saved their full settings on first start, so they keep their feed.
-        let parsed: TorrentSettings =
-            serde_json::from_str(r#"{"discovery":{"source_id":"nyaa","search_source_id":"nyaa"}}"#)
-                .unwrap();
-        let v = parsed.validated();
-        assert_eq!(v.discovery.source_id, "nyaa");
-        assert_eq!(v.discovery.search_source_id, "nyaa");
+    fn the_feed_becomes_the_search_source() {
+        for (saved, used) in [
+            (r#"{"source_id":"nyaa"}"#, "nyaa"),
+            (
+                r#"{"source_id":"nyaa","search_source_id":"animetosho"}"#,
+                "animetosho",
+            ),
+            ("{}", ""),
+        ] {
+            let s: TorrentSettings =
+                serde_json::from_str(&format!(r#"{{"discovery":{saved}}}"#)).unwrap();
+            assert_eq!(s.validated().discovery.search_source_id, used);
+        }
     }
 
     #[test]

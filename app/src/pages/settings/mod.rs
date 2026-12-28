@@ -29,9 +29,8 @@ use gpui::{
 };
 use gpui_base::input::{InputEvent, InputState};
 use seiton_core::AnimeId;
-use seiton_ui::button::{btn_ghost, icon_button};
+use seiton_ui::button::btn_ghost;
 use seiton_ui::cut_text::cut_text;
-use seiton_ui::dialog::text_tooltip;
 use seiton_ui::icons::{Icon, icon};
 use seiton_ui::input::search_field;
 use seiton_ui::theme::{Theme, layout, wash};
@@ -40,14 +39,13 @@ use seiton_ui::typography::ui_size;
 use appearance::FontPicker;
 use color_picker::ColorPicker;
 use fields::bind;
+pub(crate) use kit::segmented;
 use kit::{Section, matches, search_words};
-pub(crate) use kit::{segmented, settings_card};
 use library::LibraryForm;
 use shortcuts::ShortcutsState;
 use torrents::TorSettingsForm;
 
 use crate::pages::section_title;
-use crate::pages::torrents::TorrentsPage;
 use crate::shell::{Confirm, Shell};
 use crate::state::AppState;
 
@@ -126,22 +124,9 @@ impl SettingsPage {
     }
 }
 
-/// Where a link into Settings > Torrents goes.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum TorrentPlace {
-    /// The usual settings, with the client and its connection.
-    Page,
-    /// The Advanced fold, opened.
-    Advanced,
-    /// The filter list.
-    Filters,
-}
-
 /// The settings page's own state: which page is open, account fields and login progress.
 pub struct SettingsForm {
     pub page: SettingsPage,
-    /// Settings > Torrents shows its filter list.
-    torrent_filters: bool,
     /// Filters rows across every page while not empty.
     pub search: Entity<InputState>,
     pub username: Entity<InputState>,
@@ -183,7 +168,6 @@ impl SettingsForm {
         .detach();
         Self {
             page: SettingsPage::default(),
-            torrent_filters: false,
             search,
             username,
             token: super::text_field(window, cx, "Paste an access token"),
@@ -272,8 +256,6 @@ pub struct SettingsView {
     select_open: Option<&'static str>,
     /// The Shell's page scroll, so Back and Forward put Settings back where it was (UX.md N3).
     scroll: ScrollHandle,
-    /// Settings > Torrents > Filters draws the Torrents page's filter list.
-    torrents: Entity<TorrentsPage>,
 }
 
 impl gpui::EventEmitter<SettingsEvent> for SettingsView {}
@@ -281,20 +263,12 @@ impl gpui::EventEmitter<SettingsEvent> for SettingsView {}
 impl SettingsView {
     pub fn new(
         state: Entity<AppState>,
-        torrents: Entity<TorrentsPage>,
         scroll: ScrollHandle,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
         // Settings, the account, the queue and the caches live in `AppState`.
         cx.observe(&state, |_, _, cx| cx.notify()).detach();
-        // The filter list is the Torrents page's: draw again when it changes, while shown.
-        cx.observe(&torrents, |this, _, cx| {
-            if this.torrent_filters_shown() {
-                cx.notify();
-            }
-        })
-        .detach();
         Self {
             state,
             form: SettingsForm::new(window, cx),
@@ -306,12 +280,7 @@ impl SettingsView {
             tor: TorSettingsForm::new(window, cx),
             select_open: None,
             scroll,
-            torrents,
         }
-    }
-
-    fn torrent_filters_shown(&self) -> bool {
-        self.form.page == SettingsPage::Torrents && self.form.torrent_filters
     }
 
     /// Outside-press handler for a floated select: closes whichever is open.
@@ -369,7 +338,6 @@ impl SettingsView {
         // Main menu > About Seiton can get here while already on Settings, where neither the page
         // change nor `show_settings_page` runs: stop a shortcut recording here too (#240).
         self.close_settings_overlays(cx);
-        self.form.torrent_filters = false;
         // Not on the settings yet (or about to reload them): no text is pending.
         if self.form.page != page {
             self.form.page = page;
@@ -386,9 +354,6 @@ impl SettingsView {
     ) {
         self.clear_settings_search(window, cx);
         self.close_settings_overlays(cx);
-        if self.torrent_filters_shown() {
-            self.show_torrent_filters(false, cx);
-        }
         if self.form.page != page {
             self.commit_settings_fields(window, cx);
             self.form.page = page;
@@ -414,14 +379,6 @@ impl SettingsView {
         if !search.read(cx).value().is_empty() {
             search.update(cx, |i, cx| i.set_value("", window, cx));
         }
-    }
-
-    /// Show the filter list in place of the torrent settings, or go back to them.
-    fn show_torrent_filters(&mut self, show: bool, cx: &mut Context<Self>) {
-        self.form.torrent_filters = show;
-        self.tor.clear_transient();
-        self.scroll.set_offset(point(px(0.0), px(0.0)));
-        cx.notify();
     }
 
     /// Search results: the matching rows of every page, under a heading that opens the page.
@@ -585,16 +542,7 @@ impl SettingsView {
             SettingsPage::Appearance => self.settings_appearance(theme, window, cx),
             SettingsPage::Library => self.settings_library(theme, cx),
             SettingsPage::Playback => self.settings_playback(theme, cx),
-            SettingsPage::Torrents => {
-                if self.form.torrent_filters {
-                    let list = self
-                        .torrents
-                        .update(cx, |t, cx| t.torrent_filters_section(theme, cx));
-                    vec![Section::new("").bare().child(list)]
-                } else {
-                    self.torrents_page(theme, cx)
-                }
-            }
+            SettingsPage::Torrents => self.torrents_page(theme, cx),
             SettingsPage::Network => self.settings_network(theme, cx),
             SettingsPage::Shortcuts => self.settings_shortcuts(theme, cx),
             SettingsPage::About => self.settings_about(theme, cx),
@@ -669,34 +617,23 @@ impl SettingsView {
             .child(groups)
     }
 
-    /// Title and "Reset to defaults…" of the open page, or the way back from the filters.
+    /// Title and "Reset to defaults…" of the open page.
     fn settings_header(&mut self, theme: &Theme, cx: &mut Context<Self>) -> Div {
         let page = self.form.page;
-        let filters = self.torrent_filters_shown();
         div()
             .flex()
             .flex_row()
             .items_center()
             .gap(px(12.0))
-            .when(filters, |el| {
-                el.child(
-                    icon_button(theme, Icon::ArrowLeft, true)
-                        .id("settings-filters-back")
-                        .tooltip(text_tooltip(page.label()))
-                        .on_click(
-                            cx.listener(|this, _, _, cx| this.show_torrent_filters(false, cx)),
-                        ),
-                )
-            })
             .child(
                 div()
                     .flex_1()
                     .min_w_0()
                     .text_size(ui_size(layout::TEXT_PAGE_TITLE))
                     .font_weight(gpui::FontWeight::SEMIBOLD)
-                    .child(if filters { "Filters" } else { page.label() }),
+                    .child(page.label()),
             )
-            .when(reset::resettable(page) && !filters, |el| {
+            .when(reset::resettable(page), |el| {
                 el.child(
                     btn_ghost(theme, "Reset to defaults\u{2026}")
                         .id("settings-reset-page")
@@ -773,16 +710,9 @@ impl Shell {
             .update(cx, |s, cx| s.navigate(crate::nav::Page::Settings, cx));
     }
 
-    /// Open Settings > Torrents at `place`.
-    pub(crate) fn open_torrent_settings_at(&mut self, place: TorrentPlace, cx: &mut Context<Self>) {
+    pub(crate) fn open_torrent_settings(&mut self, cx: &mut Context<Self>) {
         self.open_settings_at(SettingsPage::Torrents, cx);
-        self.settings.update(cx, |v, _| {
-            v.form.torrent_filters = place == TorrentPlace::Filters;
-            v.tor.clear_transient();
-            if place == TorrentPlace::Advanced {
-                v.open_torrent_advanced(&torrents::ADVANCED[..1], true);
-            }
-        });
+        self.settings.update(cx, |v, _| v.tor.clear_transient());
     }
 
     /// Any page change: stop a recording, close the pickers and selects (#240).

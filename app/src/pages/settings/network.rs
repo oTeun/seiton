@@ -245,8 +245,8 @@ impl SettingsView {
         }
     }
 
-    /// Clear every cache (DATA-07). The history, queued edits, the torrent archive and stored
-    /// `.torrent` files are not caches: they stay.
+    /// Clear every cache (DATA-07). The history, queued edits and stored `.torrent`
+    /// files are not caches: they stay.
     fn clear_cache(&mut self, cx: &mut Context<Self>) {
         self.state.update(cx, |s, cx| {
             match s.services.store.clear_caches() {

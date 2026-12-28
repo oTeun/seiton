@@ -889,7 +889,7 @@ impl Shell {
             ),
             Fix::OpenClientSettings => {
                 self.setup.open = false;
-                self.open_torrent_settings_at(crate::pages::settings::TorrentPlace::Page, cx);
+                self.open_torrent_settings(cx);
             }
         }
         cx.notify();

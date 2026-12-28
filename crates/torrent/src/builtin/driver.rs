@@ -177,6 +177,19 @@ impl Builtin {
         let _ = self.shared.events.try_send(e);
     }
 
+    /// Why the engine does not run although a torrent needs it, or that it does again. `true`:
+    /// that is news.
+    fn set_engine_error(&self, error: Option<String>) -> bool {
+        let mut now = lock(&self.shared.engine_error);
+        let news = *now != error;
+        *now = error;
+        drop(now);
+        if news {
+            self.emit(TorrentEvent::ClientWaitChanged);
+        }
+        news
+    }
+
     /// The torrent cannot go on; resuming it or the next start tries again.
     fn fail(&self, t: &BuiltinTorrent, error: &str) {
         let _ = self.edit(&t.hash, |t| t.error = Some(error.to_string()));
@@ -340,7 +353,7 @@ impl Driver {
                 return Some(RETRY);
             }
         } else {
-            lock(&b.shared.engine_error).take();
+            b.set_engine_error(None);
         }
         let mut next = None;
         if let Some((engine, _)) = &self.engine {
@@ -705,7 +718,7 @@ impl Driver {
         match Engine::start(&config).await {
             Ok(engine) => {
                 self.retry_at = None;
-                lock(&b.shared.engine_error).take();
+                b.set_engine_error(None);
                 if let Some(port) = engine.listen_port()
                     && with.port == 0
                     && saved != Some(port)
@@ -719,8 +732,7 @@ impl Driver {
                 let e = e.to_string();
                 tracing::warn!("the built-in torrent client did not start: {e}");
                 self.retry_at = Some((Instant::now() + RETRY, with));
-                let before = lock(&b.shared.engine_error).replace(e.clone());
-                if before.as_ref() != Some(&e) {
+                if b.set_engine_error(Some(e.clone())) {
                     b.emit(TorrentEvent::Notify(notify::download_error(&e)));
                 }
                 false

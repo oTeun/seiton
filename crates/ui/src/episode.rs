@@ -47,6 +47,8 @@ pub enum EpisodeAction {
     /// It downloads: pause, and go on.
     Pause,
     Resume,
+    /// It waits for the user to start it: amber, as "On hold" on the Torrents page.
+    Held,
     /// The download failed.
     Retry,
     /// Nothing to do but wait: no ring.
@@ -61,7 +63,7 @@ impl EpisodeAction {
             EpisodeAction::NotAired => Some(Icon::History),
             EpisodeAction::Searching => Some(Icon::Spinner),
             EpisodeAction::Pause => Some(Icon::Pause),
-            EpisodeAction::Resume => Some(Icon::Download),
+            EpisodeAction::Resume | EpisodeAction::Held => Some(Icon::Download),
             EpisodeAction::Retry => Some(Icon::Sync),
             EpisodeAction::Wait => None,
         }
@@ -74,6 +76,7 @@ impl EpisodeAction {
             EpisodeAction::NotAired
                 | EpisodeAction::Searching
                 | EpisodeAction::Resume
+                | EpisodeAction::Held
                 | EpisodeAction::Retry
         )
     }
@@ -102,7 +105,12 @@ pub fn action_ring(
     };
     let white = grey(255);
     let glyph_size = (size * 0.4).round();
-    let color = blend(white, theme.on_solid, fill);
+    let rest = if action == EpisodeAction::Held {
+        theme.warning
+    } else {
+        white
+    };
+    let color = blend(rest, theme.on_solid, fill);
     let ring = div()
         .size(px(size))
         .rounded_full()
@@ -603,6 +611,7 @@ mod tests {
             (EpisodeAction::Wait, false),
             (EpisodeAction::Searching, true),
             (EpisodeAction::Resume, true),
+            (EpisodeAction::Held, true),
             (EpisodeAction::Retry, true),
         ] {
             let c = card(action);

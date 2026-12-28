@@ -451,14 +451,14 @@ async fn check_client(live: Live) {
     );
 
     // Transfers panel: pause, resume, remove.
-    svc.transfer_action(live.kind, smart_hash.clone(), TransferAction::Pause)
+    svc.transfer_action(live.kind, vec![smart_hash.clone()], TransferAction::Pause)
         .await
         .unwrap();
     wait_for("paused", || async {
         status_of(&svc, live.kind, &smart_hash).await == Some(TorrentStatus::Paused)
     })
     .await;
-    svc.transfer_action(live.kind, smart_hash.clone(), TransferAction::Resume)
+    svc.transfer_action(live.kind, vec![smart_hash.clone()], TransferAction::Resume)
         .await
         .unwrap();
     wait_for("resumed", || async {
@@ -466,7 +466,7 @@ async fn check_client(live: Live) {
     })
     .await;
     for hash in [&smart_hash, &pick_hash, &magnet_hash] {
-        svc.transfer_action(live.kind, hash.clone(), TransferAction::Remove)
+        svc.transfer_action(live.kind, vec![hash.clone()], TransferAction::Remove)
             .await
             .unwrap();
     }

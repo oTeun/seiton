@@ -1,5 +1,4 @@
-//! seiton-torrent: torrent feeds, Taiga's filter workflow with automatic downloads and
-//! per-anime Torrent preferences (#165, which replaced Seanime's auto-downloader) and
+//! seiton-torrent: downloads that follow the Schedule (#438), the search for releases and
 //! BitTorrent client integration (TOR-01..15, SET-TOR-01..03, SET-ADV-02 torrent part,
 //! MEDIA-13, DATA-07 torrent part). Spec: `docs/specs/TORRENTS.md`.
 //!
@@ -13,7 +12,7 @@
 //! torrents.set_client_secrets(ClientSecrets { .. });            // passwords from the keyring
 //! runtime.spawn({ let t = torrents.clone(); async move { t.run().await } });
 //! // pump `events` (TorrentEvent) into AppState; show TorrentEvent::Notify with
-//! // seiton_platform::shell::notify (NotificationKind::NewTorrents opens the Torrents page)
+//! // seiton_platform::shell::notify (NotificationKind::NewEpisodes opens the Torrents page)
 //! ```
 //!
 //! Wiring the app must do: `set_online` on `SyncEvent::Connectivity`, `list_changed` after
@@ -22,20 +21,7 @@
 //!
 //! # Public API for the UI
 //!
-//! * Torrents page (TOR-05): [`TorrentService::feed`] -> [`ExaminedFeed`] (items with
-//!   [`ItemState`], [`TorrentCategory`], parsed release, identified anime). Commands:
-//!   `check_now`, `reload_cached` (Ctrl+click), `search(title)`, `search_anime(id)`,
-//!   `clear_search`, `mark(keys, checked)`, `discard(keys)`, `discard_marked`,
-//!   `download(keys)`, `download_marked`, `discard_all_for_anime(id)`,
-//!   `explain(feed, key)` (decision trace), `next_check_at` (countdown).
-//!   Row helpers: [`examine::display_title`], [`examine::display_group`],
-//!   [`examine::episode_text`], [`examine::video_text`], [`util::format_size`],
-//!   [`util::format_local`].
-//! * Filters (TOR-03/04, SET-TOR-03): `filters`, `set_filters` (settings OK), `reset_filters`;
-//!   [`filter`] holds the types, labels, operator lists
-//!   per element ([`filter::Element::operators`]) and [`filter::presets`] for the wizard.
-//! * Archive (16): `archive`, `archive_remove`, `archive_clear`.
-//! * Downloads (14): `downloads` ([`download::DownloadRequest`] rows), `retry_download`,
+//! * Torrents page (TOR-05), downloads (14): `downloads` ([`download::DownloadRequest`] rows), `retry_download`,
 //!   `cancel_download`, `remove_download`; on hold (#285, `settings.download.queue_start`
 //!   holds every new download, `queue_held`): `start_download`, `start_held_downloads`,
 //!   `hold_download`. A closed API client (#285):
@@ -60,17 +46,18 @@
 //!   take along ([`carry`]).
 //! * Settings (11): `settings`/`set_settings` ([`settings::TorrentSettings`], persisted in the
 //!   store's `kv`), `sources`/`save_source`/`delete_source` ([`feed::builtin_sources`],
-//!   [`feed::SUBSPLEASE_PRESETS`]), `test_feed(url)`, `test_client(kind)`,
+//!   [`feed::SUBSPLEASE_PRESETS`]), `test_client(kind)`,
 //!   `anime_prefs`/`set_anime_prefs` (MEDIA-13), `cache_bytes`, `clear_cache`.
 //! * Events: [`service::TorrentEvent`]; notification texts in [`notify`].
 //!
 //! # Layout
 //!
 //! Pure: [`model`], [`feed`] (RSS + per-source extraction), [`magnet`] (hashes, bencode),
-//! [`examine`] (identification with `seiton-matching`, categories, filter passes),
-//! [`filter`], [`format`] (Taiga's `%var%`/`$func()` engine), [`search`],
-//! [`automatic`], [`follow`], [`pick`], [`carry`], [`prefs`], [`download`], [`notify`], [`util`]. IO: [`repo`] (torrent-owned SQLite tables,
-//! own migration counter), [`net`] (HTTP transport, launcher), [`clients`] (qBittorrent,
+//! [`examine`] (identification with `seiton-matching`), [`filter`] and [`prefs`] (the filters
+//! before #438, which [`carry`] reads once), [`format`] (Taiga's `%var%`/`$func()` engine),
+//! [`search`], [`follow`], [`pick`], [`download`], [`notify`], [`util`]. IO: [`repo`]
+//! (torrent-owned SQLite tables, own migration counter), [`net`] (HTTP transport, launcher),
+//! [`clients`] (qBittorrent,
 //! Transmission), `builtin` (the embedded engine, feature `builtin-client`, #361), [`lookup`] (store -> anime views/identifier), [`service`].
 //!
 //! # Deviations beyond the spec's D-1..D-42
@@ -86,17 +73,11 @@
 //! * Smart select runs Seanime's analyzer (force-match + hydrator with the cached AniZip
 //!   mapping of the target only, no relation trees) and also skips files habari types as
 //!   OP/ED/PV..., which Seanime's NC patterns miss ("ED1").
-//! * Long jobs run one at a time on the service loop. A manual check or a feed search
-//!   preempts a running automatic check (2.3; the check starts over
-//!   afterwards); app shutdown preempts them too. Download jobs are never interrupted.
-//! * The weak-prefer sibling scan (8.7) is bucketed by the identity fields the filter does not
-//!   constrain (21.5), with identical results to the plain scan.
-//! * Categorization also treats Seanime NC patterns and non-video trailing extensions
-//!   (`.flac`) as Other, because habari does not report them.
+//! * Long jobs run one at a time on the service loop. App shutdown interrupts a search for the
+//!   Schedule; download jobs are never interrupted.
 //! * Transmission JSON-RPC 2.0 (U-4) is switched on per client instance when its
 //!   `session-get` reports `rpc-version-semver >= 6`; the classic protocol stays the default.
 
-pub mod automatic;
 #[cfg(feature = "builtin-client")]
 pub mod builtin;
 pub mod carry;
@@ -123,8 +104,8 @@ pub mod util;
 mod xml;
 
 pub use model::{
-    AnimeLookup, AnimeView, ExaminedFeed, ExaminedItem, FeedSource, ItemState, LibraryInfo,
-    MediaId, ParsedRelease, SnapshotLookup, SourceKind, TorrentCategory, TorrentItem,
+    AnimeLookup, AnimeView, FeedSource, LibraryInfo, MediaId, ParsedRelease, SnapshotLookup,
+    SourceKind, TorrentItem,
 };
 pub use net::{Http, Launcher, ReqwestHttp, SystemLauncher};
 pub use notify::{Notification, NotificationKind};

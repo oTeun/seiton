@@ -8,7 +8,7 @@
 //! own empty states and the footer); everything else is shared.
 
 mod columns;
-mod filters;
+pub(crate) mod filters;
 mod host;
 pub(crate) mod marquee;
 mod page;

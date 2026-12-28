@@ -10,8 +10,8 @@ use crate::download::{
 use crate::follow::{self, EpisodeState, Show, Tracked, Wanted};
 use crate::model::{AnimeLookup, AnimeView, MediaId, MyStatus};
 use crate::notify;
-use crate::pick::{Pick, Want, Wishes, best_first, pick};
-use crate::search::{SmartSearchOptions, TorrentPreview, provider_settings};
+use crate::pick::{Kind, Pick, Want, Wishes, best_first, pick};
+use crate::search::{ProviderTorrent, SmartSearchOptions, TorrentPreview, provider_settings};
 use crate::settings::TorrentSettings;
 use seiton_core::schedule::on_schedule;
 use std::collections::{HashMap, HashSet};
@@ -75,9 +75,16 @@ impl TorrentService {
         self.emit(TorrentEvent::AutomaticChanged);
     }
 
-    /// Take this group and quality for a show from now on (the star).
+    /// The star: take releases like this one for a show from now on. `Wishes::starred` says
+    /// which ones have it, and `prefer_release(id, "", "")` takes it off.
+    pub fn prefer_like(&self, id: MediaId, t: &ProviderTorrent) {
+        self.edit_show(id, |show| show.wishes.star(t));
+    }
+
+    /// Take this group and quality for a show from now on, of any kind.
     pub fn prefer_release(&self, id: MediaId, group: &str, quality: &str) {
         self.edit_show(id, |show| {
+            show.wishes.kind = Kind::default();
             show.wishes.groups = vec![group.trim().to_string()];
             show.wishes.groups.retain(|g| !g.is_empty());
             show.wishes.quality = quality.trim().to_string();

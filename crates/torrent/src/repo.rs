@@ -3,7 +3,7 @@
 //! (#295), keeping the legacy `kv` key `torrent.schema_version` in step for older builds.
 
 use crate::download::{DownloadOrigin, DownloadRequest, DownloadState, FileSelection};
-use crate::feed::upgrade_feed_url;
+use crate::feed::{upgrade_builtin_url, upgrade_feed_url};
 use crate::filter::{
     Condition, DiscardOption, Element, Filter, FilterAction, MatchMode, Operator, RankBy, RankOrder,
 };
@@ -219,9 +219,8 @@ impl TorrentDb {
                     id: r.get(0)?,
                     name: r.get(1)?,
                     kind: SourceKind::parse(&kind),
-                    // Sources saved before a host moved (#5) follow it.
-                    latest_url: upgrade_feed_url(&r.get::<_, String>(3)?),
-                    search_url: r.get::<_, Option<String>>(4)?.map(|u| upgrade_feed_url(&u)),
+                    latest_url: r.get(3)?,
+                    search_url: r.get(4)?,
                     enabled: r.get(5)?,
                     builtin: r.get(6)?,
                     position: r.get(7)?,
@@ -230,9 +229,19 @@ impl TorrentDb {
             Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
         })?;
         let mut out = crate::feed::builtin_sources();
-        for s in stored {
-            match out.iter_mut().find(|b| b.id == s.id) {
-                Some(b) => *b = FeedSource { builtin: true, ..s },
+        for mut s in stored {
+            let preset = out.iter_mut().find(|b| b.id == s.id);
+            s.builtin |= preset.is_some();
+            // Sources saved before a host moved (#5) follow it.
+            let upgrade = if preset.is_some() {
+                upgrade_builtin_url
+            } else {
+                upgrade_feed_url
+            };
+            s.latest_url = upgrade(&s.latest_url);
+            s.search_url = s.search_url.map(|u| upgrade(&u));
+            match preset {
+                Some(b) => *b = s,
                 None => out.push(s),
             }
         }
@@ -1821,14 +1830,26 @@ mod tests {
         db.save_source(&at).unwrap();
         let at = db.source("animetosho").unwrap().unwrap();
         assert!(at.enabled);
-        assert_eq!(
-            at.latest_url,
-            "https://feed.animetosho.net/rss2?magnet_only=1"
-        );
+        assert_eq!(at.latest_url, "https://feed.animetosho.net/json");
         assert_eq!(
             at.search_url.as_deref(),
-            Some("https://feed.animetosho.net/rss2?magnet_only=1&q=%title%")
+            Some("https://feed.animetosho.net/json?q=%title%")
         );
+        // The user's own feed there stays RSS, with what it asks for.
+        let own = FeedSource {
+            id: "custom:1".into(),
+            latest_url: "https://feed.animetosho.org/rss2?only_tor=1&aid=5".into(),
+            search_url: None,
+            builtin: false,
+            ..at
+        };
+        db.save_source(&own).unwrap();
+        let own = db.source("custom:1").unwrap().unwrap();
+        assert_eq!(
+            own.latest_url,
+            "https://feed.animetosho.net/rss2?magnet_only=1&aid=5"
+        );
+        assert!(!own.builtin);
     }
 
     // ---- #295 shared migration runner + legacy kv adoption ---------------------------------

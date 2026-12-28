@@ -7,8 +7,12 @@ use crate::model::{
     AnimeView, LibraryInfo, MediaId, MyStatus, SeriesStatus, SeriesType, SnapshotLookup,
 };
 use crate::repo::AnimePrefs;
+use crate::search::SearchMedia;
 use crate::service::{Clock, SystemClock};
-use seiton_core::{AiringStatus, Anime, AnimeUserSettings, FuzzyDate, ListEntry, TitleLanguage};
+use seiton_core::{
+    AiringStatus, Anime, AnimeUserSettings, FuzzyDate, ListEntry, MediaFormat, Relation,
+    RelationType, TitleLanguage,
+};
 use seiton_library::StoreEpisodeData;
 use seiton_matching::{
     EpisodeData, EpisodeMapping, Hydration, Hydrator, LocalFile, MatchMedia, Matcher,
@@ -204,6 +208,8 @@ pub struct EpisodeIds {
     pub anidb: Option<u32>,
     /// TVDB series id, season and episode in that season.
     pub tvdb: Option<(u32, u32, u32)>,
+    /// The season and episode alone, for when the series is not known.
+    pub numbered: Option<(u32, u32)>,
 }
 
 /// The ids of main episode `n` of a media; what the mapping does not know is `None`.
@@ -214,14 +220,59 @@ pub fn episode_ids(store: &Store, id: MediaId, n: u32) -> EpisodeIds {
     let Some(e) = mapping.episode(n) else {
         return EpisodeIds::default();
     };
+    let numbered = (e.season_number > 0 && e.episode_number > 0)
+        .then_some((e.season_number, e.episode_number));
     EpisodeIds {
         anidb: Some(e.anidb_eid).filter(|id| *id > 0),
         tvdb: mapping
             .mappings
             .thetvdb_id
-            .filter(|_| e.season_number > 0 && e.episode_number > 0)
-            .map(|series| (series, e.season_number, e.episode_number)),
+            .and_then(|series| numbered.map(|(season, n)| (series, season, n))),
+        numbered,
     }
+}
+
+/// How many shows and films before an anime its titles are read of.
+const MAX_BEFORE: usize = 8;
+
+/// The data to search episode `episode` of an anime with (0 = none in particular).
+pub fn search_media(store: &Store, a: &AnimeView, episode: u32) -> SearchMedia {
+    let mut media = SearchMedia::from_view(a, mapping_offset(store, a.id));
+    media.tvdb_episode = episode_ids(store, a.id, episode).numbered;
+    let cached = |id| store.get_anime(id).ok().flatten();
+    let mut anime = cached(a.id);
+    media.has_related = anime.iter().flat_map(|a| &a.relations).any(|r| {
+        use RelationType::*;
+        let kin = matches!(
+            r.relation_type,
+            Prequel | Sequel | Parent | SideStory | Alternative | SpinOff | Summary
+        );
+        kin && !matches!(r.format, None | Some(MediaFormat::Music))
+    });
+    // Through films and specials too: the season before can be behind one.
+    let mut seen = HashSet::from([a.id]);
+    let mut next: Vec<Relation> = anime.take().map(|a| a.relations).unwrap_or_default();
+    for _ in 0..MAX_BEFORE {
+        next.retain(|r| r.relation_type == RelationType::Prequel && seen.insert(r.id));
+        let Some(r) = next.pop() else { break };
+        let anime = cached(r.id);
+        if r.format
+            .is_some_and(|f| matches!(f, MediaFormat::Tv | MediaFormat::TvShort | MediaFormat::Ona))
+        {
+            media.prequel = true;
+            match &anime {
+                Some(a) => {
+                    let titles = [&a.titles.romaji, &a.titles.english];
+                    let titles = titles.into_iter().chain(&a.synonyms);
+                    media.earlier.extend(titles.cloned());
+                }
+                None => media.earlier.push(r.title),
+            }
+        }
+        next.extend(anime.into_iter().flat_map(|a| a.relations));
+    }
+    media.earlier.retain(|t| !t.is_empty());
+    media
 }
 
 /// Episode data for the smart-select analyzer: the target media's mapping only (the forced

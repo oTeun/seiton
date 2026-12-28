@@ -102,6 +102,7 @@ pub mod repo;
 pub mod search;
 pub mod service;
 pub mod settings;
+pub mod stated;
 pub mod util;
 mod xml;
 

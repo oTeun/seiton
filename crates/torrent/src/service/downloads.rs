@@ -980,16 +980,23 @@ impl TorrentService {
         }
         match job.client {
             ClientKind::External => {
-                let magnet = is_magnet(job, &s.download);
-                let target = if magnet {
-                    job.magnet.clone().unwrap_or_else(|| job.link.clone())
+                let file = if is_magnet(job, &s.download) {
+                    None
                 } else {
-                    self.fetch_torrent_file(job)
-                        .await?
-                        .0
-                        .to_string_lossy()
-                        .into_owned()
+                    match self.fetch_torrent_file(job).await {
+                        Ok((path, _)) => Some(path.to_string_lossy().into_owned()),
+                        // The magnet is the same torrent.
+                        Err(e) if job.magnet.is_some() => {
+                            tracing::debug!("magnet instead of the .torrent: {}", e.message());
+                            None
+                        }
+                        Err(e) => return Err(e),
+                    }
                 };
+                let magnet = file.is_none();
+                let target = file
+                    .or_else(|| job.magnet.clone())
+                    .unwrap_or_else(|| job.link.clone());
                 // Nothing can be taken back once it is opened.
                 if !self.update_from(job, job.state) {
                     return Ok(JobStep::Dropped);

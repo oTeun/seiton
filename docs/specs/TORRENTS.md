@@ -389,7 +389,7 @@ Kept: Nyaa.si, AnimeTosho, SubsPlease, TokyoTosho, AniDex. Added: NekoBT (#452).
 |---|---|---|---|---|---|
 | `nyaa` | Nyaa | `https://nyaa.si/?page=rss&c=1_2&f=0` | `https://nyaa.si/?page=rss&c=1_2&f=0&q=%title%` | episode, resolution, batch, best (trusted) | `c=1_2` = Anime - English-translated; `f=0` no filter (1 = no remakes, 2 = trusted only). Provides seeders/leechers/downloads/infoHash. No magnet in feed (built, 5.6). |
 | `nekobt` | NekoBT | `https://nekobt.to/api/torznab/api?t=search&limit=100` | the same with `&q=%title%` | episode, batch | Torznab; 100 items is the most it returns. Only magnet links. Titles end in language tags (5.4); the preset keeps releases with English audio or subtitles, as `c=1_2` does for Nyaa. A custom feed on the same host keeps everything. |
-| `animetosho` | AnimeTosho | `https://feed.animetosho.net/rss2?magnet_only=1` | the same with `&q=%title%` | episode, batch | animetosho.net, the successor of animetosho.org, whose feed answers `403 Feed disabled` (#453). No API key. At most 75 items. Its search also looks at file names, so a batch can match an episode. Saved sources on the old hosts are rewritten on load (`feed::upgrade_feed_url`). |
+| `animetosho` | AnimeTosho | `https://feed.animetosho.net/json` | the same with `?q=%title%` | episode, batch | animetosho.net, the successor of animetosho.org, whose feed answers `403 Feed disabled` (#453). Its JSON API, for what its RSS lacks: seeders, the info hash and the `.torrent` link. No API key. At most 75 items. Its search also looks at file names, so a batch can match an episode. Saved sources on the old hosts are rewritten on load (`feed::upgrade_feed_url`); the built-in source saved with its RSS address gets the JSON one (`upgrade_builtin_url`), a feed the user added stays RSS. |
 | `subsplease` | SubsPlease (1080p) | `https://subsplease.org/rss/?t&r=1080` | none | none (client-side filtering of latest only) | `t` = torrent links (`https://nyaa.si/view/<id>/torrent`; without it links are magnets). The `isPermaLink="false"` guid is the info hash (base32 with `t`), so hash and magnet come from it. `category` is `<Show> - 1080`. Other resolutions offered as separate presets: `r=720`, `r=480`, `r=all`. One group only, so Prefer-by-group filters are moot. |
 | `tokyotosho` | TokyoTosho | `https://www.tokyotosho.info/rss.php?filter=1,11&zwnj=0` | `https://www.tokyotosho.info/rss.php?filter=1,11&zwnj=0&terms=%title%&searchName=true` | none | Taiga's default source. Category filter `1,11` as in Taiga (1 = Anime, 11 = Batch per Taiga default; verify). |
 | `anidex` | AniDex | `https://anidex.info/rss/?cat=1&lang_id=1` | `https://anidex.info/rss/?cat=1&lang_id=1&q=%title%` | none | Marked "may be unavailable" in the UI. **Ships disabled** (502 on 2026-10-14): left out of the Torrents page source dropdown unless it is the current source. |
@@ -431,6 +431,7 @@ All extractors operate on the entity-decoded, not-yet-tidied item. Helpers: `bet
 | **NyaaSi** | `info_link = guid.value`. `size = parse_size(ns["nyaa:size"])` (e.g. "1.1 GiB"). `seeders/leechers/downloads = ns["nyaa:seeders"|"nyaa:leechers"|"nyaa:downloads"]` parsed as ints when the keys exist (absent = `None`). Seiton additions (D-7): `info_hash = ns["nyaa:infoHash"]` (40 hex); `magnet` built from hash (5.6) because the feed has none; `feed_category = ns["nyaa:category"]`; `extra["nyaa:trusted"]`, `extra["nyaa:remake"]`, `extra["nyaa:categoryId"]` copied. `link` stays the `.torrent` download URL from `<link>`. |
 | **NekoBt** | `{Tags:...}` is cut from the end of `title` (`A` audio, `F` fansub and `S` official subtitle languages). `info_link = guid.value`, `size = enclosure.length`, `magnet = parse_magnet_link()`. `seeders/leechers/downloads` from `Seeders: `, `Leechers: ` and `Completed: ` in the description: the `torznab:attr` elements repeat one name, which `ns` cannot hold. |
 | **AnimeTosho** | If `link` contains `/view/` and `enclosure.url` is non-empty then `link = enclosure.url` (so the download link is the `.torrent`, not the HTML page). `info_link = guid.value`. `size = parse_size(between(description, "<strong>Total Size</strong>: ", "<"))`. `magnet = parse_magnet_link()`. Without that text (animetosho.net) `size = enclosure.length`. |
+| **AnimeTosho, JSON** (the built-in source, `parse_tosho_json`) | `title` (else `torrent_name`), `info_hash`, `magnet_uri` (with the title as `dn` when it has none), `total_size`, `timestamp`, `info_link = link`. `link = torrent_url`, else the magnet: old items have no `.torrent` there. `seeders/leechers`; 0 is unknown unless the site counted (`tracker_updated`) at least an hour after the upload. A field that is missing or odd is unknown, and an item without a title or anything to download is left out; neither breaks the list. |
 | **SubsPlease** | `size = parse_size(ns["subsplease:size"])`. `feed_category = category.value` (e.g. "1080p"). Seiton addition: if `link` starts with `magnet:` set `magnet = link` and derive `info_hash`. `info_link` none. |
 | **TokyoTosho** | `size = parse_size(between(description, "Size: ", "<"))`. `magnet = parse_magnet_link()`. `description = between(description, "Comment: ", "")` (rest of string after "Comment: ", empty if the marker is missing). `info_link = guid.value`. |
 | **AniDex** | `size = parse_size(between(description, "Size: ", " |"))`. If `description` contains `" Batch "` (case-sensitive) set `hint_category = Batch`. `magnet = parse_magnet_link()`. Seiton addition: `info_link = guid.value` when `guid.is_permalink`. |
@@ -604,13 +605,23 @@ A show that comes on the Schedule is noted with the time (`torrent_show.since`);
 
 `follow::wanted` takes the cached air times. An episode is searched for from its **air time** until 7 days later (a film: a year), unless it is watched, in the library (on a disconnected drive too), or has a download (a failed one too: that is for the user to retry). An episode goes to the queue by itself once (`torrent_episode`, state `taken`), whatever happens to it later.
 
-A search that finds nothing is repeated every 15 minutes for 6 hours, every hour for the first day, then every 6 hours. A film comes out for home months after its air time, so its wait doubles: the searches are at the air time and 1, 3, 7, 15, ... 8191 hours after it (`Wanted::again`), 14 in all. After Seiton was closed it is searched for once, then at the next of those points. A failed search is repeated within 6 hours. What did not fit is searched for again at once when the wishes change. The service loop sleeps until the next one is due (`next_wake`); nothing polls. Work of the user goes first.
+A search that finds nothing is repeated every 15 minutes for 6 hours, every hour for the first day, then every 6 hours. A film comes out for home months after its air time, so its first wait is 12 hours and each next one 1.3 times as long, 30 days at most: the searches are at the air time and 12, 27, 47, 74, 108, ... hours after it (`Wanted::again`), 25 in all. After Seiton was closed it is searched for once, then at the next of those points. A failed search is repeated within 6 hours. What did not fit is searched for again at once when the wishes change. The service loop sleeps until the next one is due (`next_wake`); nothing polls. Work of the user goes first.
 
 When all episodes of a show air at one moment, they are one thing to search for (`Want::Show`): the only time a batch is taken.
 
 #### 8.11.3 Which release
 
-`pick::pick`, for automatic downloads and for a click on an episode (8.11.5) alike. A release counts only when it is certainly the episode (`TorrentPreview.confirmed`, and exactly its number, or a double episode with it: "01-02") and has seeders. A film recorded in a cinema (CAM, telesync) does not count as out. **Groups** (in order; empty = any), **quality** (empty = the highest there is) and **never** (whole words; HEVC, x265 and H.265 are one word) come from Settings > Torrents; a show can have its own group, quality and words, which win. Then: group order, resolution, version, a single episode before a double one, seeders. A download counts for every episode inside.
+`pick::pick`, for automatic downloads and for a click on an episode (8.11.5) alike. A release counts only when it is certainly the episode (`TorrentPreview.confirmed`, and exactly its number, or a double episode with it: "01-02") and is not known to have no seeders. A name that says another season or episode never counts (12.5). A film recorded in a cinema (CAM, telesync) does not count as out. **Groups** (in order; empty = any), **quality** (empty = the highest there is) and **never** (whole words; HEVC, x265 and H.265 are one word) come from Settings > Torrents; a show can have its own group, quality and words, which win. Then:
+
+1. group order;
+2. resolution;
+3. a single episode before a double one;
+4. the kind of the starred release (codec and source, 8.11.5): a preference, so another is taken when there is none;
+5. not a version its own group has replaced ("v2" says nothing about other groups);
+6. seeders, unknown ones last;
+7. with the same seeders, or none known: what was uploaded within 30 days of the newest one, the earliest first. The first ones are the groups most people use; what comes days later is a re-encode, and what is years older may be gone.
+
+A download counts for every episode inside.
 
 Out but nothing fits, 6 hours after the search started: the user has to choose (`needs_choice`). The Schedule marks the episode and its sidebar entry counts them. The search goes on: the wanted group may be slower. A film stops asking after 7 days, though it is still looked for.
 
@@ -624,7 +635,7 @@ A folder on a drive that is not connected waits for the drive (14.3).
 
 - **Schedule**: Design B3 cards in the three-day view (and compact seven-day cards with the same words, icons and colours) show the download line only while downloading or actively searching, status text left, and the shared split download button right (omitted when on disk or on a disconnected drive). Clicking the main half downloads the best release (or pauses, resumes, retries, starts); if no sure release fits, the small Releases popup opens below that button (when still on screen) and the card shows "No match" with "Pick".
 - **Anime page**: episode cards use the same shared split download button when not on disk or a disconnected drive, and open the same small Releases popup.
-- **Releases** (split button chevron, "Pick", `ReleaseNotFound`, or episode right-click "Releases"): the one popup for a single episode, opening below its button inside the window. Sure matches come first (the one Seiton would take at the top), followed by unsure candidates below them (unconfirmed or without an episode number). A release that brings more than the episode (a batch) is left to Find torrents; a show that came out at once is offered only releases of all of it. A click downloads (or replaces) it, the title opens its page, the **star** makes its group and quality the show's own, the search icon opens Find torrents for that episode, and with automatic downloads on for a Schedule show the header carries the show's switch.
+- **Releases** (split button chevron, "Pick", `ReleaseNotFound`, or episode right-click "Releases"): the one popup for a single episode, opening below its button inside the window. Sure matches come first (the one Seiton would take at the top), followed by unsure candidates below them (unconfirmed or without an episode number). A release that brings more than the episode (a batch) is left to Find torrents; a show that came out at once is offered only releases of all of it. A click downloads (or replaces) it, the title opens its page, the **star** makes its group, quality and kind (codec and source, as far as its name says) the show's own (`prefer_like`; a star from before the kind is on all of that group and quality), `pick::label` tells releases of one group and quality apart ("HEVC", "NF", "v2"), the search icon opens Find torrents for that episode, and with automatic downloads on for a Schedule show the header carries the show's switch.
 - **Find torrents drawer**: shares the same release row visuals (star, group, quality, size, seeds, state); stays for custom queries, other sites, batches/whole seasons and file selection, reached from the search icon in Releases or "Find torrents" on the anime itself — never opened automatically for a single episode.
 - **Settings > Torrents** (11.0).
 
@@ -755,9 +766,11 @@ pub trait TorrentProvider: Send + Sync {
 }
 pub enum SmartFilter { Batch, EpisodeNumber, Query }   // Resolution/BestReleases dropped with their drawer controls (#50)
 pub struct SmartSearchOptions { query: String, batch: bool, episode_number: u32 }
-pub enum QuerySyntax { Nyaa, NekoBt }   // smart_query(media, options, syntax), 12.4
+pub enum QuerySyntax { Nyaa, AnimeTosho, NekoBt }   // smart_query(media, options, syntax), 12.4
 pub struct SearchMedia { id, id_mal, status: String, format: String, english_title: Option<String>, romaji_title: String,
                          episode_count: i32 /* -1 unknown */, absolute_season_offset: u32, synonyms: Vec<String> /* only those with a season */,
+                         aliases: Vec<String> /* the other synonyms */, earlier: Vec<String> /* titles of the seasons before */,
+                         prequel: bool, has_related: bool, tvdb_episode: Option<(u32, u32)> /* season, episode */,
                          is_adult: bool, start_date: Option<FuzzyDate> }
 pub struct ProviderTorrent {                        // = hibiketorrent.AnimeTorrent
     provider: String, name: String, date: String /* RFC3339 */, size: i64, formatted_size: String,
@@ -765,6 +778,7 @@ pub struct ProviderTorrent {                        // = hibiketorrent.AnimeTorr
     link: String /* details page */, download_url: String, magnet_link: Option<String>, info_hash: String,
     resolution: String, is_batch: bool, episode_number: i32 /* -1 unknown */, release_group: String,
     is_best_release: bool, confirmed: bool,
+    other: bool,                                    // its name says another season or episode (12.5)
 }
 ```
 
@@ -774,7 +788,7 @@ pub struct ProviderTorrent {                        // = hibiketorrent.AnimeTorr
 |---|---|---|---|
 | nyaa | yes | Query, EpisodeNumber, Batch | `q=` |
 | nekobt | yes | Query, EpisodeNumber, Batch | `q=`, every word required and no OR: one search with the romaji title and one with the English title. Episodes also by TVDB series, 12.4 |
-| animetosho | yes | Query, EpisodeNumber, Batch | `q=`; episodes by AniDB episode first (`eid=`), 12.4 |
+| animetosho | yes | Query, EpisodeNumber, Batch | `q=` (JSON); episodes by AniDB episode first (`eid=`), 12.4 |
 | tokyotosho | no | - | `terms=` simple |
 | anidex | no | - | `q=` simple |
 | subsplease | no | - | none: "search" filters the cached latest feed client-side (case-insensitive substring of the query in the title) |
@@ -809,33 +823,38 @@ Normalization functions come from the matching crate (`seiton-matching::title_no
 ```rust
 fn sanitize_for_search(s) -> String   // replace each of [ ( ) [ ] { } | " ' ~ * ? \ ^ ! ] with a space, collapse runs of spaces, trim
 fn base_title(title) -> String        // denoised if non-empty else clean_base if non-empty else normalized
-fn build_season_query(title, season) -> String {          // season <= 1 -> base
-    let b = sanitize(base_title(title)); if season<=1 { b } else { format!("({b} S{s:02} | {b} S{s} | {b} Season {s})") } }
-fn build_part_query(title, part) -> String {              // part <= 1 -> base
-    if part<=1 { base } else { format!("({b} Part {p} | {b} Part {roman(p) for 2..=9})") } }
-// No ordinal variants ("3rd Season", "2nd Cour"): one in an OR group makes Nyaa return nothing (#50).
-fn build_smart_search_titles(titles: &[String]) -> SmartTitles { titles, season, part } {
-    for each title: season = first extract_season_number(title) > 0; part = first extract_part_number(title) > 0;
-      add sanitized: denoised, clean_base, and the prefix before ':' or ' - ' when the prefix length >= 5 (each sanitized), deduped case-insensitively
-}
 fn clean_media_title(t) -> String   // simple search: replace " - " with " ", remove : ! ' ; * ( ) [ ] then trim
 ```
 `ordinal(n)`: 1st, 2nd, 3rd, 4th ... 11th, 12th, 13th, 21st (`util.IntegerToOrdinal`). `extract_season_number` is in `crates/matching/src/comparison.rs`.
 
-**Smart query assembly for Nyaa/AnimeTosho (Seiton design, U-3):** Seanime's extension code is not available, so the following is Seiton's design using the helpers above; it is deliberately conservative because results are re-parsed and filtered client-side.
+**Smart query assembly for Nyaa/AnimeTosho (Seiton design, measured live):** results are re-parsed and filtered client-side, so the query asks for every form a name can have, as long as the 75 results a site gives hold the right ones.
+
+What the sites do with a query:
+
+- `|` has no precedence: `a b | c d` also asks for `d`. Every choice has parentheses of its own: `((a) | (b))`.
+- A word finds the longer ones that start with it: `12` finds `12v2`, but `10` finds every `1080p` and `17` every `S17E..`.
+- On Nyaa a `"phrase"` works by itself and empties a choice it is in. On AnimeTosho it works anywhere, and it is needed for short words, which are found inside others: `ao ashi` finds "Taoshite" and "Subarashii".
+- `-word` and `-"phrase"` leave results out.
 
 ```
-titles = build_smart_search_titles([romaji, english] + synonyms_with_season)
-title_expr:
-   if season > 1 (from titles or media): "(" + build_season_query(t, season) for the first 2 distinct base titles joined by " | " + ")"
-   else if part > 1: build_part_query(first title, part)
-   else: '("' + first up to 3 distinct sanitized titles joined by '"|"' + '")'
-episode_expr (non-batch, episode n known):  (nn|Enn[|SssEnn])   where nn = format!("{n:02}") for n < 100 else n, ss = season 2-digit (only when season > 1)
-absolute pass (only when offset > 0 and episode n known): base title (no season words) + (abs|abs_2digit) where abs = n + offset; executed as a second query when the first returns < 3 torrents
-batch_expr: (batch|complete|BD|BluRay|BDRip)
+titles (at most 4, base titles; one that has all words of a shorter one is left out):
+   romaji, english, each also without its subtitle; for a later season its synonyms;
+   other spellings of the same title ("Ao Ashi" for "Aoashi"), from the synonyms and the seasons before
+season_words (season > 1): ((S02) | (S2) | (Season 2) | (2nd Season)), and (II) when a title has it
+part_words (part > 1, no season): ((Part 2) | (Part II) | (Cour 2))
+forms of episode n (nn = two digits):
+   (S01Enn) | (S1Enn), with the season; the same for the TVDB season and episode when they differ
+   season or part known: ((season_words) ((nn) | (Enn)));  else (nn) | (Enn)
+   absolute number, when there are seasons before: (abs) | (Eabs)
+   a bare number that starts 1080/720/480/2160/264/265 or is the TVDB season is not a form:
+      it is asked in a second search as the phrase "- nn"
+first season (nothing before it, TVDB season 1 or unknown): -S02 -S2 -"2nd Season" -"Season 2",
+   else the newer season takes most of the 75 results
+batch_expr: season_words or part_words, then (batch|complete|BD|BluRay|BDRip)
    no "Blu-ray" / "01-{count}": a quoted hyphenated phrase in the OR group empties or guts Nyaa's result (#50)
-final query = join non-empty of [title_expr, batch ? batch_expr : episode_expr] with single spaces
-user query non-empty -> it REPLACES title_expr (the user is refining the title); other expressions still apply
+final query = titles, forms (or batch_expr), exclusions, with single spaces
+   Aoashi 2nd Season, episode 12: ((aoashi) | (ao ashi)) ((S02E12) | (S2E12) | (((S02) | (S2) | (Season 2) | (2nd Season)) ((12) | (E12))) | (36) | (E36))
+user query non-empty -> it REPLACES titles, season words and exclusions (the user is refining the title); the forms still apply
 
 NekoBT (QuerySyntax::NekoBt, #452): no OR operator; every term is required, so "(a|b)" means a AND b
 and both the quoted-title group and "(04|05)" match nothing. Plain term lists instead:
@@ -847,12 +866,21 @@ and both the quoted-title group and "(04|05)" match nothing. Plain term lists in
 
 **Search by episode id (Seiton, #460).** For one episode (no batch, no title typed by the user), with the ids of the AniZip mapping:
 
-- AnimeTosho: `https://feed.animetosho.net/rss2?magnet_only=1&eid={anidb_eid}`, the releases filed under that AniDB episode, whatever number their names use (`Spy x Family - 42` is season 3 episode 5). Nothing found, no id, or an error: the smart query above.
+- AnimeTosho: `https://feed.animetosho.net/json?eid={anidb_eid}`, the releases filed under that AniDB episode, whatever number their names use (`Spy x Family - 42` is season 3 episode 5). Nothing found, no id, or an error: the smart query above.
 - NekoBT: `t=tvsearch&tvdbid={thetvdb_id}&q=S{season}E{episode}`, next to the title searches. The site ignores Torznab's `season`, `ep` and `anilistid`, and files few releases under a series, so it does not replace them.
 
-URL: Nyaa `https://nyaa.si/?page=rss&c=1_2&f=0&q={pct(query)}`; AnimeTosho `https://feed.animetosho.net/rss2?magnet_only=1&q={pct(query)}`. Result count is capped by the source (Nyaa ~75 per page: paging unsupported by RSS; the query must be selective).
+URL: Nyaa `https://nyaa.si/?page=rss&c=1_2&f=0&q={pct(query)}`; AnimeTosho `https://feed.animetosho.net/json?q={pct(query)}`. Result count is capped by the source (Nyaa ~75 per page: paging unsupported by RSS; the query must be selective).
 
-After fetching, results that cannot plausibly be the target are demoted client-side: a result found by AniDB episode id (`FOUND_BY_EPISODE_ID`) is the requested episode unless its name is identified as another episode or anime, or can hold more than one episode. For the rest, `confirmed = true` when `identifier` maps the parsed name to `media.id` (and, for episode search, the parsed/redirected episode equals the requested one); others are kept but sorted after confirmed ones when smart search is on (`Show only matching` toggle default on; filter = confirmed OR distance <= 3).
+After fetching, results that cannot plausibly be the target are demoted client-side: a result found by AniDB episode id (`FOUND_BY_EPISODE_ID`) is the requested episode unless its name is identified as another episode or anime, or can hold more than one episode. For the rest the name itself decides first (`stated::Names`): the matcher only knows cached anime, so with one season cached "Frieren S2 - 05" is the first season to it. It compares the season, part, number and title in the name with the anime, the seasons before it, the absolute number and the TVDB number:
+
+| The name | Result |
+|---|---|
+| has a title of the show, and its season with its number, or a number only this season can have (absolute, TVDB) | the episode: confirmed, whatever the matcher says |
+| can be this season or another: "Aoashi - 12" for season 2, a word no title of a show with relatives has ("The Final Season"), a season where the number should be ("Bleach Season 17 - ...") | not confirmed; the user can pick it |
+| says another season, part or episode | `other`: never confirmed, not by its files either, and not in the Releases popup |
+| says none of this, a film, or an extra | the matcher decides, as follows |
+
+`confirmed = true` when `identifier` maps the parsed name to `media.id` (and, for episode search, the parsed/redirected episode equals the requested one); others are kept but sorted after confirmed ones when smart search is on (`Show only matching` toggle default on; filter = confirmed OR distance <= 3).
 
 ### 12.5 Preview and batch detection (`createAnimeTorrentPreview`)
 
@@ -958,7 +986,7 @@ Decision per client kind:
 
 | Client | Preferred payload | Fallbacks |
 |---|---|---|
-| External | if `is_magnet`: the magnet URI; else the downloaded `.torrent` file path | none (if the `.torrent` download fails the job fails) |
+| External | if `is_magnet`: the magnet URI; else the downloaded `.torrent` file path | if the `.torrent` download fails: the magnet, when there is one; else the job fails |
 | qBittorrent / Transmission | magnet if available (item.magnet or built from `info_hash`, 5.6); else upload the downloaded `.torrent` bytes (qBittorrent multipart `torrents`, Transmission `metainfo` base64) | if the magnet is unusable and the `.torrent` link fails -> permanent error |
 
 Rationale: API clients do not need the OS handler and magnets avoid an extra HTTP round trip (Seanime resolves magnets everywhere, `SEA:torrents/torrent/magnet.go:ResolveMagnetLink`: `t.MagnetLink` if it starts with `magnet:?`, else `t.Link` if magnet, else provider lookup, else error "magnet link not found"); external mode defaults to `.torrent` files as Taiga (`use_magnet=false`).
@@ -1346,7 +1374,7 @@ The auto-downloader and its ported Seanime tests went in #165 (13). Downloads th
 - **Search flow** (`repository_test.go`): simple fallback with unknown provider id uses the default provider; results `[hash-2(10), best(1, IsBest), hash-2 duplicate(99), 720p(no hash, seeders 20)]` -> 3 torrents ordered `[best, 720p (info_hash := name), hash-2 with seeders 10]`; metadata map has 3 entries; simple search does not request previews; cache key/TTL rows (`SearchCacheTTL`): empty result or smart-with-previews-empty -> 1 min; RELEASING with previews or `skip_previews` -> 5 min; finished -> 30 min (`GcTime`); `fresh` bypasses the cache; smart search on a provider without smart support -> error for the main provider, falls back to simple for secondary providers; only main-provider errors fail the search.
 - **Resolution fallback** (`autoselect/search_test.go`): resolutions `[1080p]` single call; `[1080p,720p]` first succeeds -> one call; first empty -> second call; all empty -> error `no torrents found with any resolution`; no resolutions -> one call with empty resolution; batch search invalid -> retry non-batch; multiple providers dedupe by hash.
 - **Preview logic**: multi-number title `01-12` for a 12-episode show -> batch; single number equal to requested -> preview with episode; absolute number (13 for requested 1 with offset 12) -> `is_probably_same_episode` true; movie w/o number -> episode 1.
-- **Query builders**: `build_season_query("Mushoku Tensei II Part 2", 2)` -> `(mushoku tensei S02 | mushoku tensei S2 | mushoku tensei Season 2)` (base from normalization test `Mushoku Tensei II Part 2` -> base `mushoku tensei`); `build_part_query(..., 2)` -> `( ... Part 2 | ... Part II)`; `sanitize_for_search("Re:Zero (2nd) [x]")` -> `Re:Zero 2nd x`; `clean_media_title("Steins;Gate 0 - Test (TV)")` -> `SteinsGate 0 Test TV`; smart titles for `["Bungou Stray Dogs 5th Season","Bungou Stray Dogs"]` -> season 5; prefix rule (`Sword Art Online: Alicization` -> also `Sword Art Online`, length >= 5).
+- **Query builders** (`search.rs`): the exact queries per kind of show, a second season under each AniList naming ("2nd Season", "Season 2", "Second Season", "2"), `- 10` asked by itself; **names** (`stated.rs`): the same namings against real release names, a split season, the first season next to an uncached second one; `sanitize_for_search("Re:Zero (2nd) [x]")` -> `Re:Zero 2nd x`; `clean_media_title("Steins;Gate 0 - Test (TV)")` -> `SteinsGate 0 Test TV`. What the queries find on the real sites: `cargo test -p seiton-torrent --test releases_live -- --ignored --nocapture`.
 - **Missing episodes** (`entry_download_info_test.go` semantics): 12-episode finished show, progress 3, library {4,5} -> `[6..12]`, `can_batch` true, `batch_all` false; not-yet-released -> empty; airing show with `next_airing.episode = 8`, progress 5 -> `[6,7]`; COMPLETED status -> progress treated as 0.
 
 ### 22.6 Clients and download pipeline (`clients_*.rs`, `download.rs`)
@@ -1526,7 +1554,7 @@ D-1 AniList CANCELLED maps to FinishedAiring. D-2 AnimeTosho is the default sear
 
 ### 25.2 Uncertainties to resolve during implementation
 
-U-1 **Feed URLs and liveness** could not be verified (sandbox egress blocked). Preset URLs come from Taiga's source (`dlg_settings_page.cpp`) and reputation; AnimeTosho `feed.animetosho.org/rss2?only_tor=1` and Nyaa `page=rss` are believed current; TokyoTosho category ids and search parameters (`terms=`, `searchName=`) and AniDex's current domain must be re-checked with `cargo xtask check-feeds` before release. Checked live on 2026-10-14 (#5): see the live check note in 5.1 (AnimeTosho moved to `animetosho.org/feed/rss2` and is frozen, AniDex is down, the rest work). U-2 **Sorensen-Dice edge semantics** of `adrg/strutil` (multiset vs set bigrams, strings shorter than 2 runes) must be confirmed against that library's source or by generating golden values; the 0.8 threshold makes ordinary cases robust. U-3 **Smart query syntax** (Nyaa/AnimeTosho operators `| ( ) " -`) follows their documented Elasticsearch-style search but was not tested live; Seanime's extension code was unavailable. Fall back to plain space-joined tokens if a source rejects operators. U-4 **Transmission 4.1 JSON-RPC 2.0** vs the classic API (15.2). U-5 **Seanime default `download_automatically`**: settings.go seeds `true` while the UI form defaults to false; Seiton uses true. U-6 **`is_adult` handling**: Seanime disables smart search for adult media; whether Seiton exposes adult content at all is governed by SYNC-12.
+U-1 **Feed URLs and liveness** could not be verified (sandbox egress blocked). Preset URLs come from Taiga's source (`dlg_settings_page.cpp`) and reputation; AnimeTosho `feed.animetosho.org/rss2?only_tor=1` and Nyaa `page=rss` are believed current; TokyoTosho category ids and search parameters (`terms=`, `searchName=`) and AniDex's current domain must be re-checked with `cargo xtask check-feeds` before release. Checked live on 2026-10-14 (#5): see the live check note in 5.1 (AnimeTosho moved to `animetosho.org/feed/rss2` and is frozen, AniDex is down, the rest work). U-2 **Sorensen-Dice edge semantics** of `adrg/strutil` (multiset vs set bigrams, strings shorter than 2 runes) must be confirmed against that library's source or by generating golden values; the 0.8 threshold makes ordinary cases robust. U-3 **Smart query syntax** (Nyaa/AnimeTosho operators `| ( ) " -`) was checked live (12.4). U-4 **Transmission 4.1 JSON-RPC 2.0** vs the classic API (15.2). U-5 **Seanime default `download_automatically`**: settings.go seeds `true` while the UI form defaults to false; Seiton uses true. U-6 **`is_adult` handling**: Seanime disables smart search for adult media; whether Seiton exposes adult content at all is governed by SYNC-12.
 
 ---
 

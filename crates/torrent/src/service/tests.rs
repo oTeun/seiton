@@ -5,6 +5,7 @@ use crate::download::{DownloadOrigin, DownloadState};
 use crate::model::TorrentItem;
 use crate::net::fake::{FakeHttp, FakeLauncher, resp};
 use crate::net::{HttpError, HttpRequest, HttpResponse};
+use crate::search::ProviderTorrent;
 use crate::settings::ClientKind;
 use seiton_core::{
     AiringStatus, Anime, AnimeId, FuzzyDate, ListEntry, ListStatus, MediaFormat, Titles,
@@ -189,6 +190,29 @@ async fn an_external_app_gets_the_torrent_file() {
     let calls = launcher.calls.lock().unwrap().clone();
     assert_eq!(calls[0].0, "open");
     assert!(calls[0].1[0].ends_with(".torrent"));
+}
+
+/// A `.torrent` that is gone: its magnet is the same torrent.
+#[tokio::test(start_paused = true)]
+async fn an_external_app_gets_the_magnet_when_the_file_is_gone() {
+    let dir = tempfile::tempdir().unwrap();
+    let launcher = Arc::new(FakeLauncher::default());
+    let web = Arc::new(FakeHttp::with(Box::new(|req: &HttpRequest| {
+        let gone = req.url.contains(".torrent");
+        Some(resp(if gone { 404 } else { 200 }, &[], NYAA))
+    })));
+    let (svc, _rx) = service(store(), web, launcher.clone(), dir.path());
+    let mut s = svc.settings();
+    s.download.client = ClientKind::External;
+    svc.set_settings(s);
+    svc.startup();
+    let want = crate::pick::Want::Episode(12);
+    assert_eq!(svc.download_episode(FRIEREN, want).await, Ok(true));
+    svc.process_downloads().await;
+    let d = &svc.downloads()[0];
+    assert_eq!(d.state, DownloadState::HandedOff, "{:?}", d.last_error);
+    let calls = launcher.calls.lock().unwrap().clone();
+    assert!(calls[0].1[0].starts_with("magnet:"), "{calls:?}");
 }
 
 /// 7.6: the highest episode a search finds of an anime raises its released-episode hint, and
@@ -615,10 +639,10 @@ async fn a_film_is_searched_for_months() {
     let hour = 3600;
     let next = || svc.state().followed_at.unwrap() - (NOW - 60);
     svc.run_followed().await;
-    assert_eq!(next(), hour);
+    assert_eq!(next(), 12 * hour);
     tokio::time::advance(Duration::from_secs(100 * 3600)).await;
     svc.run_followed().await;
-    assert_eq!(next(), 127 * hour);
+    assert_eq!(next() / hour, 108);
 
     let searches = web.requests().len();
     svc.startup();
@@ -632,7 +656,7 @@ async fn a_film_is_searched_for_months() {
     down.store(false, std::sync::atomic::Ordering::SeqCst);
     tokio::time::advance(Duration::from_secs(6 * 3600)).await;
     svc.run_followed().await;
-    assert_eq!(next(), 2047 * hour);
+    assert_eq!(next() / hour, 1171);
 }
 
 /// #438: a click takes the release an automatic download would, with those switched off too.
@@ -1150,7 +1174,7 @@ async fn smart_search_falls_back_to_plain_search() {
         .map(|r| r.url.clone())
         .collect();
     assert_eq!(urls.len(), 2, "{urls:#?}");
-    assert!(urls[0].contains("q=%28%22sousou%20frieren%22"), "{urls:#?}");
+    assert!(urls[0].contains("q=%28sousou%20frieren%29"), "{urls:#?}");
     // The drawer shows the plain query that ran, not the smart one.
     assert_eq!(r.query, "Sousou no Frieren");
     // A broadened result keeps the 1-minute TTL of a smart search without previews (12.3).
@@ -1177,21 +1201,20 @@ async fn smart_search_falls_back_to_plain_search() {
     assert_eq!(r.torrents.len(), 1);
 }
 
+/// AnimeTosho's answer: releases with these names, each on the site as `N.torrent`.
 fn tosho(titles: &[&str]) -> String {
-    let items: String = titles
+    let items: Vec<serde_json::Value> = titles
         .iter()
         .enumerate()
         .map(|(n, t)| {
-            format!(
-                "<item><title>{t}</title><link>https://animetosho.net/view/{n}</link>\
-                 <enclosure url=\"magnet:?xt=urn:btih:{n:040x}\" length=\"1\"/></item>"
-            )
+            serde_json::json!({
+                "title": t, "link": format!("https://animetosho.net/view/{n}"),
+                "torrent_url": format!("https://storage.animetosho.net/{n}.torrent"),
+                "info_hash": format!("{n:040x}"), "total_size": 1, "seeders": 5,
+            })
         })
         .collect();
-    format!(
-        "<rss version=\"2.0\"><channel><title>Tosho</title>\
-         <link>https://animetosho.net/</link>{items}</channel></rss>"
-    )
+    serde_json::Value::from(items).to_string()
 }
 
 /// The app's part: fetches the mapping of the anime into the store.
@@ -1250,10 +1273,7 @@ async fn animetosho_is_searched_by_episode_id() {
         .await
         .unwrap();
     let urls: Vec<String> = fake.requests().into_iter().map(|r| r.url).collect();
-    assert_eq!(
-        urls,
-        ["https://feed.animetosho.net/rss2?magnet_only=1&eid=274441"]
-    );
+    assert_eq!(urls, ["https://feed.animetosho.net/json?eid=274441"]);
     let of = |name: &str| {
         let p = r.torrents.iter().find(|p| p.torrent.name.contains(name));
         let p = p.unwrap();
@@ -1315,12 +1335,153 @@ async fn the_title_is_searched_when_the_episode_id_finds_nothing() {
     assert_eq!(by_id(3), [false, false]);
 }
 
+/// A later season that is not cached: its releases have nearly the name of the first one, and
+/// one of those must not download for it.
+#[tokio::test(start_paused = true)]
+async fn another_season_is_never_taken() {
+    let dir = tempfile::tempdir().unwrap();
+    let found = Arc::new(std::sync::Mutex::new(vec![
+        "[SubsPlease] Sousou no Frieren S2 - 12 (1080p)",
+        "[Erai-raws] Sousou no Frieren 2nd Season - 12 [1080p]",
+    ]));
+    let web = Arc::new(FakeHttp::with(Box::new({
+        let found = found.clone();
+        move |_: &HttpRequest| Some(resp(200, &[], &tosho(&found.lock().unwrap())))
+    })));
+    let launcher = Arc::new(FakeLauncher::default());
+    let (svc, _rx) = service(store(), web, launcher, dir.path());
+    let mut s = svc.settings();
+    s.discovery.search_source_id = "animetosho".into();
+    svc.set_settings(s);
+    let want = crate::pick::Want::Episode(12);
+    assert_eq!(svc.releases(FRIEREN, want).await, Ok(vec![]));
+    assert_eq!(svc.download_episode(FRIEREN, want).await, Ok(false));
+
+    // Neither when the site files it wrongly, or its files are read.
+    let r = svc.search_torrents(episode_search("animetosho")).await;
+    let mut t = r.unwrap().torrents.remove(0);
+    t.apply_file_episodes(vec![12], 1, 12);
+    assert!(!want.is(&t));
+
+    found.lock().unwrap().push("[X] Frieren - S01E12 [1080p]");
+    found
+        .lock()
+        .unwrap()
+        .push("[SubsPlease] Sousou no Frieren - 12 (1080p)");
+    tokio::time::advance(Duration::from_secs(3600)).await;
+    let list = svc.releases(FRIEREN, want).await.unwrap();
+    assert_eq!(list.len(), 2, "{list:#?}");
+    assert_eq!(svc.download_episode(FRIEREN, want).await, Ok(true));
+}
+
+/// The season before is cached with the anime: its other spelling finds and places releases.
+#[tokio::test(start_paused = true)]
+async fn a_later_season_knows_the_spellings_of_the_first() {
+    use seiton_core::{Relation, RelationType};
+    let dir = tempfile::tempdir().unwrap();
+    let store = store();
+    let to = |id: u32, relation_type, format| Relation {
+        relation_type,
+        id: AnimeId(id),
+        format: Some(format),
+        status: None,
+        title: "Aoashi".into(),
+    };
+    let anime = |id: u32, romaji: &str, format, relations| Anime {
+        id: AnimeId(id),
+        titles: Titles {
+            romaji: romaji.into(),
+            ..Default::default()
+        },
+        episodes: Some(12),
+        format: Some(format),
+        relations,
+        ..Default::default()
+    };
+    let (tv, film) = (MediaFormat::Tv, MediaFormat::Movie);
+    let mut first = anime(1, "Aoashi", tv, vec![]);
+    first.synonyms = vec!["Ao Ashi".into()];
+    let between = anime(
+        2,
+        "Aoashi Movie",
+        film,
+        vec![to(1, RelationType::Prequel, tv)],
+    );
+    let second = vec![
+        to(2, RelationType::Prequel, film),
+        to(9, RelationType::Adaptation, tv),
+    ];
+    let second = anime(3, "Aoashi 2nd Season", tv, second);
+    for a in [&first, &between, &second] {
+        store.upsert_anime(a, 0).unwrap();
+    }
+    let web = Arc::new(FakeHttp::with(Box::new(|_: &HttpRequest| {
+        let names = [
+            "[SubsPlease] Ao Ashi S2 - 10 (1080p)",
+            "[SubsPlease] Aoashi - 10 (1080p)",
+        ];
+        Some(resp(200, &[], &tosho(&names)))
+    })));
+    let launcher = Arc::new(FakeLauncher::default());
+    let (svc, _rx) = service(store.clone(), web.clone(), launcher, dir.path());
+    let media = |id| crate::lookup::search_media(&store, &svc.anime_view(AnimeId(id)).unwrap(), 10);
+    let m = media(3);
+    assert!(m.prequel && m.has_related);
+    assert_eq!(m.earlier, ["Aoashi", "Ao Ashi"]);
+    // A film before the first season is no season.
+    let m = media(2);
+    assert_eq!((m.prequel, m.earlier.len()), (true, 2));
+    assert!(!media(1).prequel);
+
+    let req = SearchRequest {
+        media_id: AnimeId(3),
+        options: SmartSearchOptions {
+            episode_number: 10,
+            ..Default::default()
+        },
+        ..episode_search("animetosho")
+    };
+    let r = svc.search_torrents(req).await.unwrap();
+    let sure: Vec<bool> = r.torrents.iter().map(|t| t.torrent.confirmed).collect();
+    assert_eq!(sure, [true, false]);
+    let url = &web.requests()[0].url;
+    assert!(
+        url.contains("%28%28aoashi%29%20%7C%20%28%22ao%20ashi%22%29%29"),
+        "{url}"
+    );
+}
+
+/// The star keeps what the release was, and comes off as a whole.
+#[tokio::test(start_paused = true)]
+async fn the_star_keeps_the_kind() {
+    let dir = tempfile::tempdir().unwrap();
+    let launcher = Arc::new(FakeLauncher::default());
+    let (svc, _rx) = service(store(), http(), launcher, dir.path());
+    let t = ProviderTorrent {
+        name: "[Erai-raws] Sousou no Frieren - 05 [1080p CR WEBRip HEVC AAC]".into(),
+        ..Default::default()
+    };
+    svc.prefer_like(FRIEREN, &t);
+    let w = svc.wishes(FRIEREN);
+    assert_eq!(
+        (w.groups[0].as_str(), w.quality.as_str()),
+        ("Erai-raws", "1080p")
+    );
+    assert_eq!(
+        (w.kind.codec.as_str(), w.kind.source.as_str()),
+        ("HEVC", "CR")
+    );
+    assert!(w.starred(&t));
+    svc.prefer_release(FRIEREN, "", "");
+    assert_eq!(svc.shows()[&FRIEREN].wishes, Default::default());
+}
+
 /// NekoBT files releases under the TVDB series; the episode is part of the name.
 #[tokio::test(start_paused = true)]
 async fn nekobt_is_searched_by_series_too() {
     let dir = tempfile::tempdir().unwrap();
     let fake = Arc::new(FakeHttp::with(Box::new(|_: &HttpRequest| {
-        Some(resp(200, &[], &tosho(&[])))
+        Some(resp(200, &[], "<rss><channel></channel></rss>"))
     })));
     let store = store();
     let launcher = Arc::new(FakeLauncher::default());

@@ -2,10 +2,11 @@
 //! for a click on an episode. Pure: the service searches and downloads.
 
 use crate::model::ParsedRelease;
-use crate::search::{TorrentPreview, is_episode};
+use crate::search::{ProviderTorrent, TorrentPreview, is_episode};
 use crate::util::resolution_height;
 use serde::{Deserialize, Serialize};
 use std::cmp::Reverse;
+use std::collections::HashMap;
 
 /// What is looked for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -45,6 +46,9 @@ impl Want {
     /// unconfirmed match or no episode number. A release that brings more than is wanted never
     /// is, nor less than a whole show: those are for Find torrents, where files can be chosen.
     pub fn maybe(self, t: &TorrentPreview) -> bool {
+        if t.torrent.other {
+            return false;
+        }
         let batch = t.torrent.is_batch;
         match (self, t.range) {
             (Want::Episode(n), range) => !batch && range.is_none_or(|r| r == (n, n)),
@@ -67,6 +71,8 @@ pub struct Wishes {
     pub never: Vec<String>,
     /// Words it must have.
     pub require: Vec<String>,
+    /// The kind the starred release was: it goes first, but any other is taken without it.
+    pub kind: Kind,
     /// Words that only make a release the last choice: see [`Self::or_general`].
     #[serde(skip)]
     pub avoid: Vec<String>,
@@ -89,56 +95,239 @@ impl Wishes {
         w
     }
 
-    /// Whether `t` fits, and how well: the greatest is the best.
-    fn rank(&self, t: &TorrentPreview) -> Option<Rank> {
+    /// The star on `t`: its group and quality from now on, and its kind when there is a choice.
+    pub fn star(&mut self, t: &ProviderTorrent) {
+        self.groups = vec![group_of(t)];
+        self.groups.retain(|g| !g.is_empty());
+        self.quality = quality_of(t);
+        self.kind = kind_of(&t.name);
+    }
+
+    /// Whether `t` is what the star is on. A star from before kinds is on all of its group and
+    /// quality.
+    pub fn starred(&self, t: &ProviderTorrent) -> bool {
+        matches!(&self.groups[..], [g] if g.trim().eq_ignore_ascii_case(&group_of(t)))
+            && resolution_height(&self.quality) == resolution_height(&quality_of(t))
+            && self.kind.fits(&kind_of(&t.name)) == self.kind.parts()
+    }
+
+    /// Whether `t` fits, and how well: the greatest is the best. `all` are the others it is
+    /// compared with.
+    fn rank(&self, t: &TorrentPreview, all: &Fitting) -> Option<Rank> {
+        let (group, height) = self.fits(t)?;
         let single = t.range.is_none_or(|(first, last)| first == last);
         let t = &t.torrent;
-        let parsed = ParsedRelease::parse(&t.name);
-        let group = if self.groups.is_empty() {
-            0
-        } else {
-            let own = if t.release_group.is_empty() {
-                &parsed.release_group
-            } else {
-                &t.release_group
-            };
-            self.groups
-                .iter()
-                .position(|g| g.trim().eq_ignore_ascii_case(own.trim()))?
-        };
-        let height = resolution_height(if t.resolution.is_empty() {
-            &parsed.video_resolution
-        } else {
-            &t.resolution
-        });
-        let wanted = resolution_height(&self.quality);
-        if (wanted > 0 && height != wanted)
-            || self.never.iter().any(|w| has_word(&t.name, w))
-            || !self.require.iter().all(|w| has_word(&t.name, w))
-            || t.seeders == 0
-        {
-            return None;
-        }
+        let kind = kind_of(&t.name);
+        let version = ParsedRelease::parse(&t.name).release_version;
+        let posted = t.item.pub_date.unwrap_or(0);
+        let recent = posted > 0 && all.newest - posted <= SAME_TIME_SECS;
         Some(Rank {
             group: Reverse(group),
             clean: !self.avoid.iter().any(|w| has_word(&t.name, w)),
             height,
-            version: parsed.release_version,
             single,
+            kind: self.kind.fits(&kind),
+            latest: all.versions.get(&(own_group(t), height, kind)) <= Some(&version),
             seeders: t.seeders,
+            recent,
+            posted: if recent { -posted } else { posted },
         })
     }
+
+    /// The place of its group and its height, when `t` is a release these wishes allow.
+    fn fits(&self, t: &TorrentPreview) -> Option<(usize, u32)> {
+        let t = &t.torrent;
+        let group = if self.groups.is_empty() {
+            0
+        } else {
+            let own = group_of(t);
+            self.groups
+                .iter()
+                .position(|g| g.trim().eq_ignore_ascii_case(&own))?
+        };
+        let height = resolution_height(&quality_of(t));
+        let wanted = resolution_height(&self.quality);
+        let fits = (wanted == 0 || height == wanted)
+            && !self.never.iter().any(|w| has_word(&t.name, w))
+            && self.require.iter().all(|w| has_word(&t.name, w))
+            && t.seeders != 0;
+        fits.then_some((group, height))
+    }
 }
+
+fn group_of(t: &ProviderTorrent) -> String {
+    let group = t.release_group.trim();
+    if group.is_empty() {
+        ParsedRelease::parse(&t.name).release_group.trim().into()
+    } else {
+        group.into()
+    }
+}
+
+fn quality_of(t: &ProviderTorrent) -> String {
+    let quality = t.resolution.trim();
+    if quality.is_empty() {
+        ParsedRelease::parse(&t.name).video_resolution.trim().into()
+    } else {
+        quality.into()
+    }
+}
+
+/// The group to compare versions within. Releases without one are each their own.
+fn own_group(t: &ProviderTorrent) -> String {
+    let group = group_of(t).to_lowercase();
+    if group.is_empty() {
+        format!("\n{}", t.name)
+    } else {
+        group
+    }
+}
+
+/// What a release is compared with, from all that fit.
+#[derive(Default)]
+struct Fitting {
+    /// The newest version per group, height and kind.
+    versions: HashMap<(String, u32, Kind), u32>,
+    newest: i64,
+}
+
+impl Fitting {
+    fn of<'a>(found: impl Iterator<Item = &'a TorrentPreview>, wishes: &Wishes) -> Self {
+        let mut all = Fitting::default();
+        for t in found {
+            let Some((_, height)) = wishes.fits(t) else {
+                continue;
+            };
+            let t = &t.torrent;
+            let version = ParsedRelease::parse(&t.name).release_version;
+            let known = all
+                .versions
+                .entry((own_group(t), height, kind_of(&t.name)))
+                .or_default();
+            *known = version.max(*known);
+            all.newest = all.newest.max(t.item.pub_date.unwrap_or(0));
+        }
+        all
+    }
+}
+
+/// Uploads this close together are of the same broadcast or disc.
+const SAME_TIME_SECS: i64 = 30 * 86_400;
 
 #[derive(PartialEq, Eq, PartialOrd, Ord)]
 struct Rank {
     group: Reverse<usize>,
     clean: bool,
     height: u32,
-    version: u32,
     /// Not a double episode.
     single: bool,
+    /// How much of the starred kind it has.
+    kind: u8,
+    /// Its group has no newer version of it.
+    latest: bool,
     seeders: i64,
+    /// Without seeders (the same number for all): the ones uploaded around the newest go first,
+    /// the earliest of those ahead. The groups most people use are the quickest; what follows
+    /// days later is a re-encode, and what is years older may be gone.
+    recent: bool,
+    posted: i64,
+}
+
+/// What a release was made from and with, as far as its name says; empty = unknown.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Kind {
+    /// "H.264", "HEVC" or "AV1".
+    pub codec: String,
+    /// "CR", "NF", "BD", ...
+    pub source: String,
+}
+
+impl Kind {
+    /// How many of the parts this one names `other` has too.
+    fn fits(&self, other: &Kind) -> u8 {
+        let same = |a: &str, b: &str| u8::from(!a.is_empty() && a == b);
+        same(&self.codec, &other.codec) + same(&self.source, &other.source)
+    }
+    fn parts(&self) -> u8 {
+        u8::from(!self.codec.is_empty()) + u8::from(!self.source.is_empty())
+    }
+}
+
+/// Names per source: the short ones only as capitals ("CR", not "cr" in a title).
+const SOURCES: &[(&str, &[&str], &[&str])] = &[
+    (
+        "BD",
+        &["BD", "BDMV", "BDRIP", "BDRip", "BDrip"],
+        &["bluray", "blu-ray", "bdremux"],
+    ),
+    ("DVD", &["DVD"], &["dvdrip", "dvd-rip"]),
+    ("CR", &["CR"], &["crunchyroll"]),
+    ("NF", &["NF"], &["netflix"]),
+    ("AMZN", &["AMZN"], &["amazon"]),
+    ("HIDIVE", &["HIDI"], &["hidive"]),
+    ("DSNP", &["DSNP"], &["disney+", "disney plus"]),
+    ("HULU", &["HULU"], &[]),
+    ("BILI", &["BILI"], &["bilibili", "b-global"]),
+    ("IQ", &["IQ"], &["iqiyi"]),
+    ("ADN", &["ADN"], &[]),
+    ("ABEMA", &["ABEMA"], &[]),
+    ("U-NEXT", &["UNXT"], &["u-next", "unext"]),
+];
+
+/// The kind of a release, from its name.
+pub fn kind_of(name: &str) -> Kind {
+    let codec = if has_word(name, "HEVC") {
+        "HEVC"
+    } else if has_word(name, "AV1") {
+        "AV1"
+    } else if ["x264", "h264", "h.264", "h 264", "avc"]
+        .iter()
+        .any(|w| has_word(name, w))
+    {
+        "H.264"
+    } else {
+        ""
+    };
+    let source = SOURCES.iter().find(|(_, short, long)| {
+        short.iter().any(|w| stands_in(name, w)) || long.iter().any(|w| has_word(name, w))
+    });
+    Kind {
+        codec: codec.into(),
+        source: source.map_or("", |s| s.0).into(),
+    }
+}
+
+/// What tells `t` from the other releases of its group and quality in `all`: "HEVC", "NF",
+/// "v2", or nothing when it is the only one.
+pub fn label(t: &TorrentPreview, all: &[TorrentPreview]) -> String {
+    let same = |t: &ProviderTorrent| {
+        (
+            group_of(t).to_lowercase(),
+            resolution_height(&quality_of(t)),
+        )
+    };
+    let version = |t: &ProviderTorrent| ParsedRelease::parse(&t.name).release_version;
+    let t = &t.torrent;
+    let (own, kind, v) = (same(t), kind_of(&t.name), version(t));
+    let others: Vec<(Kind, u32)> = all
+        .iter()
+        .map(|o| &o.torrent)
+        .filter(|o| same(o) == own)
+        .map(|o| (kind_of(&o.name), version(o)))
+        .collect();
+    let mut parts = Vec::new();
+    if others.iter().any(|(k, _)| k.codec != kind.codec) {
+        parts.push(kind.codec);
+    }
+    if others.iter().any(|(k, _)| k.source != kind.source) {
+        parts.push(kind.source);
+    }
+    if v > 1 && others.iter().any(|(_, o)| *o != v) {
+        parts.push(format!("v{v}"));
+    }
+    parts.retain(|p| !p.is_empty());
+    parts.join(" \u{b7} ")
 }
 
 /// A film is searched for from its cinema date: what is out then was filmed there.
@@ -154,18 +343,20 @@ fn filmed_in_cinema(name: &str) -> bool {
 pub fn has_word(name: &str, word: &str) -> bool {
     const HEVC: [&str; 5] = ["hevc", "x265", "h265", "h.265", "h 265"];
     let (name, word) = (name.to_lowercase(), word.trim().to_lowercase());
-    let has = |word: &str| {
-        !word.is_empty()
-            && name.match_indices(word).any(|(at, _)| {
-                let edge = |c: Option<char>| c.is_none_or(|c| !c.is_alphanumeric());
-                edge(name[..at].chars().next_back()) && edge(name[at + word.len()..].chars().next())
-            })
-    };
     if HEVC.contains(&word.as_str()) {
-        HEVC.iter().any(|w| has(w))
+        HEVC.iter().any(|w| stands_in(&name, w))
     } else {
-        has(&word)
+        stands_in(&name, &word)
     }
+}
+
+/// `word`, written just so, with nothing against it.
+fn stands_in(name: &str, word: &str) -> bool {
+    !word.is_empty()
+        && name.match_indices(word).any(|(at, _)| {
+            let edge = |c: Option<char>| c.is_none_or(|c| !c.is_alphanumeric());
+            edge(name[..at].chars().next_back()) && edge(name[at + word.len()..].chars().next())
+        })
 }
 
 /// What a search for an episode came to.
@@ -182,12 +373,13 @@ pub enum Pick {
 /// The best of `found` for `want`.
 pub fn pick(found: &[TorrentPreview], want: Want, wishes: &Wishes) -> Pick {
     let mut out = false;
+    let all = Fitting::of(found.iter().filter(|t| want.is(t)), wishes);
     let best = found
         .iter()
         .enumerate()
         .filter(|(_, t)| want.is(t))
         .inspect(|_| out = true)
-        .filter_map(|(ix, t)| Some((wishes.rank(t)?, Reverse(ix))))
+        .filter_map(|(ix, t)| Some((wishes.rank(t, &all)?, Reverse(ix))))
         .max();
     match best {
         Some((_, Reverse(ix))) => Pick::Take(ix),
@@ -204,14 +396,14 @@ pub fn best_first(found: Vec<TorrentPreview>, want: Want, wishes: &Wishes) -> Ve
         .into_iter()
         .filter(|t| want.is(t) || want.maybe(t))
         .collect();
-    found.sort_by_cached_key(|t| Reverse((want.is(t), wishes.rank(t), t.torrent.seeders)));
+    let all = Fitting::of(found.iter().filter(|t| want.is(t)), wishes);
+    found.sort_by_cached_key(|t| Reverse((want.is(t), wishes.rank(t, &all), t.torrent.seeders)));
     found
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::search::ProviderTorrent;
 
     /// A release certainly of the anime, with the episodes inside.
     fn release(name: &str, range: Option<(u32, u32)>, seeders: i64) -> TorrentPreview {
@@ -260,6 +452,207 @@ mod tests {
         assert_eq!(best(wishes(&["SubsPlease"], "720p", &[])), Pick::Take(1));
         assert_eq!(best(wishes(&[], "", &[])), Pick::Take(4));
         assert_eq!(best(wishes(&[], "1080p", &["Erai-raws"])), Pick::Take(3));
+    }
+
+    /// Names of the releases best to worst.
+    fn order(found: Vec<TorrentPreview>, w: &Wishes) -> Vec<String> {
+        let list = best_first(found, Want::Episode(5), w);
+        list.into_iter().map(|t| t.torrent.name).collect()
+    }
+
+    /// A newer version is better than the older one of its own group, and says nothing about
+    /// another's.
+    #[test]
+    fn a_new_version_replaces_only_its_own() {
+        let one = Some((5, 5));
+        let v1 = "[Big] Show - 05 [1080p][HEVC]";
+        let v2 = "[Big] Show - 05v2 [1080p][HEVC]";
+        let avc = "[Big] Show - 05 [1080p][AVC]";
+        let other = "[Nobody] Show - 05v3 [1080p][HEVC]";
+        let found = vec![
+            release(v1, one, 900),
+            release(other, one, 1),
+            release(v2, one, 20),
+            release(avc, one, 300),
+        ];
+        assert_eq!(order(found, &Wishes::default()), [avc, v2, other, v1]);
+        // A v2 that nobody has does not make the first one old.
+        let found = vec![
+            release(v2, one, 0),
+            release(v1, one, 9),
+            release(other, one, 8),
+        ];
+        assert_eq!(order(found, &Wishes::default())[0], v1);
+        // Two without a group are not versions of each other.
+        let found = vec![
+            release("Show - 05v2 1080p", one, 1),
+            release("Show - 05 1080p", one, 9),
+        ];
+        assert_eq!(order(found, &Wishes::default())[0], "Show - 05 1080p");
+    }
+
+    #[test]
+    fn without_seeders_the_quick_ones_go_first() {
+        const DAY: i64 = 86_400;
+        let at = |name: &str, day: i64, seeders| {
+            let mut t = release(name, Some((5, 5)), seeders);
+            t.torrent.item.pub_date = (day > 0).then_some(day * DAY);
+            t
+        };
+        let found = vec![
+            at("[Judas] Show - 05 [1080p]", 1003, -1),
+            at("[Unknown] Show - 05 [1080p]", 0, -1),
+            at("[SubsPlease] Show - 05 (1080p)", 1000, -1),
+            at("[Erai-raws] Show - 05 [1080p]", 1001, -1),
+            at("[Old] Show - 05 [1080p]", 10, -1),
+            at("[Older] Show - 05 [1080p]", 5, -1),
+        ];
+        let first = |found: Vec<TorrentPreview>| -> Vec<String> {
+            let names = order(found, &Wishes::default());
+            let group = |n: String| n[1..].split(']').next().unwrap_or_default().to_string();
+            names.into_iter().map(group).collect()
+        };
+        assert_eq!(
+            first(found.clone()),
+            [
+                "SubsPlease",
+                "Erai-raws",
+                "Judas",
+                "Old",
+                "Older",
+                "Unknown"
+            ]
+        );
+        // A known number of seeders is better than any of that.
+        let mut found = found;
+        found.push(at("[Seeded] Show - 05 [1080p]", 1002, 1));
+        assert_eq!(first(found)[0], "Seeded");
+    }
+
+    #[test]
+    fn a_star_remembers_the_kind() {
+        let one = Some((5, 5));
+        let hevc = "[Erai-raws] Show - 05 [1080p CR WEBRip HEVC AAC]";
+        let avc = "[Erai-raws] Show - 05 [1080p CR WEB-DL AVC AAC]";
+        let avc_v2 = "[Erai-raws] Show - 05v2 [1080p CR WEB-DL AVC AAC]";
+        let nf = "[Erai-raws] Show - 05 [1080p NF WEB-DL AVC AAC]";
+        let all = || {
+            vec![
+                release(avc, one, 900),
+                release(hevc, one, 9),
+                release(nf, one, 50),
+            ]
+        };
+        let mut w = Wishes::default();
+        w.star(&release("[Erai-raws] Show - 04 [1080p CR WEBRip HEVC AAC]", one, 1).torrent);
+        assert_eq!(
+            (w.groups[0].as_str(), w.quality.as_str()),
+            ("Erai-raws", "1080p")
+        );
+        assert_eq!(order(all(), &w), [hevc, avc, nf]);
+        // Not there: the same group and quality is still taken, and nothing else.
+        let found = vec![
+            release(nf, one, 5),
+            release("[A] Show - 05 [1080p HEVC]", one, 99),
+        ];
+        assert_eq!(pick(&found, Want::Episode(5), &w), Pick::Take(0));
+        assert!(w.starred(&release(hevc, one, 0).torrent));
+        assert!(!w.starred(&release(avc, one, 0).torrent));
+        // The kind goes before the version, the version before the seeders.
+        w.star(&release(avc, one, 1).torrent);
+        let found = vec![
+            release(avc, one, 900),
+            release(
+                "[Erai-raws] Show - 05v3 [1080p CR WEBRip HEVC AAC]",
+                one,
+                999,
+            ),
+            release(avc_v2, one, 2),
+        ];
+        assert_eq!(order(found, &w)[..2], [avc_v2, avc]);
+
+        // A star from before is on every kind, and asks for none.
+        let old: Wishes =
+            serde_json::from_str(r#"{"groups": ["Erai-raws"], "quality": "1080p"}"#).unwrap();
+        assert_eq!(old.kind, Kind::default());
+        assert!(
+            [avc, hevc, nf]
+                .iter()
+                .all(|n| old.starred(&release(n, one, 0).torrent))
+        );
+        assert!(!old.starred(&release("[A] Show - 05 [1080p]", one, 0).torrent));
+        assert_eq!(order(all(), &old), [avc, nf, hevc]);
+        // The words of the settings leave out a starred kind as well.
+        w.star(&release(hevc, one, 1).torrent);
+        w.never = vec!["HEVC".into()];
+        assert_eq!(pick(&all(), Want::Episode(5), &w), Pick::Take(0));
+    }
+
+    #[test]
+    fn kinds() {
+        let kind = |name: &str| {
+            let k = kind_of(name);
+            format!("{}/{}", k.codec, k.source)
+        };
+        for (name, is) in [
+            (
+                "[Erai-raws] Show - 05 [1080p CR WEB-DL AVC AAC]",
+                "H.264/CR",
+            ),
+            ("[ASW] Show - 05 [1080p HEVC x265 10Bit][AAC]", "HEVC/"),
+            ("Show S01E05 1080p NF WEB-DL AAC2.0 H 264-VARYG", "H.264/NF"),
+            ("Show.S01E05.1080p.AMZN.WEB-DL.DDP2.0.H.265-X", "HEVC/AMZN"),
+            ("[Ironclad] Show - S02E05 [WEB.1080p.AV1]", "AV1/"),
+            ("[A] Show [BD 1080p x264]", "H.264/BD"),
+            ("[A] Show [BluRay 1080p] (Crunchyroll subs)", "/BD"),
+            (
+                "[ToonsHub] Show S01E05 1080p B-Global WEB-DL H.264",
+                "H.264/BILI",
+            ),
+            ("[Doomdos] - Show - 05 [1080p IQ WEB-DL]", "/IQ"),
+            ("[A] Show - 05 (1080p) [HIDIVE]", "/HIDIVE"),
+            // Words in a title.
+            ("[A] The IQ of cr nf - 05", "/IQ"),
+            ("[A] Hulu dance - 05", "/"),
+        ] {
+            assert_eq!(kind(name), is, "{name}");
+        }
+    }
+
+    #[test]
+    fn a_label_says_what_differs() {
+        let one = Some((5, 5));
+        let list: Vec<TorrentPreview> = [
+            "[Erai-raws] Show - 05 [1080p CR WEB-DL AVC AAC]",
+            "[Erai-raws] Show - 05 [1080p CR WEBRip HEVC AAC]",
+            "[Erai-raws] Show - 05 [720p CR WEB-DL AVC AAC]",
+            "[ToonsHub] Show S01E05 1080p CR WEB-DL H.264",
+            "[ToonsHub] Show S01E05 1080p NF WEB-DL H.264",
+            "[SubsPlease] Show - 05 (1080p)",
+            "[SubsPlease] Show - 05v2 (1080p)",
+            "[Judas] Show - 05v2 [1080p][HEVC x265 10bit]",
+            "[Mix] Show - 05 [1080p NF HEVC]",
+            "[Mix] Show - 05v2 [1080p CR AVC]",
+        ]
+        .iter()
+        .map(|n| release(n, one, 1))
+        .collect();
+        let labels: Vec<String> = list.iter().map(|t| label(t, &list)).collect();
+        assert_eq!(
+            labels,
+            [
+                "H.264",
+                "HEVC",
+                "",
+                "CR",
+                "NF",
+                "",
+                "v2",
+                "",
+                "HEVC \u{b7} NF",
+                "H.264 \u{b7} CR \u{b7} v2"
+            ]
+        );
     }
 
     #[test]

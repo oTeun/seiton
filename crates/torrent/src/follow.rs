@@ -12,8 +12,9 @@ const DAY: i64 = 24 * HOUR;
 pub const GIVE_UP_SECS: i64 = 7 * DAY;
 /// How long a film is: it airs in the cinema, and comes out for home months later.
 pub const FILM_GIVE_UP_SECS: i64 = 365 * DAY;
-/// The last of a film's searches is 2^13 - 1 hours (341 days) after the first.
-const FILM_DOUBLINGS: u32 = 13;
+/// The waits between searches for a film: the first, and the longest.
+const FILM_WAIT_SECS: i64 = 12 * HOUR;
+const FILM_LONGEST_WAIT_SECS: i64 = 30 * DAY;
 /// Until then a missing release is normal; after it, one that does not fit asks for the user.
 pub const PATIENCE_SECS: i64 = 6 * HOUR;
 
@@ -97,12 +98,14 @@ impl Wanted {
     /// releases usually appear, then less and less. `None` = give up.
     pub fn again(&self, now: i64) -> Option<i64> {
         if self.want == Want::Movie {
-            // Waits of 1, 2, 4, ... hours, counted from the air time: what was missed is not
-            // made up for.
-            return (0..=FILM_DOUBLINGS)
-                .map(|k| self.aired_at + ((1 << k) - 1) * HOUR)
-                .find(|at| *at > now)
-                .map(|at| at.max(now + 60));
+            // Each wait is 1.3 times the one before, counted from the air time: what was missed
+            // is not made up for.
+            let (mut at, mut wait) = (self.aired_at, FILM_WAIT_SECS);
+            while at <= now {
+                at += wait;
+                wait = (wait * 13 / 10).min(FILM_LONGEST_WAIT_SECS);
+            }
+            return (at - self.aired_at < FILM_GIVE_UP_SECS).then_some(at.max(now + 60));
         }
         let past = now - self.aired_at;
         let wait = match past {
@@ -369,17 +372,18 @@ mod tests {
             at.push(next);
         }
         let hours: Vec<i64> = at.iter().map(|at| (at - T) / HOUR).collect();
-        assert_eq!(
-            hours,
-            [
-                0, 1, 3, 7, 15, 31, 63, 127, 255, 511, 1023, 2047, 4095, 8191
-            ]
-        );
+        assert_eq!(hours[..8], [0, 12, 27, 47, 74, 108, 153, 210]);
+        // 30 days at most, and the last one within the year.
+        let waits: Vec<i64> = at.windows(2).map(|w| w[1] - w[0]).collect();
+        assert!(waits.is_sorted() && waits.ends_with(&[30 * DAY; 8]));
+        assert_eq!((at.len(), hours[24]), (25, 8381));
         // Closed for a month: one search, then the next point ahead.
-        assert_eq!(film.again(T + 720 * HOUR), Some(T + 1023 * HOUR));
-        assert_eq!(film.again(T + 7 * HOUR - 1), Some(T + 7 * HOUR + 59));
+        assert_eq!(film.again(T + 720 * HOUR), Some(at[12]));
+        assert!(at[11] < T + 720 * HOUR);
+        // Not two in one minute.
+        assert_eq!(film.again(T + 12 * HOUR - 1), Some(T + 12 * HOUR + 59));
         // The last search is still due when it is late.
-        assert_eq!(search(T + 8200 * HOUR).len(), 1);
+        assert_eq!(search(T + 8400 * HOUR).len(), 1);
         assert_eq!(search(T + FILM_GIVE_UP_SECS), []);
         // It asks for a choice in the first week only.
         let choose = |now| needs_choice(EpisodeState::Choose, T, now);

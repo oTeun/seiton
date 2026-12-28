@@ -502,6 +502,12 @@ pub struct TorrentPreview {
     pub range: Option<(u32, u32)>,
 }
 
+/// Whether a release with the episodes `range` is episode `n`, by itself or in a double episode
+/// ("01-02").
+pub fn is_episode((first, last): (u32, u32), n: u32) -> bool {
+    (first..=last).contains(&n) && last - first <= 1
+}
+
 impl TorrentPreview {
     /// Every episode inside is in `available`. False while that is unknown: `episode` can be the
     /// number of another season, so only `range` counts.

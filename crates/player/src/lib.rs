@@ -1,7 +1,8 @@
 //! seiton-player: mpv only (DET-01/05/06/13/17/18, NP-02..09).
 //!
 //! * [`session`]: the pure now-playing update session (decision + phases + triggers).
-//! * [`mpv`]: JSON IPC client with reconnect polling, folded into [`mpv::PlayerEvent`]s.
+//! * [`mpv`]: JSON IPC client with reconnect polling, folded into [`mpv::PlayerEvent`]s; opens
+//!   files in the mpv it is connected to.
 //! * [`launch`]: start mpv with `--input-ipc-server`, and the `mpv.conf` helper.
 //! * [`resume`]: when to save resume positions and where to start again (#146).
 //! * [`thumbnail`]: one frame of a file as an episode thumbnail (#147).
@@ -13,8 +14,8 @@ pub mod session;
 pub mod thumbnail;
 
 pub use launch::{ConfResult, LaunchConfig};
-pub use mpv::{MpvState, PlayerEvent, WatchConfig, ipc_path};
+pub use mpv::{Load, MpvState, PlayerEvent, WatchConfig, ipc_path};
 pub use session::{
     AheadPolicy, Decision, DenyReason, NowPlayingSession, Output, Phase, PlayingEpisode,
-    SessionConfig, decide,
+    SessionConfig, decide, goes_back,
 };

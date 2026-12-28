@@ -574,16 +574,18 @@ fn airing_tick(s: &mut AppState, cx: &mut Context<AppState>) -> u64 {
     store
         .kv_set(AIRING_KEY, &now.to_string())
         .or_log("the airing check time");
-    if !s.settings.notifications.new_episodes {
-        return MAX_SLEEP_SECS as u64;
-    }
-    // Keep the cached schedule fresh while notifications are on (no-op within its TTL).
-    if s.connectivity != Connectivity::Offline {
+    let notify = s.settings.notifications.new_episodes;
+    // Keep the cached schedule fresh for notifications and automatic downloads (no-op within
+    // its TTL).
+    if (notify || s.torrent.settings.automatic.enabled) && s.connectivity != Connectivity::Offline {
         let sync = s.services.sync.clone();
         gpui_tokio::Tokio::spawn(cx, async move {
             let _ = sync.refresh_schedule(false).await;
         })
         .detach();
+    }
+    if !notify {
+        return MAX_SLEEP_SECS as u64;
     }
     let rows = store
         .airing_between(now - BACKLOG_SECS - 60, now + 30 * 86_400)

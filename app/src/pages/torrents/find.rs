@@ -32,25 +32,26 @@ use seiton_ui::toggle::toggle_switch;
 use seiton_ui::typography::ui_size;
 
 use super::TorrentsPage;
-use super::filters::new_input;
-use super::widgets::{MenuAnchor, caption, checkbox, read_input, select_box_with, set_input};
-use crate::nav::Page;
+use super::widgets::{
+    MenuAnchor, caption, checkbox, new_input, read_input, select_box_with, set_input,
+};
 use crate::pages::quiet_label;
+use crate::pages::releases::{PREFER_HINT, Release, star_button};
 use crate::state::AppState;
 
 /// Provider select value that searches every provider (replaces "Search across providers").
 const ALL_PROVIDERS: &str = "*all";
 
 /// Shown instead of results when no source can search.
-const NO_PROVIDERS: &str = "Choose or add a feed in Settings \u{203a} Torrents.";
+const NO_PROVIDERS: &str = "Choose where to search in Settings \u{203a} Torrents.";
 
 /// Ids of the sources the drawer can search, in source order.
 ///
-/// Presets only count once the user has chosen a feed (Decisions 21); their own feeds always do.
-fn searchable_ids(sources: &[seiton_torrent::FeedSource], feed_chosen: bool) -> Vec<String> {
+/// Presets only count once the user has chosen a site (Decisions 21); their own feeds always do.
+fn searchable_ids(sources: &[seiton_torrent::FeedSource], chosen: bool) -> Vec<String> {
     sources
         .iter()
-        .filter(|s| feed_chosen || !s.builtin)
+        .filter(|s| chosen || !s.builtin)
         .filter(|s| provider_settings(&s.id, s.search_url.is_some()).can_search)
         .map(|s| s.id.clone())
         .collect()
@@ -288,14 +289,12 @@ impl TorrentsPage {
             // The source cache is otherwise only filled by the Torrents page and Settings, so
             // opening this from an anime page first left the provider menu empty (#103).
             s.refresh_torrent_settings();
-            let discovery = &s.torrent.settings.discovery;
-            let feed_chosen =
-                !discovery.source_id.is_empty() || !discovery.search_source_id.is_empty();
-            let searchable = searchable_ids(&s.torrent.sources, feed_chosen);
+            let source = &s.torrent.settings.discovery.search_source_id;
+            let searchable = searchable_ids(&s.torrent.sources, !source.is_empty());
             (
                 s.services.torrents.anime_view(id),
-                initial_provider(&s.torrent.settings.discovery.search_source_id, &searchable),
-                s.available_episodes(id),
+                initial_provider(source, &searchable),
+                [s.owned_episodes(id), s.episodes_on_their_way(id)].concat(),
             )
         });
         let Some(view) = view else {
@@ -555,16 +554,16 @@ impl TorrentsPage {
         let Some(d) = self.ui.find.as_ref() else {
             return;
         };
-        let torrents: Vec<_> = d.selected.iter().map(|p| p.torrent.clone()).collect();
+        let torrents = d.selected.clone();
         if torrents.is_empty() {
             return;
         }
         let dest = read_input(&d.destination, cx);
-        let smart = d.smart_select && torrents.len() == 1 && torrents[0].is_batch;
+        let smart = d.smart_select && torrents.len() == 1 && torrents[0].torrent.is_batch;
         let deselect = d
             .files
             .as_ref()
-            .filter(|f| torrents.len() == 1 && f.key == selection_key(&torrents[0]))
+            .filter(|f| torrents.len() == 1 && f.key == selection_key(&torrents[0].torrent))
             .map(|f| f.unchecked.clone())
             .filter(|u| !u.is_empty());
         let selection = if smart {
@@ -575,49 +574,16 @@ impl TorrentsPage {
         let n = torrents.len();
         let media = d.media_id;
         let add_to_list = d.add_to_list && !d.in_list;
-        self.state.update(cx, |s, cx| {
-            s.services.torrents.download_results(
-                &torrents,
-                Some(media),
-                (!dest.is_empty()).then(|| PathBuf::from(dest)),
-                selection,
-                add_to_list,
-            );
-            // #285: held when the queue starts on a button.
-            let held = s.services.torrents.queue_held();
-            s.flash(crate::torrent_service::queued_text(n, held), false);
-            cx.notify();
-        });
+        self.tor_svc(cx).download_results(
+            &torrents,
+            Some(media),
+            (!dest.is_empty()).then(|| PathBuf::from(dest)),
+            selection,
+            add_to_list,
+        );
+        self.flash_held(n, cx);
         self.ui.find = None;
         cx.notify();
-    }
-
-    /// "Search the feed for this anime" (#103 item 6, #196): the drawer's smart query in the
-    /// feed source's syntax, else the typed query or the anime's search title, goes into the
-    /// Feed tab's search field, where it can be edited and searched again with Enter.
-    fn find_in_feed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(d) = self.ui.find.take() else {
-            return;
-        };
-        let req = SearchRequest {
-            media_id: d.media_id,
-            providers: Vec::new(),
-            // A smart query that found nothing here would find nothing in the feed either.
-            smart: d.smart && !d.broadened,
-            options: SmartSearchOptions {
-                query: custom_query(&d, cx),
-                batch: d.batch,
-                episode_number: search_episode(d.batch, d.is_movie, &d.episode.read(cx).value()),
-            },
-            fresh: false,
-        };
-        let query = self.tor_svc(cx).feed_search_query(&req);
-        if query.is_empty() {
-            return;
-        }
-        self.search_feed(&query, window, cx);
-        self.state
-            .update(cx, |s, cx| s.navigate(Page::Torrents, cx));
     }
 
     pub(super) fn render_find_drawer(
@@ -628,7 +594,7 @@ impl TorrentsPage {
         let theme = Theme::of(cx).clone();
         let d = self.ui.find.as_ref()?;
         let sources = self.search_sources(cx);
-        let on_disk = self.state.read(cx).available_episodes(d.media_id);
+        let on_disk = self.state.read(cx).owned_episodes(d.media_id);
         let open = self.ui.open.as_deref();
         let viewport = window.viewport_size();
         // Sections split by hairlines (design: header, search, footer), not boxes in boxes.
@@ -654,7 +620,7 @@ impl TorrentsPage {
                     .pt(px(layout::SPACE_MD))
                     .pb(px(layout::SPACE_LG))
                     .child(download_options(&theme, d, cx))
-                    .child(drawer_actions(&theme, d, cx)),
+                    .child(drawer_actions(&theme, d, &self.state, cx)),
             );
         Some(modal_dismissable(
             "find-modal",
@@ -1614,7 +1580,12 @@ fn destination_row(theme: &Theme, d: &FindDrawer, cx: &mut Context<TorrentsPage>
 /// the row does not fit it wraps button by button (buttons never shrink, see
 /// `base_button`); the spacer fills the first line and `justify_end` keeps the wrapped
 /// buttons (Download last) on the right edge. `gap` also spaces the wrapped lines.
-fn drawer_actions(theme: &Theme, d: &FindDrawer, cx: &mut Context<TorrentsPage>) -> gpui::Div {
+fn drawer_actions(
+    theme: &Theme,
+    d: &FindDrawer,
+    state: &Entity<AppState>,
+    cx: &mut Context<TorrentsPage>,
+) -> gpui::Div {
     let n = d.selected.len();
     div()
         .mt(px(layout::SPACE_MD))
@@ -1624,37 +1595,8 @@ fn drawer_actions(theme: &Theme, d: &FindDrawer, cx: &mut Context<TorrentsPage>)
         .justify_end()
         .items_center()
         .gap(px(layout::SPACE_SM))
-        .child(
-            sized(btn_ghost(theme, "Search in feed"))
-                .px(px(8.0))
-                .font_weight(gpui::FontWeight::NORMAL)
-                .child(icon(Icon::ArrowRight).size(px(14.0)))
-                .id("find-feed")
-                .tooltip(text_tooltip("Open this query in the Feed tab"))
-                .on_click(cx.listener(|this, _, window, cx| this.find_in_feed(window, cx))),
-        )
         .child(div().flex_1())
-        .when_some(d.selected.first().map(|t| t.torrent.clone()), |el, t| {
-            // #165: the picked release's group and resolution become the anime's Torrent
-            // preferences, set to Always.
-            let media_id = d.media_id;
-            el.child(
-                sized(btn_ghost(theme, "Follow this release"))
-                    .id("find-prefs")
-                    .tooltip(text_tooltip(
-                        "Save group & resolution to Torrent preferences",
-                    ))
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        let seed = super::prefs::PrefsSeed {
-                            group: t.release_group.clone(),
-                            resolution: t.resolution.clone(),
-                            always: true,
-                        };
-                        this.ui.find = None;
-                        this.open_torrent_prefs(media_id, Some(seed), window, cx);
-                    })),
-            )
-        })
+        .children(prefer_button(theme, d, state, cx))
         .child(
             sized(btn_primary_enabled(
                 theme,
@@ -1668,6 +1610,29 @@ fn drawer_actions(theme: &Theme, d: &FindDrawer, cx: &mut Context<TorrentsPage>)
             .id("find-download")
             .on_click(cx.listener(|this, _, _, cx| this.find_download(cx))),
         )
+}
+
+/// The star: this group and quality for the show from now on (#438), for the picked release.
+fn prefer_button(
+    theme: &Theme,
+    d: &FindDrawer,
+    state: &Entity<AppState>,
+    cx: &mut Context<TorrentsPage>,
+) -> Option<gpui::Stateful<gpui::Div>> {
+    let release = Release::of(&d.selected.first()?.torrent)?;
+    let id = d.media_id;
+    let on = state.read(cx).is_preferred(id, &release);
+    Some(
+        star_button(theme, on)
+            .size(px(CONTROL_H))
+            .id("find-prefer")
+            .tooltip(text_tooltip(PREFER_HINT))
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.state
+                    .update(cx, |s, cx| s.toggle_preferred(id, &release, cx));
+                cx.notify();
+            })),
+    )
 }
 
 #[cfg(test)]

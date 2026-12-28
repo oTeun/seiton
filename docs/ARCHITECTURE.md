@@ -16,7 +16,7 @@ Companion docs: `docs/FEATURES.md` (feature index, IDs referenced below), `docs/
    1000-entry list, release binary < 30 MB (35 on Linux). Virtualized lists everywhere; posters decoded at
    display size.
 3. **Pure core, thin shell.** Parsing, matching, episode mapping, the now-playing state machine,
-   sync merging and torrent filters are pure Rust with no IO and no gpui, so they are unit-tested
+   sync merging and the choice of a release are pure Rust with no IO and no gpui, so they are unit-tested
    headlessly. IO lives in service crates; gpui only in `seiton-ui` and the app binary.
 4. **Windows first, portable always.** OS-specific code (named pipes, tray, notifications,
    autostart, keyring, single instance) lives only in `seiton-platform` behind traits, with
@@ -42,7 +42,7 @@ crates/
   player/     seiton-player    mpv IPC client + launcher, now-playing session state machine (DET-*, NP-*)
   platform/   seiton-platform  tray, notifications, single instance, keyring, autostart, open path,
                                network-change hint (SHELL-*, DATA-09)
-  torrent/    seiton-torrent   feeds, filters, automatic downloads, torrent clients (docs/specs/TORRENTS.md)
+  torrent/    seiton-torrent   search, automatic downloads, torrent clients (docs/specs/TORRENTS.md)
   ui/         seiton-ui        theme tokens, motion, fonts/icons, component recipes (UI-*)
 app/          seiton           binary: AppState, pages, dialogs, wiring of services to UI
 ```
@@ -77,12 +77,8 @@ everything. No crate below `app` depends on gpui.
   Pages render from memory only, because a hover redraws the whole page: data from the store
   (queue, history, airing schedule, off-list anime) is read into `AppState` or `PageState` when
   a page opens or an event says it changed, never in a render function (#125). Off-list anime go
-  through `Shell::want_anime`, which reads missing ones off the UI thread. The torrent pages'
-  anime views (`AppState::torrent_lookup`) are a snapshot of the whole cache: one background
-  reader in `app/src/torrent_service.rs` reads them again when the list, titles or library folders
-  change, and the pages draw with the old ones until then. Clicks that need more than a few
-  rows (the "Why?" trace, quick filters, saving Torrent preferences) go through
-  `AppState::torrent_job`, which runs them in order off the UI thread (#254).
+  through `Shell::want_anime`, which reads missing ones off the UI thread. Calls to the torrent service go
+  through `AppState::torrent_job`, which runs them in order off the UI thread (#254).
   `AppState` notifies for small things too (a toast, navigation, the playback clock), so what
   is built from it is kept until its own inputs change, never dropped on every notify (#246): the collection
   pages' filtered and sorted items are keyed by `AppState::list_version` (list rows,
@@ -110,7 +106,7 @@ everything. No crate below `app` depends on gpui.
   themselves use gpui's `list`; rows inside a page that scrolls as a whole use
   `seiton_ui::windowed`.
 - **Services** run on tokio and own IO: `SyncService` (list sync, metadata, schedule and mapping
-  caches) and `TorrentService` (feeds, automatic downloads, clients). They talk to the UI through
+  caches) and `TorrentService` (search, automatic downloads, clients). They talk to the UI through
   `async_channel` event streams that the app pumps into `AppState` with `cx.spawn`, and receive
   commands through handles. Services never hold gpui types. The other service crates have no
   service object: `AppState` drives the mpv connection (`app/src/playing.rs`) and the library
@@ -130,7 +126,7 @@ everything. No crate below `app` depends on gpui.
   field mask, merged values, attempts, last_error), `history`, `search_cache` (query key ->
   ids, `fetched_at`), `airing` (schedule rows), `mapping` (AniZip JSON by AniList id),
   `image_meta` (url, etag/last-modified, path, size), `local_file` (path, parsed data, media id,
-  episode, locked/ignored). The torrent tables (`torrent_*`, `autodl_*`, `auto_waiting`) keep
+  episode, locked/ignored). The torrent tables (`torrent_*`, `autodl_*`) keep
   their SQL in `seiton-torrent` (`crates/torrent/src/sql/`) and run through `seiton-store`'s
   shared migration runner under the `torrent` scope in `schema_version` (also keeping the legacy
   `kv` key `torrent.schema_version` in step so older builds do not re-run migrations).
@@ -170,8 +166,9 @@ made while it ran (`Store::local_files_apply`).
 
 `seiton-player` connects to mpv's JSON IPC (`\\.\pipe\seiton-mpv` on Windows, a socket in the
 runtime dir on Unix; name configurable), `observe_property` on `path`, `media-title`,
-`time-pos`, `duration`, `pause`, `eof-reached`. Seiton launches mpv itself with
-`--input-ipc-server` when playing; for mpv started elsewhere the user adds the line to
+`time-pos`, `duration`, `pause`, `idle-active`. Playing opens the file in the mpv that is connected
+(`loadfile`, `mpv::Load`); without one Seiton launches mpv itself with
+`--input-ipc-server`; for mpv started elsewhere the user adds the line to
 `mpv.conf` (Seiton offers to do it). The `NowPlayingSession` state machine (NP-02) is pure and
 driven by player events + a clock, with triggers: percent watched (the main one, default
 85 %), an optional delay (off by default), on close, countdown paused while mpv is paused.

@@ -5,6 +5,8 @@
 //! Persisted by the service as JSON in the store's `kv` table (`torrent.settings`): the store
 //! cannot depend on this crate, so the section does not live in `settings.json`.
 
+use crate::pick::Wishes;
+use seiton_core::ListStatus;
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -18,14 +20,13 @@ pub enum NewAction {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct DiscoverySettings {
-    /// Source used for "Check new torrents". Empty until the user chooses one: Seiton contacts
-    /// no torrent site on its own (Decisions 21).
+    /// The feed that was checked before the Schedule decided what downloads (#438). Only read:
+    /// it is the search source of who never chose one.
+    #[serde(skip_serializing)]
     pub source_id: String,
-    /// Search source (`search_url` of this source). Empty: the source above.
+    /// "Search on" (`search_url` of this source). Empty until the user chooses one: Seiton
+    /// contacts no torrent site on its own (Decisions 21).
     pub search_source_id: String,
-    pub auto_check: bool,
-    /// Minutes, 10..=3600.
-    pub check_interval_min: u32,
     pub new_action: NewAction,
 }
 
@@ -34,8 +35,6 @@ impl Default for DiscoverySettings {
         DiscoverySettings {
             source_id: String::new(),
             search_source_id: String::new(),
-            auto_check: true,
-            check_interval_min: 60,
             new_action: NewAction::Notify,
         }
     }
@@ -320,20 +319,22 @@ impl Default for LegacyAutoDlSettings {
     }
 }
 
-/// Automatic downloads (8.11, #165): the filter path downloads what the filters select, without a
-/// click. Replaces Taiga's `new_action = download` and, later, the Seanime auto-downloader.
+/// Automatic downloads (8.11, #438): the episodes on the Schedule download when they are out.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AutomaticSettings {
     /// Off for new installs; on after migration for `new_action = download`.
     pub enabled: bool,
-    /// Wait this many minutes after an episode's first release, then take the best one found.
-    /// 0 = download at once. 0..=1440.
-    pub wait_minutes: u32,
+    /// The releases every show takes, unless it has wishes of its own.
+    pub wishes: Wishes,
+    /// Statuses switched off in the Schedule's filter: not shown there, not downloaded.
+    pub hidden_statuses: Vec<ListStatus>,
     /// `discovery.new_action` was folded into `enabled`.
     pub migrated: bool,
     /// The auto-downloader's rules became Torrent preferences (#165).
     pub rules_migrated: bool,
+    /// The filters became `wishes` and the wishes of a show (#438).
+    pub filters_migrated: bool,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -359,8 +360,10 @@ impl TorrentSettings {
             self.discovery.new_action = NewAction::Notify;
             self.automatic.migrated = true;
         }
-        self.automatic.wait_minutes = self.automatic.wait_minutes.min(1440);
-        self.discovery.check_interval_min = self.discovery.check_interval_min.clamp(10, 3600);
+        let feed = std::mem::take(&mut self.discovery.source_id);
+        if self.discovery.search_source_id.is_empty() {
+            self.discovery.search_source_id = feed;
+        }
         let builtin = &mut self.clients.builtin;
         for limit in [&mut builtin.down_limit_kib, &mut builtin.up_limit_kib] {
             if *limit > 0 {
@@ -385,24 +388,18 @@ mod tests {
     #[test]
     fn defaults_and_clamps() {
         let s = TorrentSettings::default();
-        assert_eq!(s.discovery.source_id, "");
-        assert_eq!(s.discovery.search_source_id, "");
-        assert_eq!(s.clone().validated().discovery.source_id, "");
+        assert_eq!(s.clone().validated().discovery.search_source_id, "");
         assert_eq!(s.download.client, ClientKind::default());
         assert_eq!(s.clients.qbittorrent.host, "127.0.0.1");
         assert_eq!(s.clients.qbittorrent.port, 8080);
-        let parsed: TorrentSettings =
-            serde_json::from_str(r#"{"discovery":{"check_interval_min":1}}"#).unwrap();
-        let v = parsed.validated();
-        assert_eq!(v.discovery.check_interval_min, 10);
-        assert!(v.discovery.auto_check);
     }
 
     /// Settings that are gone; a saved file that has them still loads, and loses them.
     #[test]
     fn removed_settings_are_ignored() {
         let old: TorrentSettings = serde_json::from_str(
-            r#"{"discovery":{"search_url_override":"https://a.b/?q=%title%","source_id":"nyaa"},
+            r#"{"discovery":{"search_url_override":"https://a.b/?q=%title%","source_id":"nyaa",
+                    "auto_check":true,"check_interval_min":60},
                 "download":{"sort_by":"release_date","sort_order":"descending",
                     "torrent_file_dir":"/t","use_magnet":true},
                 "filter":{"enabled":false,"archive_limit":0,"debug_trace":true,
@@ -412,12 +409,14 @@ mod tests {
         )
         .unwrap();
         assert!(old.download.use_magnet);
-        assert_eq!(old.automatic.wait_minutes, 30);
         assert_eq!(old.discovery.source_id, "nyaa");
         assert!(old.filter.filters_initialized && old.clients.builtin.upnp);
         let saved = serde_json::to_string(&old).unwrap();
         for gone in [
             "search_url_override",
+            "auto_check",
+            "check_interval_min",
+            "wait_minutes",
             "sort_by",
             "sort_order",
             "torrent_file_dir",
@@ -431,15 +430,21 @@ mod tests {
         }
     }
 
+    /// The feed someone had is what they search on, unless they chose another site for that.
     #[test]
-    fn saved_feed_choice_is_kept() {
-        // Existing installs saved their full settings on first start, so they keep their feed.
-        let parsed: TorrentSettings =
-            serde_json::from_str(r#"{"discovery":{"source_id":"nyaa","search_source_id":"nyaa"}}"#)
-                .unwrap();
-        let v = parsed.validated();
-        assert_eq!(v.discovery.source_id, "nyaa");
-        assert_eq!(v.discovery.search_source_id, "nyaa");
+    fn the_feed_becomes_the_search_source() {
+        for (saved, used) in [
+            (r#"{"source_id":"nyaa"}"#, "nyaa"),
+            (
+                r#"{"source_id":"nyaa","search_source_id":"animetosho"}"#,
+                "animetosho",
+            ),
+            ("{}", ""),
+        ] {
+            let s: TorrentSettings =
+                serde_json::from_str(&format!(r#"{{"discovery":{saved}}}"#)).unwrap();
+            assert_eq!(s.validated().discovery.search_source_id, used);
+        }
     }
 
     #[test]
@@ -501,7 +506,6 @@ mod tests {
     fn download_immediately_becomes_automatic_downloads() {
         let fresh = TorrentSettings::default().validated();
         assert!(!fresh.automatic.enabled && fresh.automatic.migrated);
-        assert_eq!(fresh.automatic.wait_minutes, 0);
 
         let old: TorrentSettings =
             serde_json::from_str(r#"{"discovery":{"new_action":"download"}}"#).unwrap();
@@ -513,10 +517,6 @@ mod tests {
         let mut off = v.clone();
         off.automatic.enabled = false;
         assert!(!off.validated().automatic.enabled);
-
-        let long: TorrentSettings =
-            serde_json::from_str(r#"{"automatic":{"wait_minutes":99999}}"#).unwrap();
-        assert_eq!(long.validated().automatic.wait_minutes, 1440);
     }
 
     #[test]

@@ -13,7 +13,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use gpui::{
-    AnimationExt as _, AnyElement, App, Context, Div, ElementId, Entity, EventEmitter,
+    AnimationExt as _, AnyElement, App, Bounds, Context, Div, ElementId, Entity, EventEmitter,
     InteractiveElement as _, IntoElement as _, MouseButton, MouseDownEvent, ObjectFit,
     ParentElement as _, Pixels, Point, Render, ScrollHandle, SharedString,
     StatefulInteractiveElement as _, Styled as _, StyledImage as _, Window, canvas, div, img,
@@ -93,6 +93,8 @@ pub enum AnimePageEvent {
     OpenMenu(ContextMenu),
     /// Open the Find torrents drawer, for one episode or the whole anime.
     FindTorrents { id: AnimeId, episode: Option<u32> },
+    /// Open the releases of an episode beside it.
+    Releases(super::releases::EpisodeRef, Bounds<Pixels>),
     /// Open Search filtered to a genre.
     SearchGenre(String),
     /// Open Search filtered to a tag.
@@ -817,6 +819,7 @@ impl AnimePage {
                         cx.listener(move |_, ev: &MouseDownEvent, _, cx| {
                             cx.emit(AnimePageEvent::OpenMenu(ContextMenu {
                                 anime: id,
+                                episode: None,
                                 position: ev.position,
                             }));
                             cx.stop_propagation();
@@ -1069,6 +1072,7 @@ impl AnimePage {
 
 impl Render for AnimePage {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl gpui::IntoElement {
+        self.state.update(cx, |s, cx| s.poll_transfers(cx));
         match self.shown {
             Some(id) => self.anime_page(id, window, cx),
             None => div().into_any_element(),
@@ -1121,6 +1125,7 @@ impl Shell {
             AnimePageEvent::FindTorrents { id, episode } => {
                 self.open_find_torrents(*id, *episode, window, cx)
             }
+            AnimePageEvent::Releases(of, at) => self.open_releases(of.clone(), *at, window, cx),
             AnimePageEvent::SearchGenre(genre) => {
                 self.browse_all(|q| q.genres.push(genre.clone()), cx)
             }
@@ -1935,6 +1940,7 @@ impl AnimePage {
                         cx.listener(move |_, ev: &MouseDownEvent, _, cx| {
                             cx.emit(AnimePageEvent::OpenMenu(ContextMenu {
                                 anime: rel.id,
+                                episode: None,
                                 position: ev.position,
                             }))
                         }),

@@ -962,6 +962,8 @@ impl Shell {
                     Ok(_) => {
                         s.queue_len = 0;
                         s.reload_list();
+                        // The list goes back to AniList's version.
+                        s.services.sync.synchronize();
                     }
                     Err(e) => s.flash(format!("Could not clear the queue: {e}"), true),
                 }

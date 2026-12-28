@@ -622,18 +622,19 @@ impl AppState {
         self.save_undoable(id, e, UndoKind::Score, text, cx);
     }
 
+    /// [`apply_status`] with the anime's episode count.
+    pub fn apply_status(&self, e: &mut ListEntry, status: ListStatus) {
+        let total = self.anime(e.anime_id).and_then(|a| a.total_episodes());
+        apply_status(e, status, total, Self::today());
+    }
+
     pub fn set_status(&mut self, id: AnimeId, status: ListStatus, cx: &mut Context<Self>) {
-        let today = Self::today();
-        let total = self
-            .row(id)
-            .and_then(|r| r.anime.total_episodes())
-            .or_else(|| self.anime(id).and_then(|a| a.total_episodes()));
         let before = self.entry_before(id);
         if before.as_ref().is_some_and(|b| b.status == status) {
             return;
         }
         let mut e = before.clone().unwrap_or_else(|| ListEntry::new(id));
-        apply_status(&mut e, status, total, today);
+        self.apply_status(&mut e, status);
         let title = self.display_title(id);
         let group = status.group().name();
         let text = if before.is_some() {

@@ -81,23 +81,30 @@ fn restore_proxy_password_with<E: std::fmt::Display>(
     }
 }
 
+/// The saved proxy; the system's when there is none, or when no client can be built with it
+/// (a host or port that is not one). A wrong proxy must never keep Seiton from starting.
 pub fn proxy_config(p: &ProxySettings) -> ProxyConfig {
     let kind = match p.kind {
         StoreProxyKind::None => return ProxyConfig::System,
         StoreProxyKind::Http => ProxyKind::Http,
         StoreProxyKind::Socks5 => ProxyKind::Socks5,
     };
-    if p.host.is_empty() {
+    if p.host.is_empty() || p.port == 0 {
         return ProxyConfig::System;
     }
     let opt = |s: &str| (!s.is_empty()).then(|| s.to_owned());
-    ProxyConfig::Custom {
+    let proxy = ProxyConfig::Custom {
         kind,
         host: p.host.clone(),
         port: p.port,
         username: opt(&p.username),
         password: opt(&p.password),
+    };
+    if let Err(e) = proxy.check() {
+        tracing::warn!("starting without the saved proxy: {e}");
+        return ProxyConfig::System;
     }
+    proxy
 }
 
 /// Single-instance endpoint for a data directory: one running Seiton per profile, so a
@@ -277,6 +284,31 @@ pub fn spawn_sync(services: &Services, runtime: &tokio::runtime::Handle) {
 mod tests {
     use super::{instance_name, log_filter};
     use std::path::Path;
+
+    // #429: a proxy that cannot be used never keeps Seiton from starting.
+    #[test]
+    fn an_unusable_proxy_is_left_out() {
+        use super::{ProxyConfig, proxy_config};
+        use seiton_store::settings::{ProxyKind, ProxySettings};
+        let proxy = |host: &str, port| {
+            proxy_config(&ProxySettings {
+                kind: ProxyKind::Http,
+                host: host.into(),
+                port,
+                ..Default::default()
+            })
+        };
+        for good in ["127.0.0.1", "proxy.lan", "[::1]"] {
+            assert!(matches!(proxy(good, 8080), ProxyConfig::Custom { .. }));
+        }
+        for (host, port) in [
+            ("127.0.0.1:8080", 8080),
+            ("127.0.0.1:8080", 0),
+            ("proxy.lan", 0),
+        ] {
+            assert_eq!(proxy(host, port), ProxyConfig::System, "{host} {port}");
+        }
+    }
 
     // #249: where the proxy password comes from at startup.
     #[test]

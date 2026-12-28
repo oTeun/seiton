@@ -35,7 +35,7 @@ use seiton_ui::icons::{Icon, icon};
 use seiton_ui::input::text_input;
 use seiton_ui::menu::{float, menu_list, popover_card, score_trigger, select_row, select_trigger};
 use seiton_ui::poster::poster;
-use seiton_ui::score::score_text;
+use seiton_ui::score::{score_field, score_text};
 use seiton_ui::theme::{Theme, ink, layout, wash, wash_level};
 use seiton_ui::typography::ui_size;
 
@@ -994,9 +994,22 @@ impl AnimePage {
                     .on_click(cx.listener(Self::toggle_select("anime-score"))),
             )
             .when(open, |el| {
+                let field = score_field(
+                    ("anime-score-field", id.0 as usize),
+                    fmt,
+                    cx.listener(move |this, v: &u8, _, cx| {
+                        this.select_open = None;
+                        this.state.update(cx, |s, cx| s.set_score(id, *v, cx));
+                        cx.notify();
+                    }),
+                );
                 // At least the trigger's 118 px width so "No score" stays on one line (#348).
-                let menu = popover_card(theme).min_w(px(118.0)).child(
-                    menu_list("anime-score-list").children(
+                // The field takes the width it gets, so with it the card needs one.
+                let menu = popover_card(theme)
+                    .min_w(px(118.0))
+                    .when(field.is_some(), |el| el.w(px(118.0)))
+                    .children(field)
+                    .child(menu_list("anime-score-list").children(
                         fmt.choices(Some(current)).into_iter().map(|(v, l, on)| {
                             select_row(
                                 theme,
@@ -1013,8 +1026,7 @@ impl AnimePage {
                                 },
                             ))
                         }),
-                    ),
-                );
+                    ));
                 el.child(float(
                     "anime-score-menu",
                     menu,

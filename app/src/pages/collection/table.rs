@@ -20,7 +20,7 @@ use seiton_ui::cut_text::cut_text;
 use seiton_ui::dialog::text_tooltip;
 use seiton_ui::icons::{Icon, icon};
 use seiton_ui::menu::{float, menu_heading, menu_list, popover_card, select_row};
-use seiton_ui::score::score_text;
+use seiton_ui::score::{score_field, score_text};
 use seiton_ui::theme::{Theme, hairline, layout, wash};
 use seiton_ui::typography::ui_size;
 
@@ -768,7 +768,16 @@ impl CollectionPage {
                         cx.notify();
                     }))
                     .when(score_open, |el| {
-                        let card = popover_card(theme).w(px(110.0)).child(
+                        let field = score_field(
+                            ("score-field", id.0 as usize),
+                            fmt,
+                            cx.listener(move |this, v: &u8, _, cx| {
+                                this.score_open = None;
+                                this.state.update(cx, |s, cx| s.set_score(id, *v, cx));
+                                cx.notify();
+                            }),
+                        );
+                        let card = popover_card(theme).w(px(110.0)).children(field).child(
                             menu_list(("score-list", id.0 as usize)).children(
                                 fmt.choices(Some(current))
                                     .into_iter()

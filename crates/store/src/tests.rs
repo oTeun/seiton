@@ -474,7 +474,7 @@ fn caches_and_clear_per_kind() {
         s.search_cache_get("naruto").unwrap().unwrap().ids,
         [AnimeId(2), AnimeId(1)]
     );
-    s.airing_replace(
+    s.airing_refresh(
         &[
             AiringRow {
                 anime_id: A,
@@ -487,6 +487,8 @@ fn caches_and_clear_per_kind() {
                 airing_at: 100,
             },
         ],
+        &[A, AnimeId(2)],
+        0,
         60,
     )
     .unwrap();
@@ -527,6 +529,7 @@ fn caches_and_clear_per_kind() {
     s.clear_cache(CacheKind::Mapping).unwrap();
     assert!(s.search_cache_get("naruto").unwrap().is_none());
     assert!(s.mapping_get(A).unwrap().is_none());
+    assert_eq!(s.airing_fetched_at().unwrap(), None);
     // Queued anime metadata survives a metadata clear; entries and queue untouched.
     s.clear_cache(CacheKind::Metadata).unwrap();
     assert!(s.get_anime(A).unwrap().is_some());
@@ -534,6 +537,49 @@ fn caches_and_clear_per_kind() {
     assert_eq!(s.history_list(5).unwrap().len(), 1);
     assert_eq!(s.queue_len().unwrap(), 1);
     assert!(s.get_entry(A).unwrap().is_some());
+}
+
+/// #435: a refresh replaces the days it fetched and what is ahead. Older days stay, and loading
+/// them does not make the schedule look refreshed.
+#[test]
+fn a_schedule_refresh_keeps_older_days() {
+    const B: AnimeId = AnimeId(2);
+    let s = store();
+    let row = |anime_id, episode, airing_at| AiringRow {
+        anime_id,
+        episode,
+        airing_at,
+    };
+    let cached = |s: &Store| -> Vec<(u32, u32)> {
+        let rows = s.airing_between(i64::MIN, i64::MAX).unwrap();
+        rows.iter().map(|r| (r.anime_id.0, r.episode)).collect()
+    };
+    let rows = [
+        row(B, 1, 900),
+        row(A, 2, 950),
+        row(A, 3, 1500),
+        row(B, 2, 1600),
+    ];
+    s.airing_refresh(&rows, &[A, B], 800, 1000).unwrap();
+    s.airing_add_past(&[row(A, 1, 100)], &[A], 0, 0, 500)
+        .unwrap();
+    assert_eq!(s.airing_fetched_at().unwrap(), Some(1000));
+    assert_eq!(cached(&s), [(1, 1), (2, 1), (1, 2), (1, 3), (2, 2)]);
+
+    // B was finished: not asked for again. What it had ahead goes, what aired stays. A's
+    // episode moved.
+    let rows = [row(A, 2, 1100), row(A, 3, 1800)];
+    s.airing_refresh(&rows, &[A], 900, 1050).unwrap();
+    assert_eq!(cached(&s), [(1, 1), (2, 1), (1, 2), (1, 3)]);
+
+    // What was asked of the past: one more anime, later, does not make the rest newer.
+    s.airing_add_past(&[], &[B], 0, 0, 700).unwrap();
+    let past = &s.airing_past().unwrap()[&0];
+    assert_eq!((past.until, past.ids.len()), (500, 2));
+    s.airing_add_past(&[], &[A, B], 0, 0, 800).unwrap();
+    assert_eq!(s.airing_past().unwrap()[&0].until, 800);
+    s.clear_cache(CacheKind::Schedule).unwrap();
+    assert!(s.airing_past().unwrap().is_empty() && cached(&s).is_empty());
 }
 
 /// Clear cache drops only anime that neither the list, the history nor a queued edit names:

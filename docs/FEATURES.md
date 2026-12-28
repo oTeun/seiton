@@ -90,10 +90,10 @@ Sources: taiga_gui.md (A=Qt, B=v1), taiga_core.md, seanime_matching.md, zeron_de
 
 ## AIR: airing schedule page
 
-- AIR-01 [CORE] [done] Schedule page: weekly calendar (7 day columns from today as timelines, local timezone, today highlighted, prev/next week, date picker to jump to any week) of airing times for list entries (Watching/Planning by default, status filter).
+- AIR-01 [CORE] [done] Schedule page: day columns from today as timelines (local timezone, today highlighted) of airing times for list entries (Watching/Planning by default, status filter). Three days in view with large covers, or seven behind a switch, remembered. The days are one strip: dragging and sideways scrolling move it freely and a flick glides on; the arrow keys (a day, or a week with seven in view), the buttons, Today and the date picker land on a day.
 - AIR-02 [CORE] [done] Toggle to show all currently airing anime (AniList AiringSchedule, paginated), with "in my list" marker and text filter.
 - AIR-03 [CORE] [done] Per-entry episode number, air time, countdown (d/h/m, ticks locally), aired/upcoming state, watched-behind indicator.
-- AIR-04 [CORE] [done] Cached offline (DATA-11): last schedule shown with "as of" stamp and offline banner; refresh per DATA-10 policy.
+- AIR-04 [CORE] [done] Cached offline (DATA-11): last schedule shown with "as of" stamp and offline banner; refresh per DATA-10 policy. Days that aired are kept, also of a show finished since; older ones, a year back, load 13 weeks at a time when they come into view, and a day that is not loaded never says it is empty (#435).
 - AIR-05 [CORE] [done] Click opens the anime page, right click the context menu (MEDIA-01), hover preview (#110); airing cards keep their compact layout but share the click rules of Decisions 14 (#104, #109).
 - AIR-06 [LATER] [done] Notify when a list entry's new episode airs (local timer from cached schedule).
 

@@ -1451,6 +1451,35 @@ async fn a_later_season_knows_the_spellings_of_the_first() {
     );
 }
 
+/// Another season or episode goes below what can be the right one, however many seed it.
+#[tokio::test(start_paused = true)]
+async fn other_seasons_go_last() {
+    let dir = tempfile::tempdir().unwrap();
+    let web = Arc::new(FakeHttp::with(Box::new(|_: &HttpRequest| {
+        let names = [
+            "[A] Sousou no Frieren S02E12 (1080p)",
+            "[A] Sousou no Frieren - 12 (1080p)",
+            "[B] Sousou no Frieren - 12 (1080p)",
+        ];
+        let mut items: Vec<serde_json::Value> = serde_json::from_str(&tosho(&names)).unwrap();
+        items[0]["seeders"] = 900.into();
+        items[2]["seeders"] = 50.into();
+        Some(resp(200, &[], &serde_json::Value::from(items).to_string()))
+    })));
+    let launcher = Arc::new(FakeLauncher::default());
+    let (svc, _rx) = service(store(), web, launcher, dir.path());
+    let r = svc
+        .search_torrents(episode_search("animetosho"))
+        .await
+        .unwrap();
+    let rows: Vec<_> = r
+        .torrents
+        .iter()
+        .map(|t| (t.torrent.seeders, t.torrent.other))
+        .collect();
+    assert_eq!(rows, [(50, false), (5, false), (900, true)]);
+}
+
 /// The star keeps what the release was, and comes off as a whole.
 #[tokio::test(start_paused = true)]
 async fn the_star_keeps_the_kind() {
@@ -1471,9 +1500,24 @@ async fn the_star_keeps_the_kind() {
         (w.kind.codec.as_str(), w.kind.source.as_str()),
         ("HEVC", "CR")
     );
-    assert!(w.starred(&t));
+    // Only on this one of the two kinds the group makes.
+    let avc = ProviderTorrent {
+        name: "[Erai-raws] Sousou no Frieren - 05 [1080p CR WEB-DL AVC AAC]".into(),
+        ..Default::default()
+    };
+    let on = || {
+        let w = &svc.shows()[&FRIEREN].wishes;
+        (w.starred(&t), w.starred(&avc))
+    };
+    assert_eq!(on(), (true, false));
     svc.prefer_release(FRIEREN, "", "");
     assert_eq!(svc.shows()[&FRIEREN].wishes, Default::default());
+    assert_eq!(on(), (false, false));
+    // One from before kinds is on both, and comes off both.
+    svc.prefer_release(FRIEREN, "Erai-raws", "1080p");
+    assert_eq!(on(), (true, true));
+    svc.prefer_release(FRIEREN, "", "");
+    assert_eq!(on(), (false, false));
 }
 
 /// NekoBT files releases under the TVDB series; the episode is part of the name.

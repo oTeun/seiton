@@ -1430,7 +1430,7 @@ fn unless_zero(n: u32) -> String {
 
 /// The choices for "Quality", with the saved one when it is none of them.
 fn quality_choices(saved: &str) -> Vec<(String, SharedString)> {
-    let mut all = vec![(String::new(), "Highest".into())];
+    let mut all = vec![(String::new(), "Up to 1080p".into())];
     let usual = ["2160p", "1080p", "720p", "480p"];
     let other = (!saved.is_empty() && !usual.contains(&saved)).then_some(saved);
     let some = usual.into_iter().chain(other);
@@ -1553,7 +1553,7 @@ mod tests {
             let choices = quality_choices(saved).into_iter();
             choices.map(|(_, l)| l.to_string()).collect()
         };
-        let usual = ["Highest", "2160p", "1080p", "720p", "480p"];
+        let usual = ["Up to 1080p", "2160p", "1080p", "720p", "480p"];
         assert_eq!(labels(""), usual);
         assert_eq!(labels("720p"), usual);
         assert_eq!(labels("540p")[5], "540p");

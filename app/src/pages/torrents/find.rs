@@ -21,6 +21,7 @@ use gpui_base::input::{Input, InputEvent, InputState, MoveDown, MoveUp};
 use seiton_core::AnimeId;
 use seiton_torrent::download::{CandidateDownload, FileSelection};
 use seiton_torrent::magnet::TorrentFileEntry;
+use seiton_torrent::pick::labels;
 use seiton_torrent::search::{
     DownloadInfo, ProviderTorrent, SmartSearchOptions, TorrentPreview, download_info,
     format_episodes, provider_settings, should_look_for_batches,
@@ -44,7 +45,7 @@ use super::widgets::{
 use crate::episode_downloads::RowDownloadState;
 use crate::pages::quiet_label;
 use crate::pages::releases::{
-    PREFER_HINT, Release, release_seeds, release_size, row_state_label, star_button,
+    PREFER_HINT, can_star, release_facts, release_seeds, release_size, row_state_label, star_button,
 };
 use crate::state::AppState;
 
@@ -209,6 +210,8 @@ pub(super) struct FindDrawer {
     info: DownloadInfo,
     is_movie: bool,
     results: Vec<TorrentPreview>,
+    /// What tells each of `results` from the others of its group and quality.
+    labels: Vec<String>,
     results_scroll: ScrollHandle,
     /// Episode number requested by the current search (0 = batch / plain search).
     wanted_episode: u32,
@@ -421,6 +424,7 @@ impl TorrentsPage {
             is_movie,
             info,
             results: Vec::new(),
+            labels: Vec::new(),
             results_scroll: ScrollHandle::new(),
             wanted_episode: 0,
             inspected: HashSet::new(),
@@ -602,9 +606,13 @@ impl TorrentsPage {
         d.generation += 1;
         let generation = d.generation;
         let svc = self.state.read(cx).services.torrents.clone();
-        let task = gpui_tokio::Tokio::spawn(cx, async move { svc.search_torrents(req).await });
+        let task = gpui_tokio::Tokio::spawn(cx, async move {
+            let found = svc.search_torrents(req).await?;
+            let labels = labels(&found.torrents);
+            Ok::<_, String>((found, labels))
+        });
         cx.spawn(async move |this, cx| {
-            let r: Result<SearchResponse, String> = match task.await {
+            let r: Result<(SearchResponse, Vec<String>), String> = match task.await {
                 Ok(r) => r,
                 Err(e) => Err(e.to_string()),
             };
@@ -618,11 +626,12 @@ impl TorrentsPage {
                 d.loading = false;
                 let mut kick_inspect = false;
                 match r {
-                    Ok(resp) => {
+                    Ok((resp, labels)) => {
                         d.stale = resp.stale;
                         d.searched = resp.query;
                         d.broadened = resp.broadened;
                         d.results = resp.torrents;
+                        d.labels = labels;
                         kick_inspect = !d.results.is_empty();
                     }
                     Err(e) => {
@@ -1235,9 +1244,7 @@ fn results_well(
             .iter()
             .map(|p| {
                 let st = app.release_row_state(&p.torrent);
-                let pref =
-                    Release::of(&p.torrent).is_some_and(|r| app.is_preferred(d.media_id, &r));
-                (st, pref)
+                (st, app.is_starred(d.media_id, &p.torrent))
             })
             .collect()
     };
@@ -1250,7 +1257,7 @@ fn results_well(
         .flex()
         .flex_col()
         .children(d.results.iter().zip(row_info).enumerate().map(
-            |(i, (p, (dl_state, preferred)))| {
+            |(i, (p, (dl_state, starred)))| {
                 let on = dl_state.is_none() && selected_keys.contains(&selection_key(&p.torrent));
                 result_row(
                     theme,
@@ -1258,7 +1265,8 @@ fn results_well(
                     i,
                     p,
                     on,
-                    preferred,
+                    d.labels.get(i).cloned().unwrap_or_default(),
+                    starred,
                     p.all_in(on_disk),
                     reserve_confirmed,
                     dl_state.as_ref(),
@@ -1354,7 +1362,7 @@ fn search_status(theme: &Theme, d: &FindDrawer, provider_name: &str) -> AnyEleme
     }
 }
 
-/// One result: checkbox, star, name, group & quality, size, seeds and state (shared with the
+/// One result: checkbox, star, name, group, quality and what differs, size, seeds and state (shared with the
 /// Releases card). `have`: every episode in it is on disk already, so it is dimmed. `dl_state`:
 /// this release is already downloading, waiting, on hold, or failed — it shows its state and
 /// cannot be ticked.
@@ -1365,7 +1373,8 @@ fn result_row(
     i: usize,
     p: &TorrentPreview,
     on: bool,
-    preferred: bool,
+    label: String,
+    starred: bool,
     have: bool,
     reserve_confirmed: bool,
     dl_state: Option<&RowDownloadState>,
@@ -1375,15 +1384,16 @@ fn result_row(
     let pick = p.clone();
     let date = t.date.get(..10).unwrap_or(&t.date).to_string();
     let locked = dl_state.is_some();
-    let star = Release::of(t).map(|r| {
-        star_button(theme, preferred)
+    let star = can_star(t).then(|| {
+        let t = t.clone();
+        star_button(theme, starred)
             .size(px(28.0))
             .id(("find-star", i))
             .tooltip(text_tooltip(PREFER_HINT))
             .on_click(cx.listener(move |this, _, _, cx| {
                 cx.stop_propagation();
                 this.state
-                    .update(cx, |s, cx| s.toggle_preferred(media_id, &r, cx));
+                    .update(cx, |s, cx| s.toggle_star(media_id, &t, cx));
                 cx.notify();
             }))
     });
@@ -1397,19 +1407,20 @@ fn result_row(
     if !t.release_group.is_empty() {
         sub = sub.child(
             div()
+                .min_w_0()
+                .truncate()
                 .text_color(theme.text_muted)
-                .child(t.release_group.clone()),
+                .child(cut_text(t.release_group.clone())),
         );
     }
-    if !t.resolution.is_empty() {
+    sub = sub.children(release_facts(theme, t, label));
+    if let Some(date_label) = subtitle_date(has_meta, &date) {
         sub = sub.child(
             div()
+                .flex_none()
                 .text_color(theme.text_faint)
-                .child(t.resolution.clone()),
+                .child(date_label),
         );
-    }
-    if let Some(date_label) = subtitle_date(has_meta, &date) {
-        sub = sub.child(div().text_color(theme.text_faint).child(date_label));
     }
     let row = div()
         .id(ElementId::from(SharedString::from(format!("find-r-{i}"))))
@@ -1727,7 +1738,8 @@ fn files_box(theme: &Theme, f: &FilesView, cx: &mut Context<TorrentsPage>) -> gp
         caption(theme, SharedString::new_static("Loading files\u{2026}")).into_any_element()
     } else {
         match &f.files {
-            Err(e) => notice_chip(theme, true, e.clone()).into_any_element(),
+            // The link can be dead while the magnet works: it downloads all the same.
+            Err(_) => caption(theme, SharedString::new_static("No file list")).into_any_element(),
             Ok(files) => {
                 let total = files.len();
                 let kept = total - f.unchecked.len().min(total);

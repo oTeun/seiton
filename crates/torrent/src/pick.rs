@@ -65,7 +65,7 @@ impl Want {
 pub struct Wishes {
     /// Release groups, the first one first; empty = any.
     pub groups: Vec<String>,
-    /// "1080p"; empty = the highest there is.
+    /// "1080p"; empty = the best up to 1080p.
     pub quality: String,
     /// Words a release must not have in its name.
     pub never: Vec<String>,
@@ -121,10 +121,12 @@ impl Wishes {
         let version = ParsedRelease::parse(&t.name).release_version;
         let posted = t.item.pub_date.unwrap_or(0);
         let recent = posted > 0 && all.newest - posted <= SAME_TIME_SECS;
+        let above = resolution_height(&self.quality) == 0 && height > BEST_HEIGHT;
         Some(Rank {
+            within: !above,
             group: Reverse(group),
             clean: !self.avoid.iter().any(|w| has_word(&t.name, w)),
-            height,
+            height: i64::from(height) * if above { -1 } else { 1 },
             single,
             kind: self.kind.fits(&kind),
             latest: all.versions.get(&(own_group(t), height, kind)) <= Some(&version),
@@ -211,14 +213,21 @@ impl Fitting {
     }
 }
 
+/// Without a chosen quality nothing above this is taken while there is something else: a 2160p of
+/// a show is mostly an upscale, at many times the size.
+const BEST_HEIGHT: u32 = 1080;
+
 /// Uploads this close together are of the same broadcast or disc.
 const SAME_TIME_SECS: i64 = 30 * 86_400;
 
 #[derive(PartialEq, Eq, PartialOrd, Ord)]
 struct Rank {
+    /// Not above [`BEST_HEIGHT`] without being asked for: that goes last, whoever made it.
+    within: bool,
     group: Reverse<usize>,
     clean: bool,
-    height: u32,
+    /// Negative above [`BEST_HEIGHT`]: the lowest of those goes first.
+    height: i64,
     /// Not a double episode.
     single: bool,
     /// How much of the starred kind it has.
@@ -298,36 +307,45 @@ pub fn kind_of(name: &str) -> Kind {
     }
 }
 
-/// What tells `t` from the other releases of its group and quality in `all`: "HEVC", "NF",
+/// What tells each release of `all` from the others of its group and quality: "HEVC", "NF",
 /// "v2", or nothing when it is the only one.
-pub fn label(t: &TorrentPreview, all: &[TorrentPreview]) -> String {
-    let same = |t: &ProviderTorrent| {
-        (
-            group_of(t).to_lowercase(),
-            resolution_height(&quality_of(t)),
-        )
-    };
-    let version = |t: &ProviderTorrent| ParsedRelease::parse(&t.name).release_version;
-    let t = &t.torrent;
-    let (own, kind, v) = (same(t), kind_of(&t.name), version(t));
-    let others: Vec<(Kind, u32)> = all
+pub fn labels(all: &[TorrentPreview]) -> Vec<String> {
+    struct Facts {
+        group: String,
+        height: u32,
+        kind: Kind,
+        version: u32,
+    }
+    let facts: Vec<Facts> = all
         .iter()
-        .map(|o| &o.torrent)
-        .filter(|o| same(o) == own)
-        .map(|o| (kind_of(&o.name), version(o)))
+        .map(|TorrentPreview { torrent: t, .. }| Facts {
+            group: group_of(t).to_lowercase(),
+            height: resolution_height(&quality_of(t)),
+            kind: kind_of(&t.name),
+            version: ParsedRelease::parse(&t.name).release_version,
+        })
         .collect();
-    let mut parts = Vec::new();
-    if others.iter().any(|(k, _)| k.codec != kind.codec) {
-        parts.push(kind.codec);
-    }
-    if others.iter().any(|(k, _)| k.source != kind.source) {
-        parts.push(kind.source);
-    }
-    if v > 1 && others.iter().any(|(_, o)| *o != v) {
-        parts.push(format!("v{v}"));
-    }
-    parts.retain(|p| !p.is_empty());
-    parts.join(" \u{b7} ")
+    let label = |own: &Facts| {
+        let differs = |f: fn(&Facts, &Facts) -> bool| {
+            facts
+                .iter()
+                .filter(|o| (&o.group, o.height) == (&own.group, own.height))
+                .any(|o| f(own, o))
+        };
+        let mut parts = Vec::new();
+        if differs(|a, b| a.kind.codec != b.kind.codec) {
+            parts.push(own.kind.codec.clone());
+        }
+        if differs(|a, b| a.kind.source != b.kind.source) {
+            parts.push(own.kind.source.clone());
+        }
+        if own.version > 1 && differs(|a, b| a.version != b.version) {
+            parts.push(format!("v{}", own.version));
+        }
+        parts.retain(|p| !p.is_empty());
+        parts.join(" \u{b7} ")
+    };
+    facts.iter().map(label).collect()
 }
 
 /// A film is searched for from its cinema date: what is out then was filmed there.
@@ -450,7 +468,8 @@ mod tests {
             Pick::Take(0)
         );
         assert_eq!(best(wishes(&["SubsPlease"], "720p", &[])), Pick::Take(1));
-        assert_eq!(best(wishes(&[], "", &[])), Pick::Take(4));
+        assert_eq!(best(wishes(&[], "", &[])), Pick::Take(0));
+        assert_eq!(best(wishes(&[], "2160p", &[])), Pick::Take(4));
         assert_eq!(best(wishes(&[], "1080p", &["Erai-raws"])), Pick::Take(3));
     }
 
@@ -458,6 +477,36 @@ mod tests {
     fn order(found: Vec<TorrentPreview>, w: &Wishes) -> Vec<String> {
         let list = best_first(found, Want::Episode(5), w);
         list.into_iter().map(|t| t.torrent.name).collect()
+    }
+
+    #[test]
+    fn no_quality_is_the_best_up_to_1080p() {
+        let one = Some((5, 5));
+        let list = || {
+            vec![
+                release("[A] Show - 05 [4320p]", one, 9000),
+                release("[A] Show - 05 [2160p]", one, 8000),
+                release("[B] Show - 05 [480p]", one, 700),
+                release("[B] Show - 05 [720p]", one, 60),
+                release("[B] Show - 05", one, 99),
+                release("[B] Show - 05 [1080p]", one, 5),
+            ]
+        };
+        let heights = |w: &Wishes| -> Vec<u32> {
+            let names = order(list(), w);
+            let height = |n: String| resolution_height(&ParsedRelease::parse(&n).video_resolution);
+            names.into_iter().map(height).collect()
+        };
+        assert_eq!(heights(&Wishes::default()), [1080, 720, 480, 0, 2160, 4320]);
+        // Nor from a group that is wanted more, until it is all there is.
+        let w = wishes(&["A", "B"], "", &[]);
+        assert_eq!(heights(&w), [1080, 720, 480, 0, 2160, 4320]);
+        assert_eq!(pick(&list(), Want::Episode(5), &w), Pick::Take(5));
+        assert_eq!(pick(&list()[..2], Want::Episode(5), &w), Pick::Take(1));
+        // A chosen quality is taken as it is.
+        let w = wishes(&[], "2160p", &[]);
+        assert_eq!(pick(&list(), Want::Episode(5), &w), Pick::Take(1));
+        assert_eq!(pick(&list()[..1], Want::Episode(5), &w), Pick::Choose);
     }
 
     /// A newer version is better than the older one of its own group, and says nothing about
@@ -637,9 +686,8 @@ mod tests {
         .iter()
         .map(|n| release(n, one, 1))
         .collect();
-        let labels: Vec<String> = list.iter().map(|t| label(t, &list)).collect();
         assert_eq!(
-            labels,
+            labels(&list),
             [
                 "H.264",
                 "HEVC",

@@ -249,7 +249,7 @@ impl TorrentService {
         let wanted = req.options.episode_number;
         let (match_media, ep_data) = analyzer_media(self.inner.db.store(), Some(anime.id));
         let names = Names::of(media);
-        torrents
+        let mut found: Vec<TorrentPreview> = torrents
             .into_iter()
             .map(|mut t| {
                 let parsed = crate::model::ParsedRelease::parse(&t.name);
@@ -311,7 +311,10 @@ impl TorrentService {
                 }
                 p
             })
-            .collect()
+            .collect();
+        // Another season is often the better seeded one.
+        found.sort_by_key(|p| p.torrent.other);
+        found
     }
 
     /// Inspect a `.torrent` file list (checking the SQLite cache by info hash first) and resolve

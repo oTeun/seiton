@@ -1,6 +1,6 @@
-//! The releases of one episode (#438), in a card below its button: the star keeps a release
-//! group and quality for the show, the arrow downloads. On the Schedule it also has the show's
-//! automatic downloads switch.
+//! The releases of one episode (#438), in a card below its button: the star keeps the group,
+//! quality and kind of a release for the show, the arrow downloads. On the Schedule it also has
+//! the show's automatic downloads switch.
 //!
 //! The [`Shell`] draws the card, so it can open from the Schedule, the anime page and a menu.
 
@@ -17,8 +17,7 @@ use seiton_core::{Anime, AnimeId, MediaFormat};
 use seiton_matching::ParsedData;
 use seiton_torrent::DownloadResult;
 use seiton_torrent::download::{DownloadRequest, same_release};
-use seiton_torrent::follow::Show;
-use seiton_torrent::pick::Want;
+use seiton_torrent::pick::{Want, labels};
 use seiton_torrent::search::{ProviderTorrent, TorrentPreview};
 use seiton_ui::button::{icon_button, icon_button_inline};
 use seiton_ui::cut_text::cut_text;
@@ -35,7 +34,8 @@ use crate::episode_downloads::RowDownloadState;
 use crate::shell::Shell;
 use crate::state::AppState;
 
-const CARD_W: f32 = 344.0;
+/// Wide enough for a group name with its quality and what differs ("H.264 · NF").
+const CARD_W: f32 = 400.0;
 const ROW_H: f32 = 36.0;
 /// Rows in view before the list scrolls.
 const ROWS: f32 = 6.0;
@@ -109,15 +109,16 @@ pub(crate) fn release_seeds(
         .child(release_size(theme, count))
 }
 
-/// Release group (or fallback title) with quality beside it, shared by the Releases card and
-/// Find torrents.
-pub(crate) fn release_group_quality(
+/// Release group (or its whole name without one) with the quality and what differs from the
+/// others beside it. The group gives way when it does not fit.
+fn release_name(
     theme: &Theme,
     id: impl Into<gpui::ElementId>,
-    group: String,
-    quality: String,
-    url: String,
+    t: &ProviderTorrent,
+    label: String,
 ) -> Div {
+    let group = t.release_group.trim();
+    let name = if group.is_empty() { &t.name } else { group };
     div()
         .flex_1()
         .min_w_0()
@@ -125,15 +126,28 @@ pub(crate) fn release_group_quality(
         .flex_row()
         .items_baseline()
         .gap(px(layout::SPACE_XS_SM))
-        .child(web_link(id, group, url))
-        .when(!quality.is_empty(), |el| {
-            el.child(
-                div()
-                    .flex_none()
-                    .text_size(ui_size(layout::TEXT_SMALL))
-                    .text_color(theme.text_faint)
-                    .child(quality),
-            )
+        .child(web_link(id, name.to_string(), t.link.clone()))
+        .children(release_facts(theme, t, label))
+}
+
+/// The quality of a release and what tells it from the others of its group (`pick::labels`),
+/// shared by the Releases card and Find torrents.
+pub(crate) fn release_facts(
+    theme: &Theme,
+    t: &ProviderTorrent,
+    label: String,
+) -> impl Iterator<Item = Div> + use<> {
+    let color = theme.text_faint;
+    [t.resolution.trim().to_string(), label]
+        .into_iter()
+        .filter(|s| !s.is_empty())
+        .map(move |s| {
+            div()
+                .flex_none()
+                .whitespace_nowrap()
+                .text_size(ui_size(layout::TEXT_SMALL))
+                .text_color(color)
+                .child(s)
         })
 }
 
@@ -169,52 +183,29 @@ pub(super) fn episode_label(anime: Option<&Anime>, n: u32, last: Option<u32>) ->
     }
 }
 
-/// The group and quality of a release, which the star keeps for a show.
-#[derive(Clone, Debug, PartialEq)]
-pub(crate) struct Release {
-    pub(crate) group: String,
-    pub(crate) quality: String,
-}
-
-impl Release {
-    /// `None`: nobody put their name on it.
-    pub fn of(t: &ProviderTorrent) -> Option<Self> {
-        let group = t.release_group.trim();
-        (!group.is_empty()).then(|| Self {
-            group: group.into(),
-            quality: t.resolution.trim().into(),
-        })
-    }
-
-    fn is_wish_of(&self, show: &Show) -> bool {
-        let w = &show.wishes;
-        matches!(&w.groups[..], [g] if g.eq_ignore_ascii_case(&self.group))
-            && w.quality.eq_ignore_ascii_case(&self.quality)
-    }
-}
-
 impl AppState {
-    /// Whether this is the group and quality the show takes.
-    pub(super) fn is_preferred(&self, id: AnimeId, release: &Release) -> bool {
+    /// Whether the show takes releases like this one: the star is on.
+    pub(super) fn is_starred(&self, id: AnimeId, t: &ProviderTorrent) -> bool {
         let show = self.torrent.shows.get(&id);
-        show.is_some_and(|s| release.is_wish_of(s))
+        show.is_some_and(|s| s.wishes.starred(t))
     }
 
-    /// The star: take this group and quality for the show from now on, or no longer.
-    pub(super) fn toggle_preferred(
-        &mut self,
-        id: AnimeId,
-        release: &Release,
-        cx: &mut Context<Self>,
-    ) {
-        let (group, quality) = if self.is_preferred(id, release) {
-            ("", "")
+    /// A click on the star: take the group, quality and kind of this release for the show from
+    /// now on, or no longer.
+    pub(super) fn toggle_star(&mut self, id: AnimeId, t: &ProviderTorrent, cx: &mut Context<Self>) {
+        let torrents = &self.services.torrents;
+        if self.is_starred(id, t) {
+            torrents.prefer_release(id, "", "");
         } else {
-            (release.group.as_str(), release.quality.as_str())
-        };
-        self.services.torrents.prefer_release(id, group, quality);
+            torrents.prefer_like(id, t);
+        }
         self.show_changed(cx);
     }
+}
+
+/// Whether a release can have the star: not when nobody put their name on it.
+pub(crate) fn can_star(t: &ProviderTorrent) -> bool {
+    !t.release_group.trim().is_empty()
 }
 
 /// The star button, filled while the release is preferred.
@@ -265,8 +256,74 @@ fn card_position(at: Bounds<Pixels>, window_w: Pixels) -> Point<Pixels> {
 
 enum Found {
     Searching,
-    Releases(Vec<TorrentPreview>),
+    Releases(Rows),
     Failed(SharedString),
+}
+
+/// The releases in the card, with what tells them apart.
+#[derive(Default)]
+struct Rows {
+    list: Vec<TorrentPreview>,
+    /// The release that is downloading, when it is not in `list`.
+    job: Option<Box<TorrentPreview>>,
+    /// Of `list`, then of `job`.
+    labels: Vec<String>,
+}
+
+impl Rows {
+    fn new(list: Vec<TorrentPreview>, job: Option<&DownloadRequest>) -> Self {
+        let job = job
+            .filter(|job| !list.iter().any(|t| is_job(job, &t.torrent)))
+            .map(job_release);
+        let mut all = list;
+        let shown = all.len();
+        all.extend(job);
+        let labels = labels(&all);
+        let job = (all.len() > shown)
+            .then(|| all.pop())
+            .flatten()
+            .map(Box::new);
+        Rows {
+            list: all,
+            job,
+            labels,
+        }
+    }
+
+    fn label(&self, ix: usize) -> String {
+        self.labels.get(ix).cloned().unwrap_or_default()
+    }
+}
+
+/// Whether `t` is what `job` downloads.
+fn is_job(job: &DownloadRequest, t: &ProviderTorrent) -> bool {
+    let hash = crate::episode_downloads::provider_torrent_hash(t);
+    same_release(
+        job.effective_hash().as_deref(),
+        &job.link,
+        hash.as_deref(),
+        &t.item.link,
+    )
+}
+
+/// A download as a release, as far as its name says.
+fn job_release(job: &DownloadRequest) -> TorrentPreview {
+    let quality = match seiton_matching::extract_resolution_int(&job.title) {
+        0 => String::new(),
+        h => format!("{h}p"),
+    };
+    TorrentPreview {
+        torrent: ProviderTorrent {
+            name: job.title.clone(),
+            release_group: ParsedData::parse(&job.title).release_group.trim().into(),
+            resolution: quality,
+            link: job.info_link.clone().unwrap_or_default(),
+            ..Default::default()
+        },
+        episode: None,
+        range: None,
+        episodes: Vec::new(),
+    }
 }
 
 /// What the card asks of the [`Shell`].
@@ -298,6 +355,7 @@ impl Releases {
             let version = state.read(cx).torrent.version;
             if std::mem::replace(&mut this.torrents_seen, version) != version {
                 state.update(cx, |s, cx| s.poll_transfers(cx));
+                this.follow_job(cx);
                 cx.notify();
             }
         })
@@ -309,7 +367,7 @@ impl Releases {
             of,
             title,
             at,
-            found: Found::Releases(Vec::new()),
+            found: Found::Releases(Rows::default()),
             torrents_seen,
         };
         if this.of.aired {
@@ -337,7 +395,10 @@ impl Releases {
             let result = task.await;
             let _ = this.update(cx, |this, cx| {
                 this.found = match result {
-                    Ok(Ok(list)) => Found::Releases(list),
+                    Ok(Ok(list)) => {
+                        let job = this.active(cx).map(|(job, _)| job);
+                        Found::Releases(Rows::new(list, job.as_ref()))
+                    }
                     Ok(Err(e)) => Found::Failed(e.into()),
                     Err(e) => Found::Failed(e.to_string().into()),
                 };
@@ -345,6 +406,30 @@ impl Releases {
             });
         })
         .detach();
+    }
+
+    /// The unfinished download of what the card is about.
+    fn active(&self, cx: &App) -> Option<(DownloadRequest, RowDownloadState)> {
+        let (first, last) = (self.of.n, self.of.last.unwrap_or(self.of.n));
+        let state = self.state.read(cx);
+        let active = state.replaceable_download_for(self.of.id, first, last);
+        active.map(|(job, st)| (job.clone(), st))
+    }
+
+    /// Another download than when the list came needs a row and labels of its own.
+    fn follow_job(&mut self, cx: &App) {
+        let job = self.active(cx).map(|(job, _)| job);
+        let Found::Releases(rows) = &mut self.found else {
+            return;
+        };
+        let title = |job: &DownloadRequest| {
+            let listed = rows.list.iter().any(|t| is_job(job, &t.torrent));
+            (!listed).then(|| job.title.clone())
+        };
+        let shown = rows.job.as_ref().map(|t| &t.torrent.name);
+        if job.as_ref().and_then(title).as_ref() != shown {
+            *rows = Rows::new(std::mem::take(&mut rows.list), job.as_ref());
+        }
     }
 
     fn download(&mut self, t: &TorrentPreview, allow_replace: bool, cx: &mut Context<Self>) {
@@ -427,33 +512,39 @@ impl Releases {
             })
     }
 
+    /// The star of a row, or its place when it cannot have one.
+    fn star(
+        &self,
+        id: impl Into<gpui::ElementId>,
+        theme: &Theme,
+        t: &ProviderTorrent,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let show = self.of.id;
+        let star = can_star(t).then(|| {
+            let t = t.clone();
+            star_button(theme, self.state.read(cx).is_starred(show, &t))
+                .size(px(BUTTON))
+                .id(id)
+                .tooltip(text_tooltip(PREFER_HINT))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.state.update(cx, |s, cx| s.toggle_star(show, &t, cx));
+                }))
+        });
+        div().flex_none().size(px(BUTTON)).children(star)
+    }
+
+    #[allow(clippy::too_many_arguments)]
     fn row(
         &self,
         theme: &Theme,
         ix: usize,
         t: &TorrentPreview,
+        label: String,
         active_state: Option<&RowDownloadState>,
         has_active: bool,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let id = self.of.id;
-        let release = Release::of(&t.torrent);
-        let star = release.as_ref().map(|r| {
-            let r = r.clone();
-            star_button(theme, self.state.read(cx).is_preferred(id, &r))
-                .size(px(BUTTON))
-                .id(("release-star", ix))
-                .tooltip(text_tooltip(PREFER_HINT))
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.state
-                        .update(cx, |s, cx| s.toggle_preferred(id, &r, cx));
-                }))
-        });
-        let name = match release {
-            Some(r) => r.group,
-            None => t.torrent.name.clone(),
-        };
-        let page = t.torrent.link.clone();
         let picked = t.clone();
         let trailing: AnyElement = if let Some(st) = active_state {
             row_state_label(theme, st).into_any_element()
@@ -483,15 +574,11 @@ impl Releases {
             .pl(px(layout::SPACE_SM))
             .pr(px(layout::SPACE_SM_MD))
             .hover(|s| s.bg(wash(wash_level::HOVER)))
-            .child(div().flex_none().size(px(BUTTON)).children(star))
-            .child(release_group_quality(
-                theme,
-                ("release-page", ix),
-                name,
-                t.torrent.resolution.clone(),
-                page,
-            ))
-            .child(release_size(theme, t.torrent.formatted_size.clone()))
+            .child(self.star(("release-star", ix), theme, &t.torrent, cx))
+            .child(release_name(theme, ("release-page", ix), &t.torrent, label))
+            .child(
+                release_size(theme, t.torrent.formatted_size.clone()).pl(px(layout::SPACE_XS_SM)),
+            )
             .child(release_seeds(
                 theme,
                 ("release-seeds", ix),
@@ -510,42 +597,15 @@ impl Releases {
             .into_any_element()
     }
 
-    /// Synthesised first row for the currently downloading release when it is not among the
-    /// search results.
+    /// First row for the release that is downloading, when it is not among the search results.
     fn active_job_row(
         &self,
         theme: &Theme,
-        job: &DownloadRequest,
+        t: &ProviderTorrent,
+        label: String,
         st: &RowDownloadState,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let id = self.of.id;
-        let parsed = ParsedData::parse(&job.title);
-        let group = parsed.release_group.trim().to_string();
-        let quality = match seiton_matching::extract_resolution_int(&job.title) {
-            0 => String::new(),
-            h => format!("{h}p"),
-        };
-        let release = (!group.is_empty()).then(|| Release {
-            group: group.clone(),
-            quality: quality.clone(),
-        });
-        let star = release.as_ref().map(|r| {
-            let r = r.clone();
-            star_button(theme, self.state.read(cx).is_preferred(id, &r))
-                .size(px(BUTTON))
-                .id("release-active-star")
-                .tooltip(text_tooltip(PREFER_HINT))
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.state
-                        .update(cx, |s, cx| s.toggle_preferred(id, &r, cx));
-                }))
-        });
-        let name = if group.is_empty() {
-            job.title.clone()
-        } else {
-            group
-        };
         div()
             .flex_none()
             .h(px(ROW_H))
@@ -556,14 +616,8 @@ impl Releases {
             .pl(px(layout::SPACE_SM))
             .pr(px(layout::SPACE_SM_MD))
             .hover(|s| s.bg(wash(wash_level::HOVER)))
-            .child(div().flex_none().size(px(BUTTON)).children(star))
-            .child(release_group_quality(
-                theme,
-                "release-active-page",
-                name,
-                quality,
-                job.info_link.clone().unwrap_or_default(),
-            ))
+            .child(self.star("release-active-star", theme, t, cx))
+            .child(release_name(theme, "release-active-page", t, label))
             .child(
                 div()
                     .flex_none()
@@ -600,44 +654,23 @@ impl Releases {
                     .child(cut_text(e.clone()))
                     .into_any_element(),
             ),
-            Found::Releases(list) => {
-                let active = self
-                    .state
-                    .read(cx)
-                    .replaceable_download_for(
-                        self.of.id,
-                        self.of.n,
-                        self.of.last.unwrap_or(self.of.n),
-                    )
-                    .map(|(d, st)| (d.clone(), st));
-                if list.is_empty() && active.is_none() {
+            Found::Releases(found) => {
+                let active = self.active(cx);
+                if found.list.is_empty() && active.is_none() {
                     return line("No releases".into_any_element());
                 }
-                let matches_active = |job: &DownloadRequest, t: &TorrentPreview| {
-                    let t_hash = crate::episode_downloads::provider_torrent_hash(&t.torrent);
-                    same_release(
-                        job.effective_hash().as_deref(),
-                        &job.link,
-                        t_hash.as_deref(),
-                        &t.torrent.item.link,
-                    )
-                };
-                let in_results = active
-                    .as_ref()
-                    .is_some_and(|(job, _)| list.iter().any(|t| matches_active(job, t)));
-                let has_active = active.is_some();
-                let mut rows: Vec<AnyElement> = Vec::with_capacity(list.len() + 1);
-                if let Some((job, st)) = active.as_ref()
-                    && !in_results
-                {
-                    rows.push(self.active_job_row(theme, job, st, cx));
+                let mut rows: Vec<AnyElement> = Vec::with_capacity(found.list.len() + 1);
+                if let Some(((_, st), t)) = active.as_ref().zip(found.job.as_ref()) {
+                    let label = found.label(found.list.len());
+                    rows.push(self.active_job_row(theme, &t.torrent, label, st, cx));
                 }
-                for (ix, t) in list.iter().enumerate() {
+                for (ix, t) in found.list.iter().enumerate() {
                     let row_state = active
                         .as_ref()
-                        .filter(|(job, _)| matches_active(job, t))
+                        .filter(|(job, _)| is_job(job, &t.torrent))
                         .map(|(_, st)| st);
-                    rows.push(self.row(theme, ix, t, row_state, has_active, cx));
+                    let label = found.label(ix);
+                    rows.push(self.row(theme, ix, t, label, row_state, active.is_some(), cx));
                 }
                 div()
                     .id("releases-list")
@@ -760,10 +793,10 @@ mod tests {
             origin: point(px(x), px(200.0)),
             size: gpui::size(px(120.0), px(32.0)),
         };
-        // Right-aligned under the button: 600 + 120 - 344 = 376, y = 200 + 32 + 6 = 238.
+        // Right-aligned under the button: 600 + 120 - 400 = 320, y = 200 + 32 + 6 = 238.
         assert_eq!(
             card_position(btn(600.0), px(1320.0)),
-            point(px(376.0), px(238.0))
+            point(px(320.0), px(238.0))
         );
         // Near left edge: clamped to 8 px margin.
         assert_eq!(
@@ -799,19 +832,45 @@ mod tests {
         assert!(!in_view(Bounds::default(), view));
     }
 
+    fn release(name: &str, hash: u32) -> TorrentPreview {
+        let mut t = job_release(&DownloadRequest {
+            title: name.into(),
+            ..Default::default()
+        });
+        t.torrent.info_hash = format!("{hash:040x}");
+        t
+    }
+
+    /// The release that downloads is compared with the others, also when the search did not
+    /// find it.
     #[test]
-    fn the_star_is_the_group_and_the_quality() {
-        let release = |group: &str, quality: &str| Release {
-            group: group.into(),
-            quality: quality.into(),
+    fn the_download_is_told_apart_from_the_list() {
+        let avc = "[Erai-raws] Show - 05 [1080p CR WEB-DL AVC AAC]";
+        let hevc = "[Erai-raws] Show - 05 [1080p CR WEBRip HEVC AAC]";
+        let list = || vec![release(avc, 1), release("[A] Show - 05 (1080p)", 2)];
+        let job = |title: &str, hash: u32| DownloadRequest {
+            title: title.into(),
+            info_hash: Some(format!("{hash:040x}")),
+            ..Default::default()
         };
-        let mut show = Show::default();
-        assert!(!release("Judas", "1080p").is_wish_of(&show));
-        show.wishes.groups = vec!["judas".into()];
-        show.wishes.quality = "1080p".into();
-        assert!(release("Judas", "1080p").is_wish_of(&show));
-        assert!(!release("Judas", "720p").is_wish_of(&show));
-        show.wishes.groups.push("Ember".into());
-        assert!(!release("Judas", "1080p").is_wish_of(&show));
+        assert_eq!(Rows::new(list(), None).labels, ["", ""]);
+        let rows = Rows::new(list(), Some(&job(hevc, 3)));
+        assert_eq!((rows.list.len(), rows.labels.len()), (2, 3));
+        assert_eq!(rows.labels, ["H.264", "", "HEVC"]);
+        let t = &rows.job.unwrap().torrent;
+        assert_eq!(
+            (t.release_group.as_str(), t.resolution.as_str()),
+            ("Erai-raws", "1080p")
+        );
+        // It is one of the list.
+        let rows = Rows::new(list(), Some(&job(avc, 1)));
+        assert!(rows.job.is_none());
+        assert_eq!(rows.labels, ["", ""]);
+    }
+
+    #[test]
+    fn only_a_release_with_a_group_has_a_star() {
+        assert!(can_star(&release("[A] Show - 05 (1080p)", 1).torrent));
+        assert!(!can_star(&release("Show 05", 1).torrent));
     }
 }

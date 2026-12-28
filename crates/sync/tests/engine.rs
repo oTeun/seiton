@@ -1285,6 +1285,31 @@ async fn a_refetch_without_stills_keeps_the_cached_ones() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn a_refetch_that_is_not_found_keeps_the_cached_mapping() {
+    // #376: AniZip answering "not found" for a stale mapping must not wipe its titles and stills.
+    let h = Harness::new(SyncConfig::default());
+    let cached = serde_json::json!({
+        "episodeCount": 12,
+        "episodes": {"1": {"episodeNumber": 1, "absoluteEpisodeNumber": 13, "title": {"en": "Start"}}}
+    });
+    h.store.mapping_put(AnimeId(404), &cached, 0).unwrap();
+    let m = h.svc.mapping(AnimeId(404)).await.unwrap().unwrap();
+    assert_eq!(
+        h.mapping.calls.load(Ordering::SeqCst),
+        1,
+        "the old copy was stale"
+    );
+    assert_eq!(m.episode(1).unwrap().best_title(), Some("Start"));
+    assert_eq!(m.offset(), 12);
+    // The cache still holds the old mapping, with a renewed fetch time: no refetch right away.
+    let stored = h.store.mapping_get(AnimeId(404)).unwrap().unwrap();
+    assert_eq!(stored.data, cached);
+    assert_eq!(stored.fetched_at, T0);
+    assert_eq!(h.svc.mapping(AnimeId(404)).await.unwrap(), Some(m));
+    assert_eq!(h.mapping.calls.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test(start_paused = true)]
 async fn airing_mappings_refresh_within_the_week() {
     // #177: a weekly show's mapping must not wait 7 days for the newest episode.
     let h = Harness::new(SyncConfig::default());

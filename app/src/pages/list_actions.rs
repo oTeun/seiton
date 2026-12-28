@@ -23,7 +23,7 @@ use seiton_ui::menu::{
     menu_separator, popover_card, submenu,
 };
 use seiton_ui::motion::{Phase, overlay};
-use seiton_ui::score::score_text;
+use seiton_ui::score::{SCORE_TYPED, score_field, score_text};
 use seiton_ui::theme::Theme;
 
 use super::anime_item::{Collections, ItemHost as _};
@@ -392,10 +392,20 @@ impl Shell {
 
     /// The pointer moved over the menu card at `level`: a submenu row opens its submenu, another
     /// row closes the open one, unless the pointer is crossing it on its way there.
-    fn menu_pointer(&mut self, level: usize, at: Point<Pixels>, cx: &mut Context<Self>) {
+    fn menu_pointer(
+        &mut self,
+        level: usize,
+        at: Point<Pixels>,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
         let cards = &mut self.pages.list.cards;
         let over = cards.over.take();
         cards.settle = None;
+        // A nudge of the mouse must not close the submenu a score is being typed in.
+        if seiton_ui::focus::in_scope(SCORE_TYPED, window) {
+            return;
+        }
         let open = cards.open.get(level).copied();
         if open.is_some() && open != over && heading_to(cards.aim, at, cards.at[level + 1].get()) {
             cards.settle = Some(cx.spawn(async move |this, cx| {
@@ -610,8 +620,8 @@ impl Shell {
     /// An empty menu card at `level`. Left closes a submenu.
     pub(crate) fn menu_card(&self, theme: &Theme, level: usize, cx: &mut Context<Self>) -> Div {
         popover_card(theme)
-            .on_mouse_move(cx.listener(move |this, ev: &MouseMoveEvent, _, cx| {
-                this.menu_pointer(level, ev.position, cx);
+            .on_mouse_move(cx.listener(move |this, ev: &MouseMoveEvent, window, cx| {
+                this.menu_pointer(level, ev.position, window, cx);
             }))
             .when(level > 0, |el| {
                 el.on_key_down(cx.listener(move |this, ev: &KeyDownEvent, _, cx| {
@@ -693,6 +703,15 @@ impl Shell {
             }
             MenuSub::Score => {
                 let current = state.row(anime).map(|r| r.entry.score);
+                let field = score_field(
+                    ("menu-score-field", anime.0 as usize),
+                    state.score_format(),
+                    cx.listener(move |this, v: &u8, _, cx| {
+                        this.menu = None;
+                        this.state.update(cx, |s, cx| s.set_score(anime, *v, cx));
+                        cx.notify();
+                    }),
+                );
                 let list = menu_list("single-score-list").children(
                     state
                         .score_format()
@@ -725,7 +744,7 @@ impl Shell {
                                 }))
                         }),
                 );
-                card = card.child(list);
+                card = card.children(field).child(list);
             }
             MenuSub::Search => {
                 let found = state
@@ -859,6 +878,15 @@ impl Shell {
             }
             MenuSub::BatchScore => {
                 let common = common_value(rows.iter().map(|r| r.entry.score));
+                let typed = ids.clone();
+                let field = score_field(
+                    ("batch-score-field", anime.0 as usize),
+                    state.score_format(),
+                    cx.listener(move |this, v: &u8, _, cx| {
+                        this.batch(typed.clone(), BatchEdit::Score(*v), cx);
+                        cx.notify();
+                    }),
+                );
                 // Scroll long score scales inside the submenu (#348).
                 let list = menu_list("batch-score-list").children(
                     state
@@ -885,7 +913,7 @@ impl Shell {
                                 }))
                         }),
                 );
-                card = card.child(list);
+                card = card.children(field).child(list);
             }
             MenuSub::BatchStatus => {
                 let common = common_value(rows.iter().map(|r| r.entry.status.group()));

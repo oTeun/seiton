@@ -108,6 +108,7 @@ jobs:
     runs-on: windows-2025
     env:
       VERSION: ${{ needs.version.outputs.version }}
+      CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER: lld-link
     steps:
       # Hosted Windows images default to autocrlf=true; check the same LF sources as Linux.
       - run: git config --global core.autocrlf false
@@ -116,8 +117,11 @@ jobs:
           persist-credentials: false
       # Installs the toolchain pinned in rust-toolchain.toml (with rustfmt and clippy).
       - run: rustup toolchain install
-      # Its own cache, separate from the release build's (#230).
+      # Shares ci.yml's warm Windows check cache (#439) instead of cold-building separately.
       - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: windows-check
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
       # Same stamp as the builds, so the tests see the version that ships (test build tag).
       - name: Stamp version
@@ -130,7 +134,9 @@ jobs:
       - name: clippy
         run: cargo clippy --workspace --all-targets -- -D warnings
       - name: test
-        run: cargo test --workspace
+        run: cargo test --workspace --exclude seiton-torrent
+      - name: test (seiton-torrent)
+        run: cargo test -p seiton-torrent -- --test-threads=16
 
   build:
     name: Windows installer + portable zip
@@ -140,6 +146,7 @@ jobs:
     runs-on: windows-2025
     env:
       VERSION: ${{ needs.version.outputs.version }}
+      CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER: lld-link
     steps:
       # Hosted Windows images default to autocrlf=true; build the same LF sources as Linux.
       - run: git config --global core.autocrlf false
@@ -148,9 +155,12 @@ jobs:
           persist-credentials: false
       # Installs the toolchain pinned in rust-toolchain.toml.
       - run: rustup toolchain install
-      # Restores the release build's dependencies (#230). It skips the workspace crates, so the
-      # one that embeds the AniList client secret is never cached.
+      # Restores the release build's dependencies (#230). Only main writes so prerelease
+      # branches do not blow past the 10 GB cache cap and evict main's cache (#439).
       - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: windows-release
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
       # Stamp the version into the binary (About page, update check).
       - name: Stamp version
@@ -336,6 +346,9 @@ jobs:
           persist-credentials: false
       - run: rustup toolchain install
       - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: linux-release
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Install build tools and gpui system dependencies
         run: |
           sudo apt-get update
@@ -420,6 +433,9 @@ jobs:
           persist-credentials: false
       - run: rustup toolchain install
       - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: macos-release
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Stamp version
         run: perl -pi -e 's/^version = ".*"/version = "$ENV{VERSION}"/' Cargo.toml
       - run: cargo build --release -p seiton

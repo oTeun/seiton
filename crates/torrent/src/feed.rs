@@ -22,10 +22,9 @@ pub enum FeedError {
     HtmlResponse,
 }
 
-/// AnimeTosho's RSS 2.0 feed. `feed.animetosho.org` no longer exists (its authoritative DNS
-/// answers NXDOMAIN since AnimeTosho shut its storage/feed server in October 2026); the main
-/// host still serves the same feed (#5).
-pub const ANIMETOSHO_FEED: &str = "https://animetosho.org/feed/rss2";
+/// The RSS 2.0 feed of animetosho.net, which took over from animetosho.org: that one stopped
+/// getting releases in May 2026 and later answered `403 Feed disabled` (#453).
+pub const ANIMETOSHO_FEED: &str = "https://feed.animetosho.net/rss2";
 
 /// NekoBT's Torznab feed: the newest releases, or a search with `&q=`. 100 items is the most
 /// it returns (`t=caps`).
@@ -33,9 +32,8 @@ pub const NEKOBT_FEED: &str = "https://nekobt.to/api/torznab/api?t=search&limit=
 
 /// Presets that ship disabled: left out of the Torrents page source dropdown unless they are
 /// the current Discovery source, but still selectable in Settings > Torrents and
-/// searchable from Find torrents. Checked live on 2026-10-14 (#5): AnimeTosho froze
-/// on 2026-05-09 (no new releases, archive search only) and AniDex answers 502.
-pub const DISABLED_PRESETS: &[&str] = &["animetosho", "anidex"];
+/// searchable from Find torrents. AniDex answered 502 on 2026-10-14 (#5).
+pub const DISABLED_PRESETS: &[&str] = &["anidex"];
 
 /// Preset table (U-1, maintained in one place). Checked live by `tests/feeds_alive.rs`.
 pub fn builtin_sources() -> Vec<FeedSource> {
@@ -68,10 +66,11 @@ pub fn builtin_sources() -> Vec<FeedSource> {
         ),
         s(
             "animetosho",
-            "AnimeTosho (archive)",
+            "AnimeTosho",
             SourceKind::AnimeTosho,
-            "https://animetosho.org/feed/rss2?only_tor=1",
-            Some("https://animetosho.org/feed/rss2?only_tor=1&q=%title%"),
+            // The enclosure is the magnet, so results have a hash.
+            &format!("{ANIMETOSHO_FEED}?magnet_only=1"),
+            Some(&format!("{ANIMETOSHO_FEED}?magnet_only=1&q=%title%")),
             2,
         ),
         s(
@@ -105,11 +104,15 @@ pub fn builtin_sources() -> Vec<FeedSource> {
 
 /// Rewrite feed URLs on hosts that moved, so sources saved before the move keep working.
 pub fn upgrade_feed_url(url: &str) -> String {
-    const OLD_ANIMETOSHO: &str = "://feed.animetosho.org/rss2";
-    match url.find(OLD_ANIMETOSHO) {
-        Some(i) => format!("{ANIMETOSHO_FEED}{}", &url[i + OLD_ANIMETOSHO.len()..]),
-        None => url.to_string(),
+    const OLD_ANIMETOSHO: [&str; 2] =
+        ["://feed.animetosho.org/rss2", "://animetosho.org/feed/rss2"];
+    for old in OLD_ANIMETOSHO {
+        if let Some(i) = url.find(old) {
+            let query = url[i + old.len()..].replace("only_tor=1", "magnet_only=1");
+            return format!("{ANIMETOSHO_FEED}{query}");
+        }
     }
+    url.to_string()
 }
 
 /// Extra SubsPlease resolution presets for "Search on" (11.1).
@@ -328,6 +331,12 @@ pub fn extract(
             }
             t.info_link = Some(guid_value.clone()).filter(|s| !s.is_empty());
             t.size = size_after(&raw.description, "<strong>Total Size</strong>: ");
+            if t.size == 0
+                && let Some(e) = &raw.enclosure
+            {
+                // animetosho.net words the description differently and gives the exact size here.
+                t.size = e.length.trim().parse().unwrap_or(0);
+            }
             t.magnet = parse_magnet_link(raw);
         }
         SourceKind::SubsPlease => {
@@ -640,6 +649,23 @@ mod tests {
         assert_eq!(items[1].size, 1044000000);
     }
 
+    /// animetosho.net, captured on 2026-12-27.
+    #[test]
+    fn live_animetosho_net() {
+        let items = all(include_str!("../tests/fixtures/live/animetosho_net.xml"));
+        assert_eq!(items.len(), 1);
+        let t = &items[0];
+        assert!(t.title.starts_with("[BlackRabbit] Frieren"));
+        assert_eq!(
+            t.info_link.as_deref(),
+            Some("https://animetosho.net/view/687355")
+        );
+        assert_eq!(t.size, 8423228390);
+        assert!(t.link.starts_with("magnet:"));
+        let h = "05bd3a45348e1338117e89cf1e25fd76b7a30de3";
+        assert_eq!(t.info_hash.as_deref(), Some(h));
+    }
+
     /// The `?t` feed links to the `.torrent`; the base32 guid gives hash and magnet.
     #[test]
     fn live_subsplease() {
@@ -765,7 +791,10 @@ mod tests {
             .filter(|s| s.enabled)
             .map(|s| s.id.as_str())
             .collect();
-        assert_eq!(enabled, ["nyaa", "nekobt", "subsplease", "tokyotosho"]);
+        assert_eq!(
+            enabled,
+            ["nyaa", "nekobt", "animetosho", "subsplease", "tokyotosho"]
+        );
         let at = p.iter().find(|s| s.id == "animetosho").unwrap();
         assert!(at.latest_url.starts_with(ANIMETOSHO_FEED));
         assert_eq!(
@@ -777,21 +806,22 @@ mod tests {
             crate::search::search_url(neko.search_url.as_deref().unwrap(), "a b"),
             crate::search::nekobt_url("a b")
         );
-        assert!(
-            p.iter()
-                .all(|s| !s.latest_url.contains("feed.animetosho.org"))
-        );
+        assert!(p.iter().all(|s| !s.latest_url.contains("animetosho.org")));
     }
 
     #[test]
     fn moved_hosts() {
         assert_eq!(
             upgrade_feed_url("https://feed.animetosho.org/rss2?only_tor=1&q=%title%"),
-            "https://animetosho.org/feed/rss2?only_tor=1&q=%title%"
+            "https://feed.animetosho.net/rss2?magnet_only=1&q=%title%"
+        );
+        assert_eq!(
+            upgrade_feed_url("https://animetosho.org/feed/rss2?only_tor=1"),
+            "https://feed.animetosho.net/rss2?magnet_only=1"
         );
         assert_eq!(
             upgrade_feed_url("http://feed.animetosho.org/rss2"),
-            "https://animetosho.org/feed/rss2"
+            "https://feed.animetosho.net/rss2"
         );
         let nyaa = "https://nyaa.si/?page=rss&c=1_2&f=0";
         assert_eq!(upgrade_feed_url(nyaa), nyaa);

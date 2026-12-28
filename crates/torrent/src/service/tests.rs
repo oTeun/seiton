@@ -1031,7 +1031,7 @@ async fn providers_are_searched_side_by_side() {
         ..FakeHttp::with(Box::new(|req: &HttpRequest| {
             if req.url.contains("nyaa.si") {
                 Some(resp(200, &[], NYAA))
-            } else if req.url.contains("animetosho.org") {
+            } else if req.url.contains("animetosho.net") {
                 Some(resp(200, &[], EMPTY))
             } else {
                 None
@@ -1061,7 +1061,7 @@ async fn providers_are_searched_side_by_side() {
     assert_eq!(r.torrents.len(), 1);
     let urls: Vec<String> = fake.requests().into_iter().map(|r| r.url).collect();
     assert_eq!(urls.len(), 2, "{urls:#?}");
-    assert!(urls[0].contains("nyaa.si") && urls[1].contains("animetosho.org"));
+    assert!(urls[0].contains("nyaa.si") && urls[1].contains("animetosho.net"));
 }
 
 /// A smart search that finds nothing is retried once as the plain title search, flagged

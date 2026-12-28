@@ -189,7 +189,7 @@ Sources: taiga_gui.md (A=Qt, B=v1), taiga_core.md, seanime_matching.md, zeron_de
 
 - NP-01 [CORE] [done] Now Playing bar: compact bar showing title and episode while playing, "Updated to episode N" with Undo after committing (until 30 seconds after the player closes), or skip-ahead (from the update percent) / unrecognized actions; clicking opens the Now Playing page; hidden when idle. The page poster follows the shared click rules and shows the hover preview (#109, #110). No idle Now Playing page or Details fold.
 - NP-02 [CORE] [done] Update session state machine: Idle, Denied, Watching (percent), Confirming (skip-ahead), Committed, Cancelled; resets per new media.
-- NP-03 [CORE] [done] Update decision: Deny (outside library, invalid episode, already watched), Confirm (skips ahead), else Allow; status texts per reason.
+- NP-03 [CORE] [done] Update decision: Deny (outside library, invalid episode, already watched), Confirm (skips ahead), else Allow; status texts per reason. Decided again when the list changes during playback (Rewatch, an edit, a sync), and an update never takes progress back outside a rewatch (#431).
 - NP-04 [CORE] [done] Trigger: percent watched (NP-09) only.
 - NP-05 [CORE] [done] Buttons: Update now / Cancel on the Now Playing page; Undo on both the bar and page after an automatic update; Update to N / Cancel for skip-ahead confirmation; Update to N after cancel on the page.
 - NP-06 [CORE] [done] Entry mutation on commit: watched=n, start date at ep 1, completion date at last ep, rewatch finish increments count, status Completed/Watching; StartWatching adds absent anime and fetches metadata.
@@ -205,7 +205,7 @@ Sources: taiga_gui.md (A=Qt, B=v1), taiga_core.md, seanime_matching.md, zeron_de
 
 ## DET: media detection
 
-- DET-01 [CORE] [done] MPV connection manager: Windows named pipe / Unix socket JSON IPC client, poll for pipe every 3 s, reconnect on close, enable toggle, reset on no media. A changed IPC name applies at once, without a restart (#239).
+- DET-01 [CORE] [done] MPV connection manager: Windows named pipe / Unix socket JSON IPC client, poll for pipe every 3 s, reconnect on close, enable toggle (off ends the running session without an update, on recognizes the file that is open, #431), reset on no media. A changed IPC name applies at once, without a restart (#239).
 - DET-02 [SKIP] Linux MPRIS over D-Bus and `/proc/<pid>/fd` scan — MPV only by decision.
 - DET-03 [SKIP] Windows window/handle enumeration with `players.anisthesia`, UI Automation — MPV only by decision.
 - DET-04 [SKIP] macOS backend (AppleScript/MediaRemote/`lsof`) — MPV only by decision (macOS mpv IPC works via DET-01 later).
@@ -221,7 +221,7 @@ Sources: taiga_gui.md (A=Qt, B=v1), taiga_core.md, seanime_matching.md, zeron_de
 - DET-14 [SKIP] Player focus detection — replaced by mpv pause state (NP-08).
 - DET-15 [SKIP] Windows-only player entries (window classes, Windows Media Player, Winamp) — no player list.
 - DET-16 [SKIP] v1 Anitomy-specific ignored-strings and delimiter options — habari has no such options.
-- DET-17 [CORE] [done] Seiton launches mpv itself with `--input-ipc-server=<pipe/socket>` when playing library files (LIBR-04), so detection is guaranteed for Seiton-started playback.
+- DET-17 [CORE] [done] Seiton launches mpv itself with `--input-ipc-server=<pipe/socket>` when playing library files (LIBR-04), so detection is guaranteed for Seiton-started playback. While an mpv is connected the file opens in that one (`loadfile`, with its resume position), so Seiton always follows what it started (#431).
 - DET-18 [CORE] [done] Externally started mpv: user sets `input-ipc-server` in `mpv.conf`; Seiton offers to add it (locate mpv config dir, back up, append line, show result).
 - DET-19 [SKIP] Other player backends (VLC HTTP, MPC-HC HTTP, IINA, MPRIS players) — MPV only by decision.
 

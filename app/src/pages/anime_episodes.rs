@@ -898,6 +898,7 @@ impl AnimePage {
                     .filter(|u| !u.is_empty()),
                 has_file: file,
                 blur: look.blur_unwatched && !watched,
+                large: false,
             },
             cx,
         );

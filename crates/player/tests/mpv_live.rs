@@ -31,7 +31,7 @@ async fn follows_a_real_mpv() {
     let mut seen = Vec::new();
     let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
     while let Ok(Ok(ev)) = tokio::time::timeout_at(deadline, rx.recv()).await {
-        let done = matches!(ev, PlayerEvent::Stopped | PlayerEvent::Disconnected);
+        let done = matches!(ev, PlayerEvent::Stopped { .. } | PlayerEvent::Disconnected);
         seen.push(ev);
         if done {
             break;

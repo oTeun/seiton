@@ -16,7 +16,7 @@ const RAW_SPACING_BASELINE: usize = 392;
 /// Raw `px(..)` spacing literals that are not on the spacing scale (5, 7, 14, ...; zero is
 /// not spacing and is left out). UX.md 4.1 sends these to the nearest step. Never raise it:
 /// without this count, changing `px(8.0)` to `px(7.0)` would look like progress.
-const OFF_SCALE_SPACING_BASELINE: usize = 161;
+const OFF_SCALE_SPACING_BASELINE: usize = 157;
 
 /// `wash(..)`, `ink(..)` and `hairline(..)` calls with a literal alpha. Never raise it: use
 /// a `theme::wash_level` strength, or name the alpha in `seiton_ui::theme`.

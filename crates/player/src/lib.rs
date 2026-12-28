@@ -3,16 +3,19 @@
 //! * [`session`]: the pure now-playing update session (decision + phases + triggers).
 //! * [`mpv`]: JSON IPC client with reconnect polling, folded into [`mpv::PlayerEvent`]s; opens
 //!   files in the mpv it is connected to.
+//! * [`countdown`]: when the next episode starts by itself (pure).
 //! * [`launch`]: start mpv with `--input-ipc-server`, and the `mpv.conf` helper.
 //! * [`resume`]: when to save resume positions and where to start again (#146).
 //! * [`thumbnail`]: one frame of a file as an episode thumbnail (#147).
 
+pub mod countdown;
 pub mod launch;
 pub mod mpv;
 pub mod resume;
 pub mod session;
 pub mod thumbnail;
 
+pub use countdown::{Around, Countdown};
 pub use launch::{ConfResult, LaunchConfig};
 pub use mpv::{Load, MpvState, PlayerCommand, PlayerEvent, WatchConfig, ipc_path};
 pub use session::{

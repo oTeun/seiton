@@ -571,6 +571,7 @@ impl Shell {
     pub(crate) fn open_menu(&mut self, menu: ContextMenu, cx: &mut Context<Self>) {
         self.selected = Some(menu.anime);
         self.menu = Some(menu);
+        self.state.update(cx, |s, cx| s.stop_countdown(cx));
         self.pages.list.cards = Default::default();
         cx.notify();
     }

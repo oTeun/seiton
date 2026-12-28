@@ -6,6 +6,8 @@
 //! The page is its own view (#299): it asks the [`Shell`] for app-wide things (the anime page,
 //! the search, off-list anime) through [`NowPlayingEvent`]s.
 
+use std::cell::Cell;
+use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -24,12 +26,13 @@ use seiton_store::QueueItem;
 use seiton_ui::button::{btn_ghost, btn_primary, icon_button};
 use seiton_ui::cut_text::cut_text;
 use seiton_ui::dialog::text_tooltip;
+use seiton_ui::episode::{EpisodeArt, NextEpisodeModel, next_episode_card};
 use seiton_ui::focus;
 use seiton_ui::frost::faded_out;
-use seiton_ui::hover::wash_layer;
+use seiton_ui::hover::{hover_amount, hover_listener, wash_layer};
 use seiton_ui::icons::{Icon, icon};
 use seiton_ui::poster::poster;
-use seiton_ui::theme::{Theme, ink, layout};
+use seiton_ui::theme::{Theme, grey, ink, layout};
 use seiton_ui::typography::{MONO_FONT, ui_size};
 
 use super::anime_item::{Collections, ItemHost};
@@ -37,14 +40,29 @@ use super::cards::CardHost as _;
 use super::play_menu::Confidence;
 use super::section_title;
 use super::slider::{Slot, drag_tracker, fraction};
-use crate::playing::{ClosedMedia, Recognized};
+use crate::playing::{Recognized, neighbor_episodes};
 use crate::shell::{ContextMenu, Shell};
 use crate::state::AppState;
+use crate::stills::{EpisodeImage, episode_image, large_backdrop};
 
 /// How many matcher candidates the page lists (NP-12).
 const CANDIDATES: usize = 10;
 /// Poster width of the hero (the largest size posters are decoded at).
 const POSTER_W: f32 = crate::posters::MAX_POSTER_W;
+/// Width of the next episode's card: in 16:9 as tall as the poster beside it. Less when the column
+/// is narrower.
+const NEXT_W: f32 = POSTER_W * 1.5 * 16.0 / 9.0;
+/// Space between the poster, the column beside it and the panel.
+const HERO_GAP: f32 = 36.0;
+/// Space above the poster.
+const HERO_TOP: f32 = 80.0;
+/// Height of the title's line, and the space under it.
+const TITLE_H: f32 = 32.0;
+const COLUMN_GAP: f32 = 14.0;
+/// Least width of the column with that card before the panel moves below.
+const NEXT_MIN_W: f32 = 340.0;
+/// Least width of that column with the row of player controls and its close button.
+const COLUMN_MIN_W: f32 = 284.0;
 /// Height of the blurred cover behind the hero.
 const WASH_H: f32 = 250.0;
 /// Width of the list update panel.
@@ -63,32 +81,6 @@ const PENDING_SEEK_TIMEOUT: Duration = Duration::from_secs(2);
 const CTRL_SIDE: f32 = 32.0;
 /// Central play/pause button (largest in the row).
 const CTRL_PLAY: f32 = 38.0;
-
-/// Episode numbers before and after the playing file. For a double episode like 5–6,
-/// previous is 4 (before the first) and next is 7 (after the last).
-fn neighbor_episodes(
-    numbers: &[u32],
-    fallback: u32,
-    total: Option<u32>,
-) -> (Option<u32>, Option<u32>) {
-    let first = numbers
-        .iter()
-        .copied()
-        .filter(|&n| n > 0)
-        .min()
-        .or_else(|| (fallback > 0).then_some(fallback));
-    let last = numbers
-        .iter()
-        .copied()
-        .filter(|&n| n > 0)
-        .max()
-        .or_else(|| (fallback > 0).then_some(fallback));
-    let prev = first.filter(|&n| n > 1).map(|n| n - 1);
-    let next = last
-        .and_then(|n| n.checked_add(1))
-        .filter(|&n| total.is_none_or(|t| n <= t));
-    (prev, next)
-}
 
 /// Target time for a relative step (`+10 s` / `-10 s`), clamped to `0..=duration`.
 fn seek_step(current: f64, delta: f64, duration: f64) -> f64 {
@@ -199,8 +191,8 @@ struct Playing {
     name: String,
     /// The episodes in the file.
     numbers: Vec<u32>,
-    /// The file that closed, while the page shows that instead of what mpv plays.
-    closed: Option<ClosedMedia>,
+    /// The episode after the one that was watched: its card is what the page is about.
+    up_next: Option<(AnimeId, u32)>,
 }
 
 /// What Now Playing asks of the [`Shell`] (#299). Emitted rather than called, so the page
@@ -238,6 +230,8 @@ pub struct NowPlayingPage {
     seek_drag: Option<SeekDrag>,
     /// Last seek sent to mpv, held until mpv reports the new position.
     pending_seek: Option<PendingSeek>,
+    /// Width of the column beside the poster, measured while painting.
+    column_w: Rc<Cell<f32>>,
 }
 
 impl EventEmitter<NowPlayingEvent> for NowPlayingPage {}
@@ -284,8 +278,8 @@ impl ItemHost for NowPlayingPage {
 }
 
 impl Render for NowPlayingPage {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        self.page(cx)
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.page(window, cx)
     }
 }
 
@@ -339,6 +333,11 @@ impl NowPlayingPage {
             cx.notify()
         })
         .detach();
+        cx.subscribe(
+            &state,
+            |_, _, _: &crate::stills::EpisodeImagesChanged, cx| cx.notify(),
+        )
+        .detach();
         Self {
             state,
             scroll,
@@ -348,6 +347,7 @@ impl NowPlayingPage {
             seek_slot: Slot::default(),
             seek_drag: None,
             pending_seek: None,
+            column_w: Rc::default(),
         }
     }
 
@@ -373,18 +373,11 @@ impl NowPlayingPage {
     }
 
     /// The whole page; drawn without the usual title header, like the anime page.
-    fn page(&mut self, cx: &mut Context<Self>) -> AnyElement {
+    fn page(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let theme = Theme::of(cx).clone();
         let state = self.state.read(cx);
         let now = &state.now;
-        // Nothing plays, or something that is no episode (an ignored file).
-        let closed = now
-            .closed
-            .clone()
-            .filter(|_| now.media.is_none() || !now.is_active());
-        let media = now.media.clone().filter(|_| closed.is_none());
-        let shown = closed.as_ref().map(|c| c.media.clone());
-        let (path, media_title) = shown.or_else(|| media.clone()).unwrap_or((None, None));
+        let (path, media_title) = now.media.clone().unwrap_or((None, None));
         let name = path
             .as_deref()
             .and_then(|p| std::path::Path::new(p).file_name())
@@ -392,26 +385,23 @@ impl NowPlayingPage {
             .or(media_title)
             .unwrap_or_default();
         let p = Playing {
-            open: media.is_some(),
+            open: now.media.is_some(),
             paused: now.paused,
             phase: now.phase(),
-            recognized: match &closed {
-                Some(c) => c.recognized.clone(),
-                None => now.recognized.clone(),
-            },
-            unrecognized: match &closed {
-                Some(c) => c.recognized.is_none(),
-                None => now.unrecognized.is_some(),
-            },
+            // The update is gone 30 seconds after mpv closed; the next episode stays.
+            recognized: now
+                .recognized
+                .clone()
+                .or_else(|| Some(now.finished()?.recognized)),
+            unrecognized: now.unrecognized.is_some(),
             position: now.position,
-            media,
+            media: now.media.clone(),
             name,
-            numbers: match (&closed, now.session.episode()) {
-                (Some(c), _) => c.numbers.clone(),
-                (None, Some(e)) => e.numbers.clone(),
-                (None, None) => Vec::new(),
-            },
-            closed,
+            numbers: now
+                .session
+                .episode()
+                .map_or_else(Vec::new, |e| e.numbers.clone()),
+            up_next: state.up_next(),
         };
         if self.seek_drag.as_ref().is_some_and(|d| d.media != p.media) {
             self.seek_drag = None;
@@ -428,14 +418,14 @@ impl NowPlayingPage {
             return div().into_any_element();
         }
         let hero = match p.recognized.clone() {
-            Some(r) => self.np_hero(&theme, &p, &r, cx),
+            Some(r) => self.np_hero(&theme, &p, &r, window, cx),
             None => self.np_unrecognized_hero(&theme, &p, cx),
         };
         let content = div()
             .flex()
             .flex_col()
             .child(hero)
-            .when(p.unrecognized && p.open, |el| {
+            .when(p.unrecognized, |el| {
                 el.child(
                     div()
                         .flex()
@@ -456,6 +446,7 @@ impl NowPlayingPage {
         theme: &Theme,
         p: &Playing,
         r: &Recognized,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Div {
         let id = r.anime_id;
@@ -504,24 +495,159 @@ impl NowPlayingPage {
                 next_cand.filter(|&ep| has(ep)).map(|ep| (id, ep)),
             )
         };
+        // Asked for from the update on, so the picture is there when the card is.
+        let soon = match p.phase {
+            Phase::Committed | Phase::Denied(DenyReason::AlreadyWatched) => next_ep,
+            _ => None,
+        };
+        let card = p.up_next.or(soon).and_then(|(id, n)| {
+            let art = self.np_next_art(anime.as_ref()?, n, cx);
+            let up_next = p.up_next.is_some();
+            up_next.then(|| self.np_next_card(theme, id, n, art, p.open, window, cx))
+        });
+        let offers = card.is_some();
         let ident = ident_column()
-            .child(live_line(theme, p.open, p.paused))
+            .children((!offers).then(|| live_line(theme, p.open, p.paused)))
             .child(
                 div()
                     .id("np-page-title")
                     .cursor_pointer()
                     .text_size(ui_size(layout::TEXT_PAGE_TITLE + 6.0))
-                    .line_height(ui_size(32.0))
+                    .line_height(ui_size(TITLE_H))
                     .font_weight(gpui::FontWeight::SEMIBOLD)
                     .child(r.title.clone())
                     .on_click(cx.listener(move |this, _, _, cx| this.open_details(id, cx))),
             )
-            .child(episode_line(theme, r.number, &total, episode_title))
-            .children(self.np_playback_controls(theme, p, marker, prev_ep, next_ep, cx));
+            .children((!offers).then(|| episode_line(theme, r.number, &total, episode_title)))
+            .children(card)
+            .children(
+                (p.open && !offers)
+                    .then(|| self.np_playback_controls(theme, p, marker, prev_ep, next_ep, cx)),
+            );
         // Closed with nothing left to decide or undo: there is no update to show.
         let panel =
             (p.open || p.phase != Phase::Idle).then(|| self.np_update_panel(theme, p, r, cx));
-        hero_frame(theme, wash, poster_el.into_any_element(), ident, panel)
+        hero_frame(
+            theme,
+            wash,
+            poster_el.into_any_element(),
+            ident,
+            offers,
+            panel,
+        )
+    }
+
+    /// The picture for the card of episode `n`, as the anime page's cards have it: the still, a
+    /// frame of the file, or the banner.
+    fn np_next_art(&self, anime: &Anime, n: u32, cx: &mut Context<Self>) -> EpisodeArt {
+        let mapping = match &self.mapping {
+            Some((id, m)) if *id == anime.id => m.clone(),
+            _ => None,
+        };
+        let state = self.state.read(cx);
+        let watched = state.row(anime.id).is_some_and(|r| n <= r.entry.progress);
+        let still = episode_image(
+            &self.state,
+            EpisodeImage {
+                id: anime.id,
+                n,
+                still_url: mapping
+                    .as_ref()
+                    .and_then(|m| m.episode(n)?.image.as_deref())
+                    .filter(|u| !u.is_empty()),
+                has_file: true,
+                blur: state.settings.appearance.blur_unwatched_stills && !watched,
+                large: true,
+            },
+            cx,
+        );
+        match still {
+            Some(image) => EpisodeArt::Still(image),
+            None => large_backdrop(&self.state, anime, cx),
+        }
+    }
+
+    /// The next episode: one picture to click, which fills up while it counts down to it. Its X
+    /// stops that, then closes the mpv that is still open (`keep-open`). It stands in for the
+    /// player controls: seeking back in mpv brings those back.
+    #[allow(clippy::too_many_arguments)]
+    fn np_next_card(
+        &self,
+        theme: &Theme,
+        id: AnimeId,
+        n: u32,
+        art: EpisodeArt,
+        open: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let countdown = &self.state.read(cx).now.countdown;
+        let now = Instant::now();
+        let (progress, left) = (countdown.progress(now), countdown.seconds_left(now));
+        // With reduced motion only the seconds change.
+        let progress = progress.filter(|_| !cx.reduce_motion());
+        if progress.is_some() {
+            window.request_animation_frame();
+        }
+        const KEY: &str = "np-page-next-card";
+        let model = NextEpisodeModel {
+            label: match left {
+                Some(s) => format!("Next episode in {s}").into(),
+                None => "Next episode".into(),
+            },
+            title: match self.np_mapped_title(id, n) {
+                Some(title) => format!("{n} \u{b7} {title}").into(),
+                None => format!("Episode {n}").into(),
+            },
+            art,
+            width: match self.column_w.get() {
+                w if w > 0.0 => w.min(NEXT_W),
+                _ => NEXT_W,
+            },
+            countdown: progress,
+            hover: hover_amount(KEY, window, cx),
+        };
+        let counts = left.is_some();
+        let stop = (counts || open).then(|| {
+            focus::control(div(), theme)
+                .id(if counts {
+                    "np-page-next-stop"
+                } else {
+                    "np-page-next-close-player"
+                })
+                .size(px(CTRL_SIDE))
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded_full()
+                .bg(grey(0).opacity(0.5))
+                .text_color(grey(255))
+                .cursor_pointer()
+                .occlude()
+                .hover(|s| s.bg(grey(0).opacity(0.8)))
+                .child(icon(Icon::Close))
+                .tooltip(text_tooltip(if counts { "Stop" } else { "Close player" }))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    cx.stop_propagation();
+                    if counts {
+                        this.state.update(cx, |s, cx| s.stop_countdown(cx));
+                    } else {
+                        this.state.read(cx).close_player();
+                    }
+                }))
+                .into_any_element()
+        });
+        let card = focus::control(next_episode_card(theme, &model, stop), theme)
+            .id(KEY)
+            .on_hover(hover_listener(KEY, window))
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.state.update(cx, |s, cx| s.play_episode(id, n, cx));
+            }));
+        div()
+            .relative()
+            .w_full()
+            .child(card)
+            .child(super::anime::measure_width(self.column_w.clone(), cx))
     }
 
     /// The hero for media that was not recognized: the file name and how to pick the anime.
@@ -547,7 +673,7 @@ impl NowPlayingPage {
             .child(
                 div()
                     .text_size(ui_size(layout::TEXT_PAGE_TITLE + 6.0))
-                    .line_height(ui_size(32.0))
+                    .line_height(ui_size(TITLE_H))
                     .font_weight(gpui::FontWeight::SEMIBOLD)
                     .child("Not recognized"),
             )
@@ -558,58 +684,29 @@ impl NowPlayingPage {
                     .text_color(theme.text_muted)
                     .child(SharedString::from(p.name.clone())),
             )
-            .children(self.np_playback_controls(theme, p, None, None, None, cx));
-        // An anime can only be picked for the file mpv has open (MEDIA-04).
-        let panel = p.open.then(|| {
-            panel_frame(theme)
-                .child(panel_head(theme, "Which anime is this?", None))
-                .child(
-                    div().flex().flex_row().child(
-                        outline(theme, "Search AniList")
-                            .id("np-page-search-more")
-                            .on_click(cx.listener(|_, _, _, cx| {
-                                cx.emit(NowPlayingEvent::SearchForMore);
-                            })),
-                    ),
-                )
-        });
-        hero_frame(theme, None, placeholder.into_any_element(), ident, panel)
+            .child(self.np_playback_controls(theme, p, None, None, None, cx));
+        let panel = panel_frame(theme)
+            .child(panel_head(theme, "Which anime is this?", None))
+            .child(
+                div().flex().flex_row().child(
+                    outline(theme, "Search AniList")
+                        .id("np-page-search-more")
+                        .on_click(cx.listener(|_, _, _, cx| {
+                            cx.emit(NowPlayingEvent::SearchForMore);
+                        })),
+                ),
+            );
+        hero_frame(
+            theme,
+            None,
+            placeholder.into_any_element(),
+            ident,
+            false,
+            Some(panel),
+        )
     }
 
-    /// What to do after mpv closed: go on with the file that was stopped halfway, or with the next
-    /// episode in the library. `None` when there is neither.
-    fn np_closed_buttons(
-        &self,
-        theme: &Theme,
-        closed: &ClosedMedia,
-        next: Option<(AnimeId, u32)>,
-        cx: &mut Context<Self>,
-    ) -> Option<Div> {
-        let resume = (!closed.watched && closed.file().is_some()).then(|| {
-            btn_primary(theme, "Resume")
-                .id("np-page-resume")
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.state.update(cx, |s, cx| s.resume_closed(cx));
-                }))
-        });
-        let next = next.map(|(id, ep)| {
-            let label = "Next episode";
-            let button = if resume.is_some() {
-                outline(theme, label)
-            } else {
-                btn_primary(theme, label)
-            };
-            button
-                .id("np-page-next-episode")
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.state.update(cx, |s, cx| s.play_episode(id, ep, cx));
-                }))
-        });
-        (resume.is_some() || next.is_some()).then(|| button_row().children(resume).children(next))
-    }
-
-    /// Playback seek bar and transport controls while mpv has the file open; the buttons of
-    /// [`Self::np_closed_buttons`] once it closed.
+    /// Playback seek bar and transport controls while mpv has the file open.
     fn np_playback_controls(
         &self,
         theme: &Theme,
@@ -618,26 +715,20 @@ impl NowPlayingPage {
         prev: Option<(AnimeId, u32)>,
         next: Option<(AnimeId, u32)>,
         cx: &mut Context<Self>,
-    ) -> Option<Div> {
-        if !p.open {
-            return self.np_closed_buttons(theme, p.closed.as_ref()?, next, cx);
-        }
-
+    ) -> Div {
         let bar = p
             .position
             .filter(|(_, d)| *d > 0.0)
             .map(|(t, d)| self.np_seek_bar(theme, p, t, d, marker, cx));
         let can_seek = p.position.is_some_and(|(_, d)| d > 0.0);
         let controls = self.np_transport_row(theme, p.paused, can_seek, prev, next, cx);
-        Some(
-            div()
-                .max_w(px(620.0))
-                .flex()
-                .flex_col()
-                .gap(px(layout::SPACE_SM))
-                .children(bar)
-                .child(controls),
-        )
+        div()
+            .max_w(px(620.0))
+            .flex()
+            .flex_col()
+            .gap(px(layout::SPACE_SM))
+            .children(bar)
+            .child(controls)
     }
 
     /// Interactive playback bar: taller hit area, hover knob, drag time pill, and the update
@@ -1329,14 +1420,23 @@ fn cover_wash(theme: &Theme, wash: Option<ImageSource>) -> impl gpui::IntoElemen
 }
 
 /// Blurred cover fading into the page, with the poster, the identity column and the panel
-/// on top. The panel wraps under the title in narrow windows.
+/// on top. The panel wraps under the title in narrow windows. `next_only`: the column is the title
+/// and the next episode's card.
 fn hero_frame(
     theme: &Theme,
     wash: Option<ImageSource>,
     poster: AnyElement,
     ident: Div,
+    next_only: bool,
     panel: Option<Div>,
 ) -> Div {
+    // The title stands above the poster then: with that much less space on top, the poster stays
+    // where it was while the episode played.
+    let (top, column_w) = if next_only {
+        (HERO_TOP - TITLE_H - COLUMN_GAP, NEXT_MIN_W)
+    } else {
+        (HERO_TOP, COLUMN_MIN_W)
+    };
     div()
         .relative()
         .flex()
@@ -1346,21 +1446,20 @@ fn hero_frame(
             div()
                 .relative()
                 .px(px(PAGE_PAD))
-                .pt(px(80.0))
+                .pt(px(top))
                 .flex()
                 .flex_row()
                 .flex_wrap()
                 .items_end()
-                .gap(px(36.0))
+                .gap(px(HERO_GAP))
                 .child(
                     div()
                         .flex_1()
-                        // Poster, gap and the row of player controls with its close button.
-                        .min_w(px(470.0))
+                        .min_w(px(POSTER_W + HERO_GAP + column_w))
                         .flex()
                         .flex_row()
                         .items_end()
-                        .gap(px(36.0))
+                        .gap(px(HERO_GAP))
                         .child(poster)
                         .child(ident),
                 )
@@ -1374,7 +1473,7 @@ fn ident_column() -> Div {
         .min_w(px(220.0))
         .flex()
         .flex_col()
-        .gap(px(14.0))
+        .gap(px(COLUMN_GAP))
 }
 
 /// "Playing in mpv" with a live dot; grey while a countdown is paused (the only time the
@@ -1616,22 +1715,6 @@ mod tests {
             skipped_text(11, 17).as_deref(),
             Some("Also marks episodes 12\u{2013}16 watched.")
         );
-    }
-
-    #[test]
-    fn neighbors_handle_single_and_double_episodes() {
-        assert_eq!(neighbor_episodes(&[1], 1, Some(12)), (None, Some(2)));
-        assert_eq!(neighbor_episodes(&[5], 5, Some(12)), (Some(4), Some(6)));
-        assert_eq!(neighbor_episodes(&[12], 12, Some(12)), (Some(11), None));
-        assert_eq!(neighbor_episodes(&[12], 12, None), (Some(11), Some(13)));
-        // Double episode: previous is before the first, next is after the last.
-        assert_eq!(neighbor_episodes(&[1, 2], 2, Some(12)), (None, Some(3)));
-        assert_eq!(neighbor_episodes(&[5, 6], 6, Some(12)), (Some(4), Some(7)));
-        assert_eq!(neighbor_episodes(&[11, 12], 12, Some(12)), (Some(10), None));
-        // Unnumbered / special has no neighbors.
-        assert_eq!(neighbor_episodes(&[], 0, Some(12)), (None, None));
-        // Single-episode movie falls back to 1 and has neither prev nor next.
-        assert_eq!(neighbor_episodes(&[], 1, Some(1)), (None, None));
     }
 
     #[test]

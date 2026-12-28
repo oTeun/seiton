@@ -28,6 +28,8 @@ pub const GAP_Y: f32 = 18.0;
 pub const COLUMNS: [usize; 2] = [3, 5];
 const ART_RADIUS: f32 = 8.0;
 const RING: f32 = 46.0;
+/// The ring on the large card of the next episode.
+const NEXT_RING: f32 = 56.0;
 /// How much the art grows on hover.
 const ZOOM: f32 = 0.07;
 /// Height of the watched / resume bar along the art's foot.
@@ -274,35 +276,7 @@ pub fn episode_card(theme: &Theme, m: &EpisodeCardModel, slots: EpisodeCardSlots
 
     // Every layer over the art is rounded itself (see `clip`).
     let layer = || crate::clip::layer(ART_RADIUS);
-    let picture = match &m.art {
-        EpisodeArt::Still(source) => {
-            // A still is the backdrop of a single card: covered and centred.
-            let aspect = match source {
-                ImageSource::Render(data) => {
-                    let s = data.size(0);
-                    s.width.0 as f32 / s.height.0.max(1) as f32
-                }
-                _ => 1.0 / ART_ASPECT,
-            };
-            art_image(
-                source,
-                backdrop_rect(w, h, aspect, 0.5, 1.0, zoom),
-                ObjectFit::Cover,
-            )
-        }
-        EpisodeArt::Backdrop {
-            image,
-            aspect,
-            slice,
-            span,
-        } => {
-            let rect = backdrop_rect(w, h, *aspect, *slice, *span, zoom);
-            art_image(image, rect, ObjectFit::Fill)
-                // A backdrop, not a still: about 60% brightness.
-                .child(layer().bg(grey(0).opacity(0.4)))
-        }
-        EpisodeArt::Empty => layer().bg(theme.surface_raised),
-    };
+    let picture = art_picture(theme, &m.art, w, zoom);
 
     let at_rest = ring_at_rest(m);
     let rest = rest_dim(m);
@@ -441,6 +415,130 @@ pub fn episode_card(theme: &Theme, m: &EpisodeCardModel, slots: EpisodeCardSlots
         .when(not_aired, |el| el.opacity(0.5))
         .child(frame)
         .child(text)
+}
+
+/// The picture of a card `w` px wide, grown by `zoom` around its centre.
+fn art_picture(theme: &Theme, art: &EpisodeArt, w: f32, zoom: f32) -> Div {
+    let h = w * ART_ASPECT;
+    let layer = || crate::clip::layer(ART_RADIUS);
+    match art {
+        EpisodeArt::Still(source) => {
+            // A still is the backdrop of a single card: covered and centred.
+            let aspect = match source {
+                ImageSource::Render(data) => {
+                    let s = data.size(0);
+                    s.width.0 as f32 / s.height.0.max(1) as f32
+                }
+                _ => 1.0 / ART_ASPECT,
+            };
+            art_image(
+                source,
+                backdrop_rect(w, h, aspect, 0.5, 1.0, zoom),
+                ObjectFit::Cover,
+            )
+        }
+        EpisodeArt::Backdrop {
+            image,
+            aspect,
+            slice,
+            span,
+        } => {
+            let rect = backdrop_rect(w, h, *aspect, *slice, *span, zoom);
+            art_image(image, rect, ObjectFit::Fill)
+                // A backdrop, not a still: about 60% brightness.
+                .child(layer().bg(grey(0).opacity(0.4)))
+        }
+        EpisodeArt::Empty => layer().bg(theme.surface_raised),
+    }
+}
+
+/// The next episode as one large picture with its title on it (Now Playing).
+#[derive(Clone)]
+pub struct NextEpisodeModel {
+    /// The quiet line above the title.
+    pub label: SharedString,
+    pub title: SharedString,
+    pub art: EpisodeArt,
+    pub width: f32,
+    /// How far the countdown to it is, 0..1: the bar along the foot.
+    pub countdown: Option<f32>,
+    /// Eased hover amount, 0..1 (`seiton_ui::hover`).
+    pub hover: f32,
+}
+
+/// The card of [`NextEpisodeModel`]. The caller gives it an id and the click and hover listeners;
+/// `corner` is a button in the top right corner.
+pub fn next_episode_card(theme: &Theme, m: &NextEpisodeModel, corner: Option<AnyElement>) -> Div {
+    let (w, h) = (m.width, m.width * ART_ASPECT);
+    let t = m.hover.clamp(0.0, 1.0);
+    let layer = || crate::clip::layer(ART_RADIUS);
+    let white = grey(255);
+    let ring = action_ring(
+        theme,
+        "next-episode-ring",
+        EpisodeAction::Play,
+        NEXT_RING,
+        t,
+    );
+    let text = div()
+        .absolute()
+        .left(px(layout::SPACE_LG))
+        .right(px(layout::SPACE_LG))
+        .bottom(px(layout::SPACE_LG))
+        .flex()
+        .flex_col()
+        .gap(px(layout::SPACE_2XS))
+        .child(
+            div()
+                .text_size(ui_size(layout::TEXT_BODY))
+                .text_color(white.opacity(0.75))
+                .font_features(crate::typography::tabular())
+                .child(m.label.clone()),
+        )
+        .child(
+            div()
+                .text_size(ui_size(layout::TEXT_SECTION))
+                .line_height(ui_size(22.0))
+                .font_weight(gpui::FontWeight::SEMIBOLD)
+                .text_color(white)
+                .line_clamp(2)
+                .text_ellipsis()
+                .child(m.title.clone()),
+        );
+    div()
+        .relative()
+        .flex_none()
+        .w(px(w))
+        .h(px(h))
+        .rounded(px(ART_RADIUS))
+        .overflow_hidden()
+        .bg(theme.surface_raised)
+        .shadow_lg()
+        .cursor_pointer()
+        .child(art_picture(theme, &m.art, w, ZOOM * t))
+        // Keeps the text readable on any picture.
+        .child(layer().bg(linear_gradient(
+            180.0,
+            linear_color_stop(grey(0).opacity(0.1), 0.3),
+            linear_color_stop(grey(0).opacity(0.8), 1.0),
+        )))
+        .child(
+            layer()
+                .flex()
+                .items_center()
+                .justify_center()
+                .children(ring),
+        )
+        .child(text)
+        .children(m.countdown.map(|p| foot_bar(theme, w, h, ART_RADIUS, p)))
+        .children(corner.map(|el| {
+            div()
+                .absolute()
+                .top(px(layout::SPACE_SM))
+                .right(px(layout::SPACE_SM))
+                .child(el)
+        }))
+        .child(layer().border_1().border_color(theme.border))
 }
 
 /// The art's picture: `rect` (left, top, width, height from [`backdrop_rect`]) is the whole

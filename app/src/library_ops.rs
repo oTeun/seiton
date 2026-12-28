@@ -428,7 +428,7 @@ impl AppState {
 
     /// Open the file `path` (`name`, for the message) in the mpv that is running, else in a new
     /// one (#431): Seiton follows a single mpv.
-    pub(crate) fn open_in_mpv(
+    fn open_in_mpv(
         &mut self,
         path: PathBuf,
         start: Option<f64>,
@@ -448,6 +448,7 @@ impl AppState {
             done,
         }));
         self.now.started = Some(path.clone());
+        self.now.countdown.stop();
         cx.spawn(async move |this, cx| {
             let running = taken.await == Ok(true);
             let opened = if running {

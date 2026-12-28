@@ -1311,9 +1311,9 @@ fn narrow_layout(title: Div, stack: Div, panel: Div, details: Div) -> Div {
 /// An empty layer over its parent that stores the parent's painted width in `cell`. A new
 /// width draws the page again (after this frame: it is a cached view, and a window refresh
 /// would redraw every cached view).
-pub(super) fn measure_width(
+pub(super) fn measure_width<T: 'static>(
     cell: std::rc::Rc<std::cell::Cell<f32>>,
-    cx: &Context<AnimePage>,
+    cx: &Context<T>,
 ) -> gpui::Canvas<()> {
     let page = cx.entity().entity_id();
     canvas(

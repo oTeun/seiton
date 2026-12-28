@@ -6,14 +6,15 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 
 use gpui::{App, AppContext as _, Context, Entity, ImageSource};
-use seiton_core::AnimeId;
+use seiton_core::{Anime, AnimeId};
 use seiton_sync::ImageCache;
+use seiton_ui::episode::{ART_ASPECT, EpisodeArt};
 
 use crate::posters::Job;
 use crate::state::AppState;
 
-/// An episode still or mpv thumbnail finished loading. Only the anime page draws them, so it
-/// hears this instead of a notify of all of `AppState`, which would draw the Shell, its
+/// An episode still or mpv thumbnail finished loading. Only the anime page and Now Playing draw
+/// them, so they hear this instead of a notify of all of `AppState`, which would draw the Shell, its
 /// titlebar and sidebar again for every card (#301).
 #[derive(Clone, Copy, Debug)]
 pub struct EpisodeImagesChanged;
@@ -96,12 +97,13 @@ impl Thumbnails {
     }
 }
 
-/// Decode key of a still or thumbnail; blurred copies are separate entries.
-fn key(source: &str, blur: bool) -> String {
-    if blur {
-        format!("{source}#blur")
-    } else {
-        source.to_owned()
+/// Decode key of a still or thumbnail; blurred and large copies are separate entries.
+fn key(source: &str, blur: bool, large: bool) -> String {
+    match (blur, large) {
+        // Blurred, the size makes no difference.
+        (true, _) => format!("{source}#blur"),
+        (false, true) => format!("{source}#large"),
+        (false, false) => source.to_owned(),
     }
 }
 
@@ -139,10 +141,15 @@ impl AppState {
                 url,
                 cached,
                 blur,
+                large,
             } = job;
             // Blurred stills are decoded tiny; the upscale does most of the blurring, so only
             // colours and rough shapes are left of a spoiler.
-            let width = if blur { (width / 8).max(16) } else { width };
+            let width = match (blur, large) {
+                (true, _) => (width / 8).max(16),
+                (false, true) => width * 2,
+                (false, false) => width,
+            };
             let fetch = gpui_tokio::Tokio::spawn(cx, async move {
                 let path = match (cached, url) {
                     (Some(p), _) => p,
@@ -269,6 +276,8 @@ pub struct EpisodeImage<'a> {
     /// The episode's file is in the library (for mpv thumbnails).
     pub has_file: bool,
     pub blur: bool,
+    /// For a picture larger than a card of the grid.
+    pub large: bool,
 }
 
 /// The decoded picture of an episode card, or `None` for the banner backdrop. Unknown pictures
@@ -282,7 +291,7 @@ pub fn episode_image(
     let look = &s.settings.appearance;
     let still = e.still_url.filter(|_| look.episode_stills);
     if let Some(url) = still {
-        let k = key(url, e.blur);
+        let k = key(url, e.blur, e.large);
         if let Some(img) = s.stills.get(&k) {
             return Some(img);
         }
@@ -292,6 +301,7 @@ pub fn episode_image(
                 url: Some(url.to_owned()),
                 cached: None,
                 blur: e.blur,
+                large: e.large,
             };
             let state = state.clone();
             cx.defer(move |cx| state.update(cx, |s, cx| s.request_still(job, cx)));
@@ -311,7 +321,7 @@ pub fn episode_image(
         }
         return None;
     };
-    let k = key(&path.to_string_lossy(), e.blur);
+    let k = key(&path.to_string_lossy(), e.blur, e.large);
     if let Some(img) = s.stills.get(&k) {
         return Some(img);
     }
@@ -321,11 +331,53 @@ pub fn episode_image(
             url: None,
             cached: Some(path.clone()),
             blur: e.blur,
+            large: e.large,
         };
         let state = state.clone();
         cx.defer(move |cx| state.update(cx, |s, cx| s.request_still(job, cx)));
     }
     None
+}
+
+/// What a large episode picture shows without a still: the banner, else the blurred cover when
+/// that is the one on the page (#144).
+pub fn large_backdrop(state: &Entity<AppState>, anime: &Anime, cx: &mut App) -> EpisodeArt {
+    let s = state.read(cx);
+    let image = if let Some(url) = &anime.banner_url {
+        let k = key(url, false, true);
+        if s.stills.is_unknown(&k) {
+            let job = Job {
+                key: k.clone(),
+                url: Some(url.clone()),
+                cached: None,
+                blur: false,
+                large: true,
+            };
+            let state = state.clone();
+            cx.defer(move |cx| state.update(cx, |s, cx| s.request_still(job, cx)));
+            return EpisodeArt::Empty;
+        }
+        s.stills.get(&k)
+    } else {
+        let cover = anime.cover_url.as_deref();
+        cover.and_then(|url| s.banner.get(url, true))
+    };
+    let Some(image) = image else {
+        return EpisodeArt::Empty;
+    };
+    let aspect = match &image {
+        ImageSource::Render(data) => {
+            let size = data.size(0);
+            size.width.0 as f32 / size.height.0.max(1) as f32
+        }
+        _ => 1.0 / ART_ASPECT,
+    };
+    EpisodeArt::Backdrop {
+        image,
+        aspect,
+        slice: 0.5,
+        span: 1.0,
+    }
 }
 
 #[cfg(test)]
@@ -349,8 +401,9 @@ mod tests {
     }
 
     #[test]
-    fn blurred_copies_have_their_own_key() {
-        assert_eq!(key("https://x/1.jpg", false), "https://x/1.jpg");
-        assert_eq!(key("https://x/1.jpg", true), "https://x/1.jpg#blur");
+    fn blurred_and_large_copies_have_their_own_key() {
+        assert_eq!(key("https://x/1.jpg", false, false), "https://x/1.jpg");
+        assert_eq!(key("https://x/1.jpg", true, false), "https://x/1.jpg#blur");
+        assert_eq!(key("https://x/1.jpg", false, true), "https://x/1.jpg#large");
     }
 }

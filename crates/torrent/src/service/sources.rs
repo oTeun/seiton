@@ -20,8 +20,8 @@ impl TorrentService {
         self.inner.db.sources().unwrap_or_default()
     }
 
-    /// Where releases are searched for. None until the user chooses: no preset is contacted on
-    /// its own (Decisions 21).
+    /// Where releases are searched for (defaults to AnimeTosho, Decisions 21). `None` if the
+    /// chosen source was deleted: never silently replaced with another site.
     pub(super) fn search_source(&self) -> Option<FeedSource> {
         let id = self.state().settings.discovery.search_source_id.clone();
         self.sources().into_iter().find(|s| s.id == id)
@@ -47,14 +47,21 @@ impl TorrentService {
             .join(crate::util::sanitize_file_name(source_id))
     }
 
-    /// Bytes of the cached searches (11.6).
+    /// Bytes of the cached searches and `.torrent` file lists (11.6).
     pub fn cache_bytes(&self) -> u64 {
         self.inner.db.snapshot_bytes().unwrap_or_default()
+            + self
+                .inner
+                .db
+                .torrent_files_cache_bytes()
+                .unwrap_or_default()
     }
 
-    /// Forget the cached searches. The queue and the `.torrent` files a retry reads stay.
+    /// Forget the cached searches and `.torrent` file lists. The queue and the `.torrent` files a
+    /// retry reads stay.
     pub fn clear_cache(&self) {
         self.report(self.inner.db.clear_snapshots());
+        self.report(self.inner.db.clear_torrent_files_cache());
         self.state().search_cache.clear();
     }
 }

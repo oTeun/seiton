@@ -5,6 +5,7 @@ use crate::download::{DownloadOrigin, DownloadState};
 use crate::model::TorrentItem;
 use crate::net::fake::{FakeHttp, FakeLauncher, resp};
 use crate::net::{HttpError, HttpRequest, HttpResponse};
+use crate::search::ProviderTorrent;
 use crate::settings::ClientKind;
 use seiton_core::{
     AiringStatus, Anime, AnimeId, FuzzyDate, ListEntry, ListStatus, MediaFormat, Titles,
@@ -95,6 +96,7 @@ fn found(torrent: crate::search::ProviderTorrent) -> TorrentPreview {
         torrent,
         episode: None,
         range: None,
+        episodes: Vec::new(),
     }
 }
 
@@ -108,24 +110,61 @@ fn drain(rx: &async_channel::Receiver<TorrentEvent>) -> Vec<TorrentEvent> {
     std::iter::from_fn(|| rx.try_recv().ok()).collect()
 }
 
-/// Decisions 21: a new install contacts no torrent site until the user chooses one.
+/// Decisions 21: a fresh install defaults to AnimeTosho, keeps automatic downloads off, and
+/// contacts no torrent site on start until the user asks for one. A deleted chosen source is not
+/// silently replaced by another.
 #[tokio::test(start_paused = true)]
-async fn nothing_is_contacted_until_a_site_is_chosen() {
+async fn fresh_install_contacts_no_site_on_start_and_keeps_deleted_source_empty() {
     let dir = tempfile::tempdir().unwrap();
     let web = http();
+    let st = store();
+    // Put an aired episode on the list so automatic downloads would search if enabled.
+    st.airing_refresh(
+        &[seiton_store::AiringRow {
+            anime_id: FRIEREN,
+            episode: 12,
+            airing_at: NOW - 3600,
+        }],
+        &[FRIEREN],
+        NOW - 7 * 86_400,
+        NOW,
+    )
+    .unwrap();
     let (svc, _rx) = unconfigured_service(
-        store(),
+        st,
         web.clone(),
         Arc::new(FakeLauncher::default()),
         dir.path(),
     );
     svc.startup();
+    svc.tick().await;
+    assert_eq!(svc.search_source().map(|s| s.id), Some("animetosho".into()));
+    assert!(!svc.settings().automatic.enabled);
+    assert!(web.requests().is_empty());
+
+    // A chosen custom source that was deleted is not silently replaced by another.
+    let custom = crate::model::FeedSource {
+        id: "custom:gone".into(),
+        name: "Gone".into(),
+        kind: Some(crate::model::SourceKind::Generic),
+        latest_url: "https://gone.example/rss".into(),
+        search_url: Some("https://gone.example/rss?q=%title%".into()),
+        enabled: true,
+        builtin: false,
+        position: 99,
+    };
+    svc.save_source(custom.clone());
+    let mut s = svc.settings();
+    s.discovery.search_source_id = custom.id.clone();
+    svc.set_settings(s);
+    assert_eq!(svc.search_source().map(|s| s.id), Some(custom.id.clone()));
+    svc.delete_source(&custom.id);
     assert!(svc.search_source().is_none());
     let want = crate::pick::Want::Episode(12);
-    // Nothing picked: the app opens Find torrents.
     assert_eq!(svc.download_episode(FRIEREN, want).await, Ok(false));
     assert!(web.requests().is_empty());
 
+    // Picking a live source lets an explicit download search.
     let mut s = svc.settings();
     s.discovery.search_source_id = "nyaa".into();
     svc.set_settings(s);
@@ -151,6 +190,29 @@ async fn an_external_app_gets_the_torrent_file() {
     let calls = launcher.calls.lock().unwrap().clone();
     assert_eq!(calls[0].0, "open");
     assert!(calls[0].1[0].ends_with(".torrent"));
+}
+
+/// A `.torrent` that is gone: its magnet is the same torrent.
+#[tokio::test(start_paused = true)]
+async fn an_external_app_gets_the_magnet_when_the_file_is_gone() {
+    let dir = tempfile::tempdir().unwrap();
+    let launcher = Arc::new(FakeLauncher::default());
+    let web = Arc::new(FakeHttp::with(Box::new(|req: &HttpRequest| {
+        let gone = req.url.contains(".torrent");
+        Some(resp(if gone { 404 } else { 200 }, &[], NYAA))
+    })));
+    let (svc, _rx) = service(store(), web, launcher.clone(), dir.path());
+    let mut s = svc.settings();
+    s.download.client = ClientKind::External;
+    svc.set_settings(s);
+    svc.startup();
+    let want = crate::pick::Want::Episode(12);
+    assert_eq!(svc.download_episode(FRIEREN, want).await, Ok(true));
+    svc.process_downloads().await;
+    let d = &svc.downloads()[0];
+    assert_eq!(d.state, DownloadState::HandedOff, "{:?}", d.last_error);
+    let calls = launcher.calls.lock().unwrap().clone();
+    assert!(calls[0].1[0].starts_with("magnet:"), "{calls:?}");
 }
 
 /// 7.6: the highest episode a search finds of an anime raises its released-episode hint, and
@@ -339,7 +401,8 @@ async fn a_double_episode_is_both() {
     }
     assert!(!crate::pick::Want::Episode(14).is(&double(14)));
 
-    svc.download_release(FRIEREN, crate::pick::Want::Episode(12), &double(12));
+    let _ =
+        svc.download_release_checked(FRIEREN, crate::pick::Want::Episode(12), &double(12), true);
     assert_eq!(svc.downloads()[0].episode, Some((12, 13)));
     assert_eq!(choice(&svc, 13), Some(EpisodeState::Taken));
     svc.run_followed().await;
@@ -361,7 +424,7 @@ async fn found_torrents_count_for_automatic_downloads() {
             ..Default::default()
         })
     };
-    svc.download_results(&[batch], Some(FRIEREN), None, None, false);
+    let _ = svc.download_results_checked(&[batch], Some(FRIEREN), None, None, None, false, true);
     assert_eq!(svc.downloads()[0].episode, Some((1, 28)));
     svc.run_followed().await;
     assert_eq!(svc.downloads().len(), 1);
@@ -406,7 +469,7 @@ async fn a_renamed_folder_is_followed() {
 #[test]
 fn only_an_existing_folder_becomes_the_animes() {
     let dir = tempfile::tempdir().unwrap();
-    let (svc, _rx) = service(
+    let (svc, rx) = service(
         store(),
         http(),
         Arc::new(FakeLauncher::default()),
@@ -425,9 +488,14 @@ fn only_an_existing_folder_becomes_the_animes() {
     };
     svc.on_handed_off(&job);
     assert_eq!(saved(), "");
+    assert!(drain(&rx).is_empty());
     std::fs::create_dir_all(&folder).unwrap();
     svc.on_handed_off(&job);
     assert_eq!(saved(), folder.to_string_lossy());
+    assert_eq!(drain(&rx), [TorrentEvent::AnimeFolderSet(FRIEREN)]);
+    // Already set: nothing written or emitted again.
+    svc.on_handed_off(&job);
+    assert!(drain(&rx).is_empty());
 }
 
 /// #438: off, or not on the Schedule: nothing is searched for. Coming on it starts now, not
@@ -571,10 +639,10 @@ async fn a_film_is_searched_for_months() {
     let hour = 3600;
     let next = || svc.state().followed_at.unwrap() - (NOW - 60);
     svc.run_followed().await;
-    assert_eq!(next(), hour);
+    assert_eq!(next(), 12 * hour);
     tokio::time::advance(Duration::from_secs(100 * 3600)).await;
     svc.run_followed().await;
-    assert_eq!(next(), 127 * hour);
+    assert_eq!(next() / hour, 108);
 
     let searches = web.requests().len();
     svc.startup();
@@ -588,7 +656,7 @@ async fn a_film_is_searched_for_months() {
     down.store(false, std::sync::atomic::Ordering::SeqCst);
     tokio::time::advance(Duration::from_secs(6 * 3600)).await;
     svc.run_followed().await;
-    assert_eq!(next(), 2047 * hour);
+    assert_eq!(next() / hour, 1171);
 }
 
 /// #438: a click takes the release an automatic download would, with those switched off too.
@@ -1106,7 +1174,7 @@ async fn smart_search_falls_back_to_plain_search() {
         .map(|r| r.url.clone())
         .collect();
     assert_eq!(urls.len(), 2, "{urls:#?}");
-    assert!(urls[0].contains("q=%28%22sousou%20frieren%22"), "{urls:#?}");
+    assert!(urls[0].contains("q=%28sousou%20frieren%29"), "{urls:#?}");
     // The drawer shows the plain query that ran, not the smart one.
     assert_eq!(r.query, "Sousou no Frieren");
     // A broadened result keeps the 1-minute TTL of a smart search without previews (12.3).
@@ -1133,21 +1201,20 @@ async fn smart_search_falls_back_to_plain_search() {
     assert_eq!(r.torrents.len(), 1);
 }
 
+/// AnimeTosho's answer: releases with these names, each on the site as `N.torrent`.
 fn tosho(titles: &[&str]) -> String {
-    let items: String = titles
+    let items: Vec<serde_json::Value> = titles
         .iter()
         .enumerate()
         .map(|(n, t)| {
-            format!(
-                "<item><title>{t}</title><link>https://animetosho.net/view/{n}</link>\
-                 <enclosure url=\"magnet:?xt=urn:btih:{n:040x}\" length=\"1\"/></item>"
-            )
+            serde_json::json!({
+                "title": t, "link": format!("https://animetosho.net/view/{n}"),
+                "torrent_url": format!("https://storage.animetosho.net/{n}.torrent"),
+                "info_hash": format!("{n:040x}"), "total_size": 1, "seeders": 5,
+            })
         })
         .collect();
-    format!(
-        "<rss version=\"2.0\"><channel><title>Tosho</title>\
-         <link>https://animetosho.net/</link>{items}</channel></rss>"
-    )
+    serde_json::Value::from(items).to_string()
 }
 
 /// The app's part: fetches the mapping of the anime into the store.
@@ -1206,10 +1273,7 @@ async fn animetosho_is_searched_by_episode_id() {
         .await
         .unwrap();
     let urls: Vec<String> = fake.requests().into_iter().map(|r| r.url).collect();
-    assert_eq!(
-        urls,
-        ["https://feed.animetosho.net/rss2?magnet_only=1&eid=274441"]
-    );
+    assert_eq!(urls, ["https://feed.animetosho.net/json?eid=274441"]);
     let of = |name: &str| {
         let p = r.torrents.iter().find(|p| p.torrent.name.contains(name));
         let p = p.unwrap();
@@ -1271,12 +1335,197 @@ async fn the_title_is_searched_when_the_episode_id_finds_nothing() {
     assert_eq!(by_id(3), [false, false]);
 }
 
+/// A later season that is not cached: its releases have nearly the name of the first one, and
+/// one of those must not download for it.
+#[tokio::test(start_paused = true)]
+async fn another_season_is_never_taken() {
+    let dir = tempfile::tempdir().unwrap();
+    let found = Arc::new(std::sync::Mutex::new(vec![
+        "[SubsPlease] Sousou no Frieren S2 - 12 (1080p)",
+        "[Erai-raws] Sousou no Frieren 2nd Season - 12 [1080p]",
+    ]));
+    let web = Arc::new(FakeHttp::with(Box::new({
+        let found = found.clone();
+        move |_: &HttpRequest| Some(resp(200, &[], &tosho(&found.lock().unwrap())))
+    })));
+    let launcher = Arc::new(FakeLauncher::default());
+    let (svc, _rx) = service(store(), web, launcher, dir.path());
+    let mut s = svc.settings();
+    s.discovery.search_source_id = "animetosho".into();
+    svc.set_settings(s);
+    let want = crate::pick::Want::Episode(12);
+    assert_eq!(svc.releases(FRIEREN, want).await, Ok(vec![]));
+    assert_eq!(svc.download_episode(FRIEREN, want).await, Ok(false));
+
+    // Neither when the site files it wrongly, or its files are read.
+    let r = svc.search_torrents(episode_search("animetosho")).await;
+    let mut t = r.unwrap().torrents.remove(0);
+    t.apply_file_episodes(vec![12], 1, 12);
+    assert!(!want.is(&t));
+
+    found.lock().unwrap().push("[X] Frieren - S01E12 [1080p]");
+    found
+        .lock()
+        .unwrap()
+        .push("[SubsPlease] Sousou no Frieren - 12 (1080p)");
+    tokio::time::advance(Duration::from_secs(3600)).await;
+    let list = svc.releases(FRIEREN, want).await.unwrap();
+    assert_eq!(list.len(), 2, "{list:#?}");
+    assert_eq!(svc.download_episode(FRIEREN, want).await, Ok(true));
+}
+
+/// The season before is cached with the anime: its other spelling finds and places releases.
+#[tokio::test(start_paused = true)]
+async fn a_later_season_knows_the_spellings_of_the_first() {
+    use seiton_core::{Relation, RelationType};
+    let dir = tempfile::tempdir().unwrap();
+    let store = store();
+    let to = |id: u32, relation_type, format| Relation {
+        relation_type,
+        id: AnimeId(id),
+        format: Some(format),
+        status: None,
+        title: "Aoashi".into(),
+    };
+    let anime = |id: u32, romaji: &str, format, relations| Anime {
+        id: AnimeId(id),
+        titles: Titles {
+            romaji: romaji.into(),
+            ..Default::default()
+        },
+        episodes: Some(12),
+        format: Some(format),
+        relations,
+        ..Default::default()
+    };
+    let (tv, film) = (MediaFormat::Tv, MediaFormat::Movie);
+    let mut first = anime(1, "Aoashi", tv, vec![]);
+    first.synonyms = vec!["Ao Ashi".into()];
+    let between = anime(
+        2,
+        "Aoashi Movie",
+        film,
+        vec![to(1, RelationType::Prequel, tv)],
+    );
+    let second = vec![
+        to(2, RelationType::Prequel, film),
+        to(9, RelationType::Adaptation, tv),
+    ];
+    let second = anime(3, "Aoashi 2nd Season", tv, second);
+    for a in [&first, &between, &second] {
+        store.upsert_anime(a, 0).unwrap();
+    }
+    let web = Arc::new(FakeHttp::with(Box::new(|_: &HttpRequest| {
+        let names = [
+            "[SubsPlease] Ao Ashi S2 - 10 (1080p)",
+            "[SubsPlease] Aoashi - 10 (1080p)",
+        ];
+        Some(resp(200, &[], &tosho(&names)))
+    })));
+    let launcher = Arc::new(FakeLauncher::default());
+    let (svc, _rx) = service(store.clone(), web.clone(), launcher, dir.path());
+    let media = |id| crate::lookup::search_media(&store, &svc.anime_view(AnimeId(id)).unwrap(), 10);
+    let m = media(3);
+    assert!(m.prequel && m.has_related);
+    assert_eq!(m.earlier, ["Aoashi", "Ao Ashi"]);
+    // A film before the first season is no season.
+    let m = media(2);
+    assert_eq!((m.prequel, m.earlier.len()), (true, 2));
+    assert!(!media(1).prequel);
+
+    let req = SearchRequest {
+        media_id: AnimeId(3),
+        options: SmartSearchOptions {
+            episode_number: 10,
+            ..Default::default()
+        },
+        ..episode_search("animetosho")
+    };
+    let r = svc.search_torrents(req).await.unwrap();
+    let sure: Vec<bool> = r.torrents.iter().map(|t| t.torrent.confirmed).collect();
+    assert_eq!(sure, [true, false]);
+    let url = &web.requests()[0].url;
+    assert!(
+        url.contains("%28%28aoashi%29%20%7C%20%28%22ao%20ashi%22%29%29"),
+        "{url}"
+    );
+}
+
+/// Another season or episode goes below what can be the right one, however many seed it.
+#[tokio::test(start_paused = true)]
+async fn other_seasons_go_last() {
+    let dir = tempfile::tempdir().unwrap();
+    let web = Arc::new(FakeHttp::with(Box::new(|_: &HttpRequest| {
+        let names = [
+            "[A] Sousou no Frieren S02E12 (1080p)",
+            "[A] Sousou no Frieren - 12 (1080p)",
+            "[B] Sousou no Frieren - 12 (1080p)",
+        ];
+        let mut items: Vec<serde_json::Value> = serde_json::from_str(&tosho(&names)).unwrap();
+        items[0]["seeders"] = 900.into();
+        items[2]["seeders"] = 50.into();
+        Some(resp(200, &[], &serde_json::Value::from(items).to_string()))
+    })));
+    let launcher = Arc::new(FakeLauncher::default());
+    let (svc, _rx) = service(store(), web, launcher, dir.path());
+    let r = svc
+        .search_torrents(episode_search("animetosho"))
+        .await
+        .unwrap();
+    let rows: Vec<_> = r
+        .torrents
+        .iter()
+        .map(|t| (t.torrent.seeders, t.torrent.other))
+        .collect();
+    assert_eq!(rows, [(50, false), (5, false), (900, true)]);
+}
+
+/// The star keeps what the release was, and comes off as a whole.
+#[tokio::test(start_paused = true)]
+async fn the_star_keeps_the_kind() {
+    let dir = tempfile::tempdir().unwrap();
+    let launcher = Arc::new(FakeLauncher::default());
+    let (svc, _rx) = service(store(), http(), launcher, dir.path());
+    let t = ProviderTorrent {
+        name: "[Erai-raws] Sousou no Frieren - 05 [1080p CR WEBRip HEVC AAC]".into(),
+        ..Default::default()
+    };
+    svc.prefer_like(FRIEREN, &t);
+    let w = svc.wishes(FRIEREN);
+    assert_eq!(
+        (w.groups[0].as_str(), w.quality.as_str()),
+        ("Erai-raws", "1080p")
+    );
+    assert_eq!(
+        (w.kind.codec.as_str(), w.kind.source.as_str()),
+        ("HEVC", "CR")
+    );
+    // Only on this one of the two kinds the group makes.
+    let avc = ProviderTorrent {
+        name: "[Erai-raws] Sousou no Frieren - 05 [1080p CR WEB-DL AVC AAC]".into(),
+        ..Default::default()
+    };
+    let on = || {
+        let w = &svc.shows()[&FRIEREN].wishes;
+        (w.starred(&t), w.starred(&avc))
+    };
+    assert_eq!(on(), (true, false));
+    svc.prefer_release(FRIEREN, "", "");
+    assert_eq!(svc.shows()[&FRIEREN].wishes, Default::default());
+    assert_eq!(on(), (false, false));
+    // One from before kinds is on both, and comes off both.
+    svc.prefer_release(FRIEREN, "Erai-raws", "1080p");
+    assert_eq!(on(), (true, true));
+    svc.prefer_release(FRIEREN, "", "");
+    assert_eq!(on(), (false, false));
+}
+
 /// NekoBT files releases under the TVDB series; the episode is part of the name.
 #[tokio::test(start_paused = true)]
 async fn nekobt_is_searched_by_series_too() {
     let dir = tempfile::tempdir().unwrap();
     let fake = Arc::new(FakeHttp::with(Box::new(|_: &HttpRequest| {
-        Some(resp(200, &[], &tosho(&[])))
+        Some(resp(200, &[], "<rss><channel></channel></rss>"))
     })));
     let store = store();
     let launcher = Arc::new(FakeLauncher::default());
@@ -1435,12 +1684,14 @@ fn queue_magnet(svc: &TorrentService, dir: &std::path::Path) {
         },
         ..Default::default()
     };
-    svc.download_results(
+    let _ = svc.download_results_checked(
         &[found(t)],
         None,
         Some(dir.join("dl")),
         Some(crate::download::FileSelection::Deselect(vec![1])),
+        None,
         false,
+        true,
     );
 }
 
@@ -1651,7 +1902,34 @@ fn queue_plain_magnet(svc: &TorrentService, n: u8) {
         },
         ..Default::default()
     };
-    svc.download_results(&[found(t)], None, None, None, false);
+    let _ = svc.download_results_checked(&[found(t)], None, None, None, None, false, true);
+}
+
+/// "Retry in 9m" on a card: a click does not wait out the time.
+#[tokio::test(start_paused = true)]
+async fn retry_tries_a_waiting_download_at_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let launcher = Arc::new(FakeLauncher::default());
+    let (svc, _rx) = service(store(), http(), launcher.clone(), dir.path());
+    // The built-in client would want a download folder first.
+    let mut s = svc.settings();
+    s.download.client = ClientKind::External;
+    svc.set_settings(s);
+    queue_plain_magnet(&svc, 1);
+    let mut d = svc.downloads().remove(0);
+    d.attempts = 2;
+    d.last_error = Some("Server returned HTTP 503.".into());
+    d.next_attempt_at = Some(svc.now() + 600);
+    svc.db().update_download(&d, svc.now()).unwrap();
+    svc.process_downloads().await;
+    assert_eq!(svc.downloads()[0].state, DownloadState::Queued);
+    assert!(launcher.calls.lock().unwrap().is_empty(), "backing off");
+
+    svc.retry_download(d.id);
+    svc.process_downloads().await;
+    let d = svc.downloads().remove(0);
+    assert_eq!(d.state, DownloadState::HandedOff, "{:?}", d.last_error);
+    assert_eq!(launcher.calls.lock().unwrap().len(), 1);
 }
 
 /// #285: a closed client is a normal state. With "start the client" off the downloads wait,
@@ -2002,8 +2280,13 @@ async fn two_starting_clients_keep_their_own_wait() {
     s.clients.qbittorrent.path = "qbittorrent".into();
     s.clients.transmission.path = "transmission".into();
     svc.set_settings(s);
-    qbit.up.store(false, SeqCst);
+    // Already in qBittorrent waiting for its file list, so switching clients leaves it there.
+    qbit.files_after.store(usize::MAX, SeqCst);
     queue_magnet(&svc, dir.path());
+    svc.process_downloads().await;
+    assert_eq!(svc.downloads()[0].state, DownloadState::AwaitingFiles);
+    qbit.up.store(false, SeqCst);
+    tokio::time::advance(Duration::from_secs(1)).await;
     let mut s = svc.settings();
     s.download.client = ClientKind::Transmission;
     svc.set_settings(s);
@@ -2019,7 +2302,15 @@ async fn two_starting_clients_keep_their_own_wait() {
         },
         ..Default::default()
     };
-    svc.download_results(&[found(t)], None, Some(dir.path().join("dl")), None, false);
+    let _ = svc.download_results_checked(
+        &[found(t)],
+        None,
+        Some(dir.path().join("dl")),
+        None,
+        None,
+        false,
+        true,
+    );
     drain(&rx);
     let spawns = || launcher.calls.lock().unwrap().len();
     let jobs = || {
@@ -2048,7 +2339,7 @@ async fn two_starting_clients_keep_their_own_wait() {
     assert_eq!(
         j,
         [
-            (ClientKind::QBittorrent, DownloadState::Queued, 0),
+            (ClientKind::QBittorrent, DownloadState::AwaitingFiles, 0),
             (ClientKind::Transmission, DownloadState::Queued, 0)
         ]
     );
@@ -2077,6 +2368,298 @@ async fn two_starting_clients_keep_their_own_wait() {
     );
 }
 
+/// Waiting downloads (`queued`, `held`) follow a client switch (and leftovers follow at startup),
+/// retrying a failed download uses the selected client, and anything already at the old client
+/// stays there.
+#[cfg(feature = "builtin-client")]
+#[tokio::test(start_paused = true)]
+async fn waiting_and_retried_downloads_follow_the_selected_client() {
+    use crate::download::DownloadRequest;
+    use std::sync::atomic::Ordering::SeqCst;
+
+    let dir = tempfile::tempdir().unwrap();
+    let default_folder = dir.path().join("Downloads");
+    let (svc, rx, qbit, local, _launcher) = qbit_service(dir.path());
+    svc.set_config(ServiceConfig {
+        data_dir: dir.path().to_path_buf(),
+        default_folder: Some(default_folder.clone()),
+        ..Default::default()
+    });
+    let mut s = svc.settings();
+    s.download.start_client = false;
+    svc.set_settings(s);
+
+    // 1. One download already handed off to qBittorrent stays on qBittorrent.
+    queue_plain_magnet(&svc, 1);
+    svc.process_downloads().await;
+    let handed_off = svc.downloads()[0].id;
+    assert_eq!(
+        svc.db().download(handed_off).unwrap().unwrap().state,
+        DownloadState::HandedOff
+    );
+
+    // 2. A queued download (without a destination) waits for closed qBittorrent.
+    qbit.up.store(false, SeqCst);
+    let hash_q = "0000000000000000000000000000000000000002";
+    let mut req_q = DownloadRequest::from_item(
+        &TorrentItem {
+            title: "Queued show - 02".into(),
+            link: format!("magnet:?xt=urn:btih:{hash_q}"),
+            magnet: Some(format!("magnet:?xt=urn:btih:{hash_q}")),
+            info_hash: Some(hash_q.into()),
+            ..Default::default()
+        },
+        None,
+        None,
+        DownloadOrigin::Manual,
+    );
+    req_q.client = ClientKind::QBittorrent;
+    let queued = svc.db().insert_download(&req_q, svc.now()).unwrap();
+    svc.process_downloads().await;
+    assert!(
+        svc.db()
+            .download(queued)
+            .unwrap()
+            .unwrap()
+            .next_attempt_at
+            .is_some()
+    );
+
+    // 3. A held download made while qBittorrent was selected.
+    let mut s = svc.settings();
+    s.download.queue_start = crate::settings::QueueStart::Manual;
+    svc.set_settings(s);
+    queue_plain_magnet(&svc, 3);
+    let held = svc.downloads().last().unwrap().id;
+    assert_eq!(
+        svc.db().download(held).unwrap().unwrap().state,
+        DownloadState::Held
+    );
+
+    // 4. A failed download on qBittorrent.
+    queue_plain_magnet(&svc, 4);
+    let failed = svc.downloads().last().unwrap().id;
+    let mut f = svc.db().download(failed).unwrap().unwrap();
+    f.state = DownloadState::Failed;
+    f.last_error = Some("old error".into());
+    svc.db().update_download(&f, svc.now()).unwrap();
+
+    // Switch to built-in: queued and held move right away (with retry time cleared), handed-off
+    // and failed stay on qBittorrent until failed is retried.
+    let qbit_adds_before = paths(&local, 0)
+        .iter()
+        .filter(|p| *p == "/torrents/add")
+        .count();
+    drain(&rx);
+    let mut s = svc.settings();
+    s.download.client = ClientKind::Builtin;
+    svc.set_settings(s);
+    assert!(drain(&rx).contains(&TorrentEvent::DownloadsChanged));
+
+    let dl = |id| svc.db().download(id).unwrap().unwrap();
+    assert_eq!(dl(handed_off).client, ClientKind::QBittorrent);
+    assert_eq!(dl(queued).client, ClientKind::Builtin);
+    assert_eq!(dl(queued).next_attempt_at, None);
+    assert_eq!(dl(held).client, ClientKind::Builtin);
+    assert_eq!(dl(failed).client, ClientKind::QBittorrent);
+    assert!(svc.client_wait().is_none());
+
+    // Queued starts immediately on built-in and gets its default folder.
+    svc.process_downloads().await;
+    assert_eq!(dl(queued).state, DownloadState::HandedOff);
+    let builtin_q = svc.db().builtin_torrent(hash_q).unwrap().unwrap();
+    assert_eq!(builtin_q.folder, default_folder);
+
+    // Starting the held download and retrying the failed download both use built-in.
+    svc.start_download(held);
+    svc.retry_download(failed);
+    assert_eq!(dl(failed).client, ClientKind::Builtin);
+    svc.process_downloads().await;
+    assert_eq!(dl(held).state, DownloadState::HandedOff);
+    assert_eq!(dl(failed).state, DownloadState::HandedOff);
+    let qbit_adds_after = paths(&local, 0)
+        .iter()
+        .filter(|p| *p == "/torrents/add")
+        .count();
+    assert_eq!(qbit_adds_after, qbit_adds_before);
+
+    // Leftovers from an older run (already saved with another client) move once at startup.
+    let insert_old = |n: u32, state: DownloadState, next: Option<i64>| {
+        let hash = format!("{n:040x}");
+        let mut req = DownloadRequest::from_item(
+            &TorrentItem {
+                title: format!("Leftover - {n}"),
+                link: format!("magnet:?xt=urn:btih:{hash}"),
+                magnet: Some(format!("magnet:?xt=urn:btih:{hash}")),
+                info_hash: Some(hash),
+                ..Default::default()
+            },
+            None,
+            None,
+            DownloadOrigin::Manual,
+        );
+        req.client = ClientKind::QBittorrent;
+        req.state = state;
+        let id = svc.db().enqueue_download(&req, svc.now()).unwrap().unwrap();
+        if let Some(at) = next {
+            let mut row = dl(id);
+            row.next_attempt_at = Some(at);
+            svc.db().update_download(&row, svc.now()).unwrap();
+        }
+        id
+    };
+    let old_queued = insert_old(5, DownloadState::Queued, Some(svc.now() + 300));
+    let old_held = insert_old(6, DownloadState::Held, None);
+    let old_awaiting = insert_old(7, DownloadState::Queued, None);
+    let mut aw = dl(old_awaiting);
+    aw.state = DownloadState::AwaitingFiles;
+    svc.db().update_download(&aw, svc.now()).unwrap();
+
+    svc.startup();
+    assert_eq!(dl(old_queued).client, ClientKind::Builtin);
+    assert_eq!(dl(old_queued).next_attempt_at, None);
+    assert_eq!(dl(old_held).client, ClientKind::Builtin);
+    assert_eq!(dl(old_awaiting).client, ClientKind::QBittorrent);
+    assert_eq!(dl(handed_off).client, ClientKind::QBittorrent);
+
+    svc.close().await;
+}
+
+/// Switching clients while `process_downloads` is waiting on the old client (whether it then
+/// answers or is unreachable) or while a `Fetching` job fails and returns to `Queued` moves the
+/// download straight to the new client with no wait left from the old one.
+#[cfg(feature = "builtin-client")]
+#[tokio::test(start_paused = true)]
+async fn client_switch_while_asking_old_client_moves_download_to_new_client() {
+    use std::sync::atomic::Ordering::SeqCst;
+
+    // 1 & 2: switching to Built-in while `client_ready(qBittorrent).await` is waiting, both when
+    // qBittorrent is closed and when it answers.
+    for up in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let (svc, _rx, qbit, local, _launcher) = qbit_service(dir.path());
+        svc.set_config(ServiceConfig {
+            data_dir: dir.path().to_path_buf(),
+            default_folder: Some(dir.path().join("Downloads")),
+            ..Default::default()
+        });
+        let mut s = svc.settings();
+        s.download.start_client = false;
+        svc.set_settings(s);
+        qbit.up.store(up, SeqCst);
+
+        queue_plain_magnet(&svc, 1);
+        let id = svc.downloads()[0].id;
+        let switch = svc.clone();
+        *qbit.on_request.lock().unwrap() = Some(Box::new(move || {
+            let mut s = switch.settings();
+            s.download.client = ClientKind::Builtin;
+            switch.set_settings(s);
+        }));
+
+        svc.process_downloads().await;
+        let d = svc.db().download(id).unwrap().unwrap();
+        assert_eq!(d.client, ClientKind::Builtin, "client up: {up}");
+        assert_eq!(d.state, DownloadState::HandedOff, "client up: {up}");
+        assert_eq!(d.next_attempt_at, None, "client up: {up}");
+        assert!(
+            !local
+                .requests()
+                .iter()
+                .any(|r| r.url.contains("/torrents/add")),
+            "nothing was sent to qBittorrent (up: {up})"
+        );
+        assert!(svc.client_wait().is_none(), "client up: {up}");
+        assert_eq!(svc.db().builtin_torrents().unwrap().len(), 1);
+        svc.close().await;
+    }
+
+    // 3: a job already in `Fetching` whose add fails (qBittorrent went down mid-add) returns to
+    // `Queued`; if the user switched to Built-in meanwhile, it moves to Built-in with no wait.
+    let dir = tempfile::tempdir().unwrap();
+    let (svc, _rx, qbit, _local, _launcher) = qbit_service(dir.path());
+    svc.set_config(ServiceConfig {
+        data_dir: dir.path().to_path_buf(),
+        default_folder: Some(dir.path().join("Downloads")),
+        ..Default::default()
+    });
+    let mut s = svc.settings();
+    s.download.start_client = false;
+    svc.set_settings(s);
+    queue_plain_magnet(&svc, 3);
+    let id = svc.downloads()[0].id;
+    let switch = svc.clone();
+    let down = qbit.clone();
+    *qbit.on_add.lock().unwrap() = Some(Box::new(move || {
+        down.up.store(false, SeqCst);
+        let mut s = switch.settings();
+        s.download.client = ClientKind::Builtin;
+        switch.set_settings(s);
+    }));
+    svc.process_downloads().await;
+    let d = svc.db().download(id).unwrap().unwrap();
+    assert_eq!(d.client, ClientKind::Builtin);
+    assert_eq!(d.state, DownloadState::HandedOff, "{:?}", d.last_error);
+    assert_eq!(d.next_attempt_at, None);
+    assert!(svc.client_wait().is_none());
+    assert_eq!(svc.db().builtin_torrents().unwrap().len(), 1);
+    svc.close().await;
+}
+
+/// Without a user-chosen folder, files indexed on a disconnected library drive still keep that
+/// folder as the destination (waiting for the drive) even when a second library folder is online.
+#[tokio::test(start_paused = true)]
+async fn missing_library_drive_waits_even_without_user_folder() {
+    let dir = tempfile::tempdir().unwrap();
+    let missing_root = dir.path().join("DisconnectedDrive");
+    let missing_folder = missing_root.join("Sousou no Frieren");
+    let online_root = dir.path().join("OnlineLibrary");
+    std::fs::create_dir_all(&online_root).unwrap();
+
+    let (svc, _rx) = service(
+        store(),
+        http(),
+        Arc::new(FakeLauncher::default()),
+        dir.path(),
+    );
+    let mut s = svc.settings();
+    s.download.client = ClientKind::External;
+    svc.set_settings(s);
+    // No user folder set; the library index reports the anime's files on the missing drive.
+    assert!(
+        svc.db()
+            .store()
+            .get_anime_user(FRIEREN)
+            .unwrap()
+            .unwrap_or_default()
+            .folder
+            .is_empty()
+    );
+    svc.set_library(LibraryInfo {
+        folders: HashMap::from([(FRIEREN, missing_folder.clone())]),
+        roots: vec![missing_root.clone(), online_root],
+        ..Default::default()
+    });
+
+    assert_eq!(
+        svc.destination(svc.anime_view(FRIEREN).as_ref(), ""),
+        Some((missing_folder.clone(), false))
+    );
+    let want = crate::pick::Want::Episode(12);
+    assert_eq!(svc.download_episode(FRIEREN, want).await, Ok(true));
+    svc.process_downloads().await;
+    let d = svc.downloads().remove(0);
+    assert_eq!(d.destination, Some(missing_folder));
+    assert_eq!(d.state, DownloadState::Queued);
+    assert!(
+        d.last_error
+            .as_deref()
+            .is_some_and(|e| e.contains("is not connected")),
+        "{:?}",
+        d.last_error
+    );
+}
+
 /// #361: the built-in client is always there, so a download goes to it without a wait, and its
 /// queue row ends as done, also when the torrent was complete before the row was handed off.
 #[cfg(feature = "builtin-client")]
@@ -2099,7 +2682,7 @@ async fn built_in_client_takes_downloads_and_finishes_their_rows() {
         let mut req = DownloadRequest::from_item(&item, None, None, DownloadOrigin::Manual);
         req.client = ClientKind::Builtin;
         req.destination = Some(dir.path().join("anime"));
-        svc.enqueue(req, svc.now()).unwrap()
+        svc.db().insert_download(&req, svc.now()).unwrap()
     };
     let state = |id| svc.db().download(id).unwrap().unwrap().state;
 
@@ -2151,7 +2734,7 @@ async fn built_in_client_has_a_default_folder() {
     };
     let mut req = DownloadRequest::from_item(&item, None, None, DownloadOrigin::Manual);
     req.client = ClientKind::Builtin;
-    let id = svc.enqueue(req, svc.now()).unwrap();
+    let id = svc.db().insert_download(&req, svc.now()).unwrap();
     svc.tick().await;
     let job = svc.db().download(id).unwrap().unwrap();
     assert_eq!(job.state, DownloadState::HandedOff, "{:?}", job.last_error);
@@ -2430,7 +3013,10 @@ mod batch {
             req.client = ClientKind::Builtin;
             req.destination = Some(self.folder());
             req.file_selection = selection;
-            self.svc.enqueue(req, self.svc.now()).expect("queued")
+            self.svc
+                .db()
+                .insert_download(&req, self.svc.now())
+                .expect("queued")
         }
 
         async fn ask(&self, selection: Option<FileSelection>) -> i64 {
@@ -2541,12 +3127,14 @@ mod batch {
                 ..Default::default()
             };
             let folder = Some(b.folder());
-            b.svc.download_results(
+            let _ = b.svc.download_results_checked(
                 &[super::found(found)],
                 media,
                 folder,
                 episodes(1..=2),
+                None,
                 false,
+                true,
             );
         };
         find(&b.link, Some(AnimeId(154587)));
@@ -2604,7 +3192,7 @@ mod batch {
         let mut job = b.svc.db().download(id).unwrap().unwrap();
         assert!(matches!(
             b.svc.run_job(&mut job).await,
-            Ok(JobStep::AwaitFiles)
+            Ok(JobStep::AwaitFiles { added: true })
         ));
         assert_eq!(b.wanted().0, [] as [u32; 0]);
         b.svc.process_downloads().await;
@@ -2684,7 +3272,7 @@ mod batch {
         let mut job = b.svc.db().download(b.queue(None)).unwrap().unwrap();
         b.svc.remove_download(job.id);
         job.client = ClientKind::External;
-        let id = b.svc.enqueue(job, b.svc.now()).unwrap();
+        let id = b.svc.db().insert_download(&job, b.svc.now()).unwrap();
         let user = b.svc.clone();
         *b.on_fetch.lock().unwrap() = Some(Box::new(move || user.cancel_download(id)));
         b.svc.process_downloads().await;
@@ -2705,7 +3293,7 @@ mod batch {
                 let mut job = b.svc.db().download(id).unwrap().unwrap();
                 let added = match b.svc.run_job(&mut job).await {
                     Ok(JobStep::Done { added, .. }) => added,
-                    Ok(JobStep::AwaitFiles) => false,
+                    Ok(JobStep::AwaitFiles { .. }) => false,
                     _ => panic!("not added"),
                 };
                 assert!(b.row().is_some());
@@ -2730,7 +3318,7 @@ mod batch {
         b.svc.remove_download(job.id);
         job.magnet = Some(b.link.clone());
         job.info_hash = Some(other);
-        let id = b.svc.enqueue(job, b.svc.now()).unwrap();
+        let id = b.svc.db().insert_download(&job, b.svc.now()).unwrap();
         b.svc.process_downloads().await;
         assert_eq!(b.state(id), DownloadState::HandedOff);
         let done = |t: &mut BuiltinTorrent| t.done_at = Some(1);
@@ -2761,5 +3349,1444 @@ mod batch {
         b.svc.db().delete_download(id).unwrap();
         b.svc.startup();
         assert!(b.row().is_some());
+    }
+}
+
+/// Helper: build a TorrentPreview for episode range `range` with a distinct `hash` and `link`.
+fn preview_release(title: &str, hash: &str, range: Option<(u32, u32)>) -> TorrentPreview {
+    let link = format!("magnet:?xt=urn:btih:{hash}");
+    TorrentPreview {
+        torrent: crate::search::ProviderTorrent {
+            name: title.into(),
+            info_hash: hash.into(),
+            item: TorrentItem {
+                title: title.into(),
+                link: link.clone(),
+                magnet: Some(link),
+                info_hash: Some(hash.into()),
+                source_id: "nyaa".into(),
+                ..Default::default()
+            },
+            ..Default::default()
+        },
+        episode: range.map(|(a, _)| a),
+        range,
+        episodes: Vec::new(),
+    }
+}
+
+struct TrackedTorrent {
+    hash: String,
+    progress: f64,
+    files: Vec<String>,
+    state: Option<String>,
+}
+
+/// Pretend qBittorrent that tracks active torrents and records `/torrents/delete` calls.
+struct TrackedQbit {
+    up: std::sync::atomic::AtomicBool,
+    torrents: std::sync::Mutex<Vec<TrackedTorrent>>,
+    deleted: std::sync::Mutex<Vec<(String, bool)>>,
+}
+
+impl TrackedQbit {
+    fn new() -> Arc<Self> {
+        Arc::new(Self {
+            up: std::sync::atomic::AtomicBool::new(true),
+            torrents: std::sync::Mutex::new(Vec::new()),
+            deleted: std::sync::Mutex::new(Vec::new()),
+        })
+    }
+
+    fn set_progress(&self, hash: &str, progress: f64) {
+        let mut t = self.torrents.lock().unwrap();
+        if let Some(entry) = t.iter_mut().find(|e| e.hash.eq_ignore_ascii_case(hash)) {
+            entry.progress = progress;
+        } else {
+            t.push(TrackedTorrent {
+                hash: hash.to_lowercase(),
+                progress,
+                files: Vec::new(),
+                state: None,
+            });
+        }
+    }
+
+    fn set_state(&self, hash: &str, state: &str) {
+        let mut t = self.torrents.lock().unwrap();
+        if let Some(entry) = t.iter_mut().find(|e| e.hash.eq_ignore_ascii_case(hash)) {
+            entry.state = Some(state.to_string());
+        } else {
+            t.push(TrackedTorrent {
+                hash: hash.to_lowercase(),
+                progress: 0.5,
+                files: Vec::new(),
+                state: Some(state.to_string()),
+            });
+        }
+    }
+
+    fn set_files(&self, hash: &str, files: Vec<String>) {
+        let mut t = self.torrents.lock().unwrap();
+        if let Some(entry) = t.iter_mut().find(|e| e.hash.eq_ignore_ascii_case(hash)) {
+            entry.files = files;
+        } else {
+            t.push(TrackedTorrent {
+                hash: hash.to_lowercase(),
+                progress: 0.2,
+                files,
+                state: None,
+            });
+        }
+    }
+}
+
+fn tracked_qbit_service_on(
+    st: Store,
+    dir: &std::path::Path,
+    web: Arc<FakeHttp>,
+    qbit: Arc<TrackedQbit>,
+) -> (
+    TorrentService,
+    async_channel::Receiver<TorrentEvent>,
+    Arc<TrackedQbit>,
+) {
+    use std::sync::atomic::Ordering::SeqCst;
+    let q = qbit.clone();
+    let local = Arc::new(FakeHttp::with(Box::new(move |req: &HttpRequest| {
+        if !q.up.load(SeqCst) {
+            return None;
+        }
+        if req.url.contains("/torrents/properties") {
+            let hash = req.url.split("hash=").nth(1).unwrap_or("");
+            let exists = q
+                .torrents
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|e| e.hash.eq_ignore_ascii_case(hash));
+            return Some(if exists {
+                resp(200, &[], "{}")
+            } else {
+                resp(404, &[], "")
+            });
+        }
+        let body = if req.url.contains("/app/version") {
+            "v5.0.0".to_string()
+        } else if req.url.contains("/torrents/add") {
+            let raw = String::from_utf8_lossy(req.body.as_deref().unwrap_or(&[]));
+            if let Some(magnet) = raw.lines().find(|l| l.starts_with("magnet:"))
+                && let Some(hash) = crate::magnet::extract_info_hash(magnet.trim())
+            {
+                let mut t = q.torrents.lock().unwrap();
+                if t.iter().any(|e| e.hash.eq_ignore_ascii_case(&hash)) {
+                    return Some(resp(200, &[], "Fails."));
+                }
+                t.push(TrackedTorrent {
+                    hash,
+                    progress: 0.25,
+                    files: Vec::new(),
+                    state: None,
+                });
+            }
+            "Ok.".to_string()
+        } else if req.url.contains("/torrents/info") {
+            let list: Vec<serde_json::Value> = q
+                .torrents
+                .lock()
+                .unwrap()
+                .iter()
+                .map(|e| {
+                    let state = e.state.as_deref().unwrap_or(if e.progress >= 1.0 {
+                        "uploading"
+                    } else {
+                        "downloading"
+                    });
+                    serde_json::json!({
+                        "hash": e.hash,
+                        "name": "Torrent",
+                        "size": 1000,
+                        "progress": e.progress,
+                        "dlspeed": 0,
+                        "upspeed": 0,
+                        "eta": 0,
+                        "num_seeds": 1,
+                        "state": state,
+                        "content_path": ""
+                    })
+                })
+                .collect();
+            serde_json::to_string(&list).unwrap()
+        } else if req.url.contains("/torrents/files") {
+            let hash = req.url.split("hash=").nth(1).unwrap_or("");
+            let files: Vec<serde_json::Value> = q
+                .torrents
+                .lock()
+                .unwrap()
+                .iter()
+                .find(|e| e.hash.eq_ignore_ascii_case(hash))
+                .map(|e| {
+                    e.files
+                        .iter()
+                        .enumerate()
+                        .map(|(i, name)| serde_json::json!({"index": i, "name": name, "size": 10}))
+                        .collect()
+                })
+                .unwrap_or_default();
+            serde_json::to_string(&files).unwrap()
+        } else if req.url.contains("/torrents/delete") {
+            let raw = String::from_utf8_lossy(req.body.as_deref().unwrap_or(&[]));
+            let delete_files = raw.contains("deleteFiles=true");
+            let hashes_part = raw
+                .split("hashes=")
+                .nth(1)
+                .and_then(|s| s.split('&').next())
+                .unwrap_or("");
+            for h in hashes_part.split('|').filter(|s| !s.is_empty()) {
+                q.deleted
+                    .lock()
+                    .unwrap()
+                    .push((h.to_lowercase(), delete_files));
+                q.torrents
+                    .lock()
+                    .unwrap()
+                    .retain(|e| !e.hash.eq_ignore_ascii_case(h));
+            }
+            "Ok.".to_string()
+        } else {
+            "Ok.".to_string()
+        };
+        Some(resp(200, &[], &body))
+    })));
+    let (svc, rx) = TorrentService::new(
+        st,
+        web,
+        local,
+        Arc::new(FakeLauncher::default()),
+        Arc::new(TokioClock::new(NOW)),
+        ServiceConfig {
+            data_dir: dir.to_path_buf(),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let mut s = svc.settings();
+    s.discovery.search_source_id = "nyaa".into();
+    s.download.client = ClientKind::QBittorrent;
+    s.download.start_client = false;
+    svc.set_settings(s);
+    drain(&rx);
+    (svc, rx, qbit)
+}
+
+fn tracked_qbit_service(
+    dir: &std::path::Path,
+    web: Arc<FakeHttp>,
+) -> (
+    TorrentService,
+    async_channel::Receiver<TorrentEvent>,
+    Arc<TrackedQbit>,
+) {
+    tracked_qbit_service_on(store(), dir, web, TrackedQbit::new())
+}
+
+/// Gap B: click-search re-checks after its search finishes; if another pick arrived (or the
+/// episode came on disk) meanwhile, it adds nothing.
+#[tokio::test(start_paused = true)]
+async fn click_search_skips_when_pick_or_file_arrives_meanwhile() {
+    let dir = tempfile::tempdir().unwrap();
+    let hook: Arc<Hook> = Arc::default();
+    let h = hook.clone();
+    let web = Arc::new(FakeHttp::with(Box::new(move |req: &HttpRequest| {
+        if let Some(f) = h.lock().unwrap().take() {
+            f();
+        }
+        req.url
+            .contains("nyaa.si")
+            .then(|| resp(200, &[("ETag", "e1")], NYAA))
+    })));
+    let (svc, _rx, _qbit) = tracked_qbit_service(dir.path(), web);
+
+    let manual = preview_release(
+        "[Manual] Sousou no Frieren - 12",
+        &"a".repeat(40),
+        Some((12, 12)),
+    );
+    let svc2 = svc.clone();
+    let m2 = manual.clone();
+    *hook.lock().unwrap() = Some(Box::new(move || {
+        let _ = svc2.download_release_checked(FRIEREN, crate::pick::Want::Episode(12), &m2, true);
+    }));
+
+    assert_eq!(
+        svc.download_episode(FRIEREN, crate::pick::Want::Episode(12))
+            .await,
+        Ok(true)
+    );
+    let jobs = svc.downloads();
+    assert_eq!(jobs.len(), 1, "click-search must not add a second download");
+    assert_eq!(jobs[0].info_hash.as_deref(), Some("a".repeat(40).as_str()));
+
+    // Episode came on disk during the search: adds nothing either.
+    let dir2 = tempfile::tempdir().unwrap();
+    let hook2: Arc<Hook> = Arc::default();
+    let h2 = hook2.clone();
+    let web2 = Arc::new(FakeHttp::with(Box::new(move |req: &HttpRequest| {
+        if let Some(f) = h2.lock().unwrap().take() {
+            f();
+        }
+        req.url
+            .contains("nyaa.si")
+            .then(|| resp(200, &[("ETag", "e1")], NYAA))
+    })));
+    let (svc_disk, _rx, _qbit) = tracked_qbit_service(dir2.path(), web2);
+    let svc3 = svc_disk.clone();
+    *hook2.lock().unwrap() = Some(Box::new(move || {
+        let mut lib = LibraryInfo::default();
+        lib.available.insert(FRIEREN, [12].into());
+        svc3.set_library(lib);
+    }));
+    assert_eq!(
+        svc_disk
+            .download_episode(FRIEREN, crate::pick::Want::Episode(12))
+            .await,
+        Ok(true)
+    );
+    assert!(svc_disk.downloads().is_empty());
+}
+
+/// Gaps D, F, G: replacing while waiting, on hold, failed, or downloading saves the new one
+/// first, cancels the old one, and removes an unfinished client torrent with its files.
+/// Finished downloads, wider batches, and torrents Seiton did not start are never replaced.
+#[tokio::test(start_paused = true)]
+async fn replacing_covers_unfinished_same_episode_and_never_touches_finished_batch_or_adopted() {
+    use std::sync::atomic::Ordering::SeqCst;
+    let dir = tempfile::tempdir().unwrap();
+    let (svc, _rx, qbit) = tracked_qbit_service(dir.path(), http());
+    let want5 = crate::pick::Want::Episode(5);
+    let h1 = "1".repeat(40);
+    let h2 = "2".repeat(40);
+    let h3 = "3".repeat(40);
+    let h4 = "4".repeat(40);
+    let h5 = "5".repeat(40);
+    let h6 = "6".repeat(40);
+
+    // 1. Replace while waiting (Queued).
+    let r1 = preview_release("[A] Sousou no Frieren - 05", &h1, Some((5, 5)));
+    let r2 = preview_release("[B] Sousou no Frieren - 05", &h2, Some((5, 5)));
+    assert_eq!(
+        svc.download_release_checked(FRIEREN, want5, &r1, false),
+        DownloadResult::Queued(1)
+    );
+    // Without allow_replace: refuses and changes nothing.
+    assert_eq!(
+        svc.download_release_checked(FRIEREN, want5, &r2, false),
+        DownloadResult::NeedsConfirmReplace
+    );
+    assert_eq!(svc.downloads().len(), 1);
+    assert_eq!(
+        svc.download_release_checked(FRIEREN, want5, &r2, true),
+        DownloadResult::Queued(1)
+    );
+    let dls = svc.downloads();
+    assert_eq!(dls[0].state, DownloadState::Cancelled);
+    assert_eq!(dls[1].state, DownloadState::Queued);
+    assert_eq!(dls[1].info_hash.as_deref(), Some(h2.as_str()));
+
+    // 2. Replace while on hold (Held).
+    svc.hold_download(dls[1].id);
+    assert_eq!(
+        svc.db().download(dls[1].id).unwrap().unwrap().state,
+        DownloadState::Held
+    );
+    let r3 = preview_release("[C] Sousou no Frieren - 05", &h3, Some((5, 5)));
+    assert_eq!(
+        svc.download_release_checked(FRIEREN, want5, &r3, true),
+        DownloadResult::Queued(1)
+    );
+    assert_eq!(
+        svc.db().download(dls[1].id).unwrap().unwrap().state,
+        DownloadState::Cancelled
+    );
+
+    // 3. Replace while failed.
+    let id3 = svc.downloads().last().unwrap().id;
+    let mut row3 = svc.db().download(id3).unwrap().unwrap();
+    row3.state = DownloadState::Failed;
+    row3.last_error = Some("404".into());
+    svc.db().update_download(&row3, NOW).unwrap();
+    let r4 = preview_release("[D] Sousou no Frieren - 05", &h4, Some((5, 5)));
+    assert_eq!(
+        svc.download_release_checked(FRIEREN, want5, &r4, true),
+        DownloadResult::Queued(1)
+    );
+    assert_eq!(
+        svc.db().download(id3).unwrap().unwrap().state,
+        DownloadState::Cancelled
+    );
+
+    // 4. Replace while actively downloading in qBittorrent (progress 0.25):
+    //    new one saved and handed off, old one cancelled AND removed from qBit with files.
+    svc.process_downloads().await;
+    let id4 = svc.downloads().last().unwrap().id;
+    assert_eq!(
+        svc.db().download(id4).unwrap().unwrap().state,
+        DownloadState::HandedOff
+    );
+    let _ = svc.transfers(ClientKind::QBittorrent).await.unwrap();
+    let r5 = preview_release("[E] Sousou no Frieren - 05", &h5, Some((5, 5)));
+    assert_eq!(
+        svc.download_release_checked(FRIEREN, want5, &r5, true),
+        DownloadResult::Queued(1)
+    );
+    assert_eq!(
+        svc.db().download(id4).unwrap().unwrap().state,
+        DownloadState::Cancelled
+    );
+    svc.process_downloads().await;
+    assert_eq!(
+        *qbit.deleted.lock().unwrap(),
+        vec![(h4.clone(), true)],
+        "old unfinished torrent must be deleted with its files"
+    );
+
+    // 5. Finished download (100% in qBittorrent): NEVER replaced, NEVER deleted.
+    qbit.deleted.lock().unwrap().clear();
+    qbit.set_progress(&h5, 1.0);
+    let _ = svc.transfers(ClientKind::QBittorrent).await.unwrap();
+    let id5 = svc.downloads().last().unwrap().id;
+    let r6 = preview_release("[F] Sousou no Frieren - 05", &h6, Some((5, 5)));
+    assert_eq!(
+        svc.download_release_checked(FRIEREN, want5, &r6, false),
+        DownloadResult::Queued(1),
+        "finished download is not replaceable so allow_replace=false succeeds as Add"
+    );
+    svc.process_downloads().await;
+    assert_ne!(
+        svc.db().download(id5).unwrap().unwrap().state,
+        DownloadState::Cancelled
+    );
+    assert!(qbit.deleted.lock().unwrap().is_empty());
+
+    // 6. Client offline while replacing an unfinished download: new one is STILL saved and
+    //    old row is cancelled (not blocked).
+    let id6 = svc.downloads().last().unwrap().id;
+    qbit.set_progress(&h6, 0.4);
+    let _ = svc.transfers(ClientKind::QBittorrent).await.unwrap();
+    qbit.up.store(false, SeqCst);
+    let h7 = "7".repeat(40);
+    let r7 = preview_release("[G] Sousou no Frieren - 05", &h7, Some((5, 5)));
+    assert_eq!(
+        svc.download_release_checked(FRIEREN, want5, &r7, true),
+        DownloadResult::Queued(1)
+    );
+    svc.process_downloads().await;
+    assert_eq!(
+        svc.db().download(id6).unwrap().unwrap().state,
+        DownloadState::Cancelled
+    );
+    let d7 = svc.downloads().last().unwrap().clone();
+    assert_eq!(d7.info_hash.as_deref(), Some(h7.as_str()));
+    assert_eq!(d7.state, DownloadState::Queued);
+
+    // 7. A torrent Seiton did NOT start (Adopted) is never replaced and never removed,
+    //    even if it has the exact same episodes.
+    qbit.up.store(true, SeqCst);
+    qbit.deleted.lock().unwrap().clear();
+    let adopted_hash = "8".repeat(40);
+    qbit.set_progress(&adopted_hash, 0.3);
+    let mut adopted_req = crate::download::DownloadRequest {
+        origin: DownloadOrigin::Adopted,
+        title: "[User] Sousou no Frieren - 07".into(),
+        link: format!("magnet:?xt=urn:btih:{adopted_hash}"),
+        info_hash: Some(adopted_hash.clone()),
+        media_id: Some(FRIEREN),
+        episode: Some((7, 7)),
+        client: ClientKind::QBittorrent,
+        state: DownloadState::HandedOff,
+        ..Default::default()
+    };
+    let adopted_id = svc.db().insert_download(&adopted_req, NOW).unwrap();
+    adopted_req.id = adopted_id;
+    let _ = svc.transfers(ClientKind::QBittorrent).await.unwrap();
+    let r8 = preview_release(
+        "[New] Sousou no Frieren - 07",
+        &"9".repeat(40),
+        Some((7, 7)),
+    );
+    assert_eq!(
+        svc.download_release_checked(FRIEREN, crate::pick::Want::Episode(7), &r8, false),
+        DownloadResult::Queued(1),
+        "adopted download must not trigger replacement"
+    );
+    svc.process_downloads().await;
+    assert_eq!(
+        svc.db().download(adopted_id).unwrap().unwrap().state,
+        DownloadState::HandedOff
+    );
+    assert!(
+        !qbit
+            .deleted
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|(h, _)| h == &adopted_hash),
+        "adopted torrent must never be removed from the client"
+    );
+}
+
+/// A wider batch is never replaced by picking one episode of it, and torrents ticked together
+/// never replace each other.
+#[tokio::test(start_paused = true)]
+async fn batch_is_not_replaced_by_single_episode_and_ticked_together_coexist() {
+    let dir = tempfile::tempdir().unwrap();
+    let (svc, _rx, _qbit) = tracked_qbit_service(dir.path(), http());
+    let batch = preview_release(
+        "[Batch] Sousou no Frieren 01-12",
+        &"b".repeat(40),
+        Some((1, 12)),
+    );
+    let _ = svc.download_results_checked(&[batch], Some(FRIEREN), None, None, None, false, true);
+    let batch_id = svc.downloads()[0].id;
+
+    let ep5 = preview_release(
+        "[Single] Sousou no Frieren - 05",
+        &"c".repeat(40),
+        Some((5, 5)),
+    );
+    assert_eq!(
+        svc.download_release_checked(FRIEREN, crate::pick::Want::Episode(5), &ep5, false),
+        DownloadResult::Queued(1)
+    );
+    assert_eq!(
+        svc.db().download(batch_id).unwrap().unwrap().state,
+        DownloadState::Queued,
+        "batch must not be cancelled when a single episode is picked"
+    );
+
+    // Two torrents for the same episode ticked together never replace each other.
+    let a = preview_release(
+        "[One] Sousou no Frieren - 09",
+        &"d".repeat(40),
+        Some((9, 9)),
+    );
+    let b = preview_release(
+        "[Two] Sousou no Frieren - 09",
+        &"e".repeat(40),
+        Some((9, 9)),
+    );
+    assert_eq!(
+        svc.download_results_checked(&[a, b], Some(FRIEREN), None, None, None, false, false),
+        DownloadResult::Queued(2)
+    );
+    let ep9: Vec<_> = svc
+        .downloads()
+        .into_iter()
+        .filter(|d| d.covers_episode(9) && d.episode == Some((9, 9)))
+        .collect();
+    assert_eq!(ep9.len(), 2);
+    assert!(ep9.iter().all(|d| d.state == DownloadState::Queued));
+}
+
+/// Gap E: picking the same release that is on hold starts it when downloads start by themselves.
+#[tokio::test(start_paused = true)]
+async fn picking_same_held_release_starts_it_when_queue_runs_automatically() {
+    let dir = tempfile::tempdir().unwrap();
+    let (svc, _rx, _qbit) = tracked_qbit_service(dir.path(), http());
+    let mut s = svc.settings();
+    s.download.queue_start = crate::settings::QueueStart::Manual;
+    svc.set_settings(s);
+
+    let r = preview_release("[A] Sousou no Frieren - 06", &"a".repeat(40), Some((6, 6)));
+    assert_eq!(
+        svc.download_release_checked(FRIEREN, crate::pick::Want::Episode(6), &r, false),
+        DownloadResult::Queued(1)
+    );
+    let id = svc.downloads()[0].id;
+    assert_eq!(
+        svc.db().download(id).unwrap().unwrap().state,
+        DownloadState::Held
+    );
+
+    // Still manual: stays held.
+    assert_eq!(
+        svc.download_release_checked(FRIEREN, crate::pick::Want::Episode(6), &r, false),
+        DownloadResult::AlreadyActive
+    );
+    assert_eq!(
+        svc.db().download(id).unwrap().unwrap().state,
+        DownloadState::Held
+    );
+
+    // Switched back to automatic start: picking the same release starts it (no duplicate row).
+    let mut s = svc.settings();
+    s.download.queue_start = crate::settings::QueueStart::Immediately;
+    svc.set_settings(s);
+    assert_eq!(
+        svc.download_release_checked(FRIEREN, crate::pick::Want::Episode(6), &r, false),
+        DownloadResult::Queued(1)
+    );
+    assert_eq!(svc.downloads().len(), 1);
+    assert_eq!(
+        svc.db().download(id).unwrap().unwrap().state,
+        DownloadState::Queued
+    );
+}
+
+/// Gaps A, L, M: an unnumbered batch stops automatic search once its files are known, and
+/// chosen files (with holes like 1, 5, 6) only mark those episodes.
+#[tokio::test(start_paused = true)]
+async fn unnumbered_batch_and_chosen_files_with_holes() {
+    let dir = tempfile::tempdir().unwrap();
+    let (svc, _rx, qbit) = tracked_qbit_service(dir.path(), http());
+    let mut s = svc.settings();
+    s.automatic.enabled = true;
+    s.automatic.filters_migrated = true;
+    svc.set_settings(s);
+    svc.edit_show(FRIEREN, |show| show.since = Some(NOW - 86_400));
+    airs(svc.db().store(), &[(12, NOW - 600), (13, NOW - 600)]);
+
+    // 1. Unnumbered batch (no range in title): after hand-off + file list discovery, ep 12 is
+    //    recorded and automatic search skips ep 12 while still wanting ep 13.
+    let hash = "f".repeat(40);
+    let batch = preview_release("[Group] Sousou no Frieren Season 1 [BD]", &hash, None);
+    let _ = svc.download_results_checked(&[batch], Some(FRIEREN), None, None, None, false, true);
+    assert_eq!(svc.downloads()[0].episodes_list(), Vec::<u32>::new());
+    svc.process_downloads().await;
+    qbit.set_files(
+        &hash,
+        vec![
+            "Sousou no Frieren - 12.mkv".into(),
+            "Sousou no Frieren - NCOP.mkv".into(),
+        ],
+    );
+    let _ = svc.transfers(ClientKind::QBittorrent).await.unwrap();
+    let d = svc.downloads().remove(0);
+    assert_eq!(d.episodes_list(), vec![12]);
+    let wanted_eps: Vec<u32> = svc.followed().into_iter().map(|w| w.episode).collect();
+    assert_eq!(
+        wanted_eps,
+        vec![13],
+        "ep 12 must stop being searched automatically"
+    );
+
+    // 2. Chosen files with holes [1, 5, 6]: round-trips through SQLite, covers only 1, 5, 6.
+    let hash2 = "e".repeat(40);
+    let batch2 = preview_release("[Group] Sousou no Frieren 01-12", &hash2, Some((1, 12)));
+    svc.download_results_checked(
+        &[batch2],
+        Some(FRIEREN),
+        None,
+        Some(crate::download::FileSelection::Episodes(vec![1, 5, 6])),
+        None,
+        false,
+        false,
+    );
+    let saved = svc
+        .downloads()
+        .into_iter()
+        .find(|d| d.info_hash.as_deref() == Some(hash2.as_str()))
+        .unwrap();
+    assert_eq!(saved.episodes_list(), vec![1, 5, 6]);
+    assert!(saved.covers_episode(1));
+    assert!(!saved.covers_episode(2));
+    assert!(saved.covers_episode(5));
+    assert!(saved.covers_episode(6));
+}
+
+/// Gap H + Point 2: choosing a release clears `needs_choice` immediately even offline;
+/// `followed_episodes` reflects window open, offline, and 7-day give-up without polling.
+#[tokio::test(start_paused = true)]
+async fn choices_clear_offline_and_followed_episodes_track_window_and_give_up() {
+    let dir = tempfile::tempdir().unwrap();
+    let empty_web = Arc::new(FakeHttp::with(Box::new(|req: &HttpRequest| {
+        req.url
+            .contains("nyaa.si")
+            .then(|| resp(200, &[], "<rss><channel></channel></rss>"))
+    })));
+    let (svc, _rx, _qbit) = tracked_qbit_service(dir.path(), empty_web);
+    let mut s = svc.settings();
+    s.automatic.enabled = true;
+    s.automatic.filters_migrated = true;
+    svc.set_settings(s);
+    svc.edit_show(FRIEREN, |show| show.since = Some(NOW - 86_400));
+    airs(svc.db().store(), &[(12, NOW - 3600)]);
+
+    svc.startup();
+    svc.tick().await;
+    assert_eq!(svc.followed_episodes(), vec![(FRIEREN, 12, 12)]);
+
+    // Going offline clears followed_episodes immediately.
+    svc.set_online(false);
+    assert!(svc.followed_episodes().is_empty());
+    svc.set_online(true);
+    svc.tick().await;
+    assert_eq!(svc.followed_episodes(), vec![(FRIEREN, 12, 12)]);
+
+    // Seed a Choose state past PATIENCE_SECS, then go offline and pick a release: choice clears
+    // immediately without waiting to be online.
+    svc.db()
+        .track_episodes(
+            FRIEREN,
+            &[12],
+            crate::follow::Tracked {
+                state: crate::follow::EpisodeState::Choose,
+                next_at: NOW + 3600,
+            },
+            NOW,
+        )
+        .unwrap();
+    tokio::time::advance(Duration::from_secs(6 * 3600)).await;
+    svc.run_followed().await;
+    assert_eq!(svc.needs_choice(), vec![(FRIEREN, 12)]);
+    assert!(svc.followed_episodes().is_empty());
+
+    svc.set_online(false);
+    let pick = preview_release(
+        "[Pick] Sousou no Frieren - 12",
+        &"9".repeat(40),
+        Some((12, 12)),
+    );
+    let _ = svc.download_release_checked(FRIEREN, crate::pick::Want::Episode(12), &pick, true);
+    assert!(
+        svc.needs_choice().is_empty(),
+        "choice cleared offline at once"
+    );
+
+    // A second episode aired at NOW + 6h gives up after 7 days: next_wake wakes right at give-up.
+    let aired2 = svc.now();
+    airs(svc.db().store(), &[(14, aired2)]);
+    svc.set_online(true);
+    svc.tick().await;
+    assert_eq!(svc.followed_episodes(), vec![(FRIEREN, 14, 14)]);
+    tokio::time::advance(Duration::from_secs(crate::follow::GIVE_UP_SECS as u64)).await;
+    svc.tick().await;
+    assert!(
+        svc.followed_episodes().is_empty(),
+        "must leave followed_episodes once 7-day give-up passes"
+    );
+}
+
+/// 7b point 1: a torrent already in the client before Seiton (`AlreadyExists`) is never removed
+/// from the client when its Seiton job is replaced.
+#[tokio::test(start_paused = true)]
+async fn replacing_preexisting_client_torrent_keeps_user_torrent() {
+    let dir = tempfile::tempdir().unwrap();
+    let (svc, _rx, qbit) = tracked_qbit_service(dir.path(), http());
+    let h_pre = "a".repeat(40);
+    let h_new = "b".repeat(40);
+    // User already had this torrent in qBittorrent before Seiton touched it.
+    qbit.set_progress(&h_pre, 0.4);
+
+    let r1 = preview_release("[A] Sousou no Frieren - 05", &h_pre, Some((5, 5)));
+    let r2 = preview_release("[B] Sousou no Frieren - 05", &h_new, Some((5, 5)));
+    assert_eq!(
+        svc.download_release_checked(FRIEREN, crate::pick::Want::Episode(5), &r1, false),
+        DownloadResult::Queued(1)
+    );
+    svc.process_downloads().await;
+    let _ = svc.transfers(ClientKind::QBittorrent).await.unwrap();
+
+    // Replacing cancels Seiton's job and queues the new one, but must NOT delete h_pre from qBit.
+    assert_eq!(
+        svc.download_release_checked(FRIEREN, crate::pick::Want::Episode(5), &r2, true),
+        DownloadResult::Queued(1)
+    );
+    svc.process_downloads().await;
+    let _ = svc.transfers(ClientKind::QBittorrent).await.unwrap();
+
+    assert!(
+        qbit.deleted.lock().unwrap().is_empty(),
+        "pre-existing torrent must never be removed from the client"
+    );
+    assert!(
+        qbit.torrents
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|e| e.hash == h_pre),
+        "pre-existing torrent must stay in the client"
+    );
+    assert!(
+        qbit.torrents
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|e| e.hash == h_new),
+        "new torrent must be added"
+    );
+}
+
+/// 7b point 2: replacing one episode's job that shares a batch torrent hash with another
+/// non-cancelled job must not remove the shared torrent from the client.
+#[tokio::test(start_paused = true)]
+async fn replacing_job_sharing_hash_with_another_job_keeps_torrent() {
+    let dir = tempfile::tempdir().unwrap();
+    let (svc, _rx, qbit) = tracked_qbit_service(dir.path(), http());
+    let h_batch = "c".repeat(40);
+    let h_new = "d".repeat(40);
+
+    // Job 1: batch torrent picked for episode 5.
+    let batch5 = preview_release("[Batch] Sousou no Frieren - 05", &h_batch, Some((5, 5)));
+    assert_eq!(
+        svc.download_release_checked(FRIEREN, crate::pick::Want::Episode(5), &batch5, false),
+        DownloadResult::Queued(1)
+    );
+    svc.process_downloads().await;
+
+    // Job 2: same batch torrent picked for episode 6.
+    let batch6 = preview_release("[Batch] Sousou no Frieren - 06", &h_batch, Some((6, 6)));
+    assert_eq!(
+        svc.download_release_checked(FRIEREN, crate::pick::Want::Episode(6), &batch6, false),
+        DownloadResult::Queued(1)
+    );
+    svc.process_downloads().await;
+    let _ = svc.transfers(ClientKind::QBittorrent).await.unwrap();
+
+    // Replace episode 5 with another release: ep 6 still uses h_batch, so h_batch must stay!
+    let alt5 = preview_release("[Alt] Sousou no Frieren - 05", &h_new, Some((5, 5)));
+    assert_eq!(
+        svc.download_release_checked(FRIEREN, crate::pick::Want::Episode(5), &alt5, true),
+        DownloadResult::Queued(1)
+    );
+    svc.process_downloads().await;
+    let _ = svc.transfers(ClientKind::QBittorrent).await.unwrap();
+
+    assert!(
+        qbit.deleted.lock().unwrap().is_empty(),
+        "torrent still used by episode 6 must not be removed"
+    );
+    assert!(
+        qbit.torrents
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|e| e.hash == h_batch)
+    );
+}
+
+/// 7b point 3: a torrent being checked or moved (e.g. checkingDL / checkingUP / checkingResumeData
+/// / moving) with progress < 1.0 must NOT be removed; once checking finishes, a finished one stays
+/// and a truly unfinished one is removed.
+#[tokio::test(start_paused = true)]
+async fn checking_torrent_is_deferred_not_removed_prematurely() {
+    let dir = tempfile::tempdir().unwrap();
+    let (svc, _rx, qbit) = tracked_qbit_service(dir.path(), http());
+
+    // Case A: torrent is in checkingDL at 0.5, then finishes checking as uploading 1.0 -> NEVER removed.
+    let h1 = "1".repeat(40);
+    let h2 = "2".repeat(40);
+    let r1 = preview_release("[A] Sousou no Frieren - 05", &h1, Some((5, 5)));
+    let r2 = preview_release("[B] Sousou no Frieren - 05", &h2, Some((5, 5)));
+    assert_eq!(
+        svc.download_release_checked(FRIEREN, crate::pick::Want::Episode(5), &r1, false),
+        DownloadResult::Queued(1)
+    );
+    svc.process_downloads().await;
+    qbit.set_progress(&h1, 0.5);
+    qbit.set_state(&h1, "checkingDL");
+    let _ = svc.transfers(ClientKind::QBittorrent).await.unwrap();
+
+    assert_eq!(
+        svc.download_release_checked(FRIEREN, crate::pick::Want::Episode(5), &r2, true),
+        DownloadResult::Queued(1)
+    );
+    svc.process_downloads().await;
+    let _ = svc.transfers(ClientKind::QBittorrent).await.unwrap();
+    assert!(
+        qbit.deleted.lock().unwrap().is_empty(),
+        "checkingDL torrent must not be removed while checking"
+    );
+
+    // Recheck completes: torrent was actually finished (100% uploading).
+    qbit.set_progress(&h1, 1.0);
+    qbit.set_state(&h1, "stalledUP");
+    let _ = svc.transfers(ClientKind::QBittorrent).await.unwrap();
+    assert!(
+        qbit.deleted.lock().unwrap().is_empty(),
+        "finished torrent after recheck must stay"
+    );
+
+    // Case B: torrent is in checkingResumeData at 0.3, then settles into downloading 0.3 -> removed then.
+    let h3 = "3".repeat(40);
+    let h4 = "4".repeat(40);
+    let r3 = preview_release("[C] Sousou no Frieren - 06", &h3, Some((6, 6)));
+    let r4 = preview_release("[D] Sousou no Frieren - 06", &h4, Some((6, 6)));
+    assert_eq!(
+        svc.download_release_checked(FRIEREN, crate::pick::Want::Episode(6), &r3, false),
+        DownloadResult::Queued(1)
+    );
+    svc.process_downloads().await;
+    qbit.set_progress(&h3, 0.3);
+    qbit.set_state(&h3, "checkingResumeData");
+    let _ = svc.transfers(ClientKind::QBittorrent).await.unwrap();
+
+    assert_eq!(
+        svc.download_release_checked(FRIEREN, crate::pick::Want::Episode(6), &r4, true),
+        DownloadResult::Queued(1)
+    );
+    svc.process_downloads().await;
+    let _ = svc.transfers(ClientKind::QBittorrent).await.unwrap();
+    assert!(
+        qbit.deleted.lock().unwrap().is_empty(),
+        "checkingResumeData torrent must not be removed while checking"
+    );
+
+    qbit.set_state(&h3, "downloading");
+    let _ = svc.transfers(ClientKind::QBittorrent).await.unwrap();
+    assert_eq!(
+        *qbit.deleted.lock().unwrap(),
+        vec![(h3.clone(), true)],
+        "once confirmed unfinished, deferred removal must run"
+    );
+}
+
+/// 7b point 4: pending removal persists across client offline and app restart, runs once the
+/// client answers again, and never holds up downloads.
+#[tokio::test(start_paused = true)]
+async fn pending_removal_survives_offline_and_restart() {
+    use std::sync::atomic::Ordering::SeqCst;
+    let dir = tempfile::tempdir().unwrap();
+    let st = store();
+    let qbit = TrackedQbit::new();
+    let (svc, _rx, _) = tracked_qbit_service_on(st.clone(), dir.path(), http(), qbit.clone());
+
+    let h1 = "e".repeat(40);
+    let h2 = "f".repeat(40);
+    let r1 = preview_release("[A] Sousou no Frieren - 05", &h1, Some((5, 5)));
+    let r2 = preview_release("[B] Sousou no Frieren - 05", &h2, Some((5, 5)));
+    assert_eq!(
+        svc.download_release_checked(FRIEREN, crate::pick::Want::Episode(5), &r1, false),
+        DownloadResult::Queued(1)
+    );
+    svc.process_downloads().await;
+    let _ = svc.transfers(ClientKind::QBittorrent).await.unwrap();
+
+    // Client goes offline; user replaces h1 with h2.
+    qbit.up.store(false, SeqCst);
+    assert_eq!(
+        svc.download_release_checked(FRIEREN, crate::pick::Want::Episode(5), &r2, true),
+        DownloadResult::Queued(1)
+    );
+    svc.process_downloads().await;
+    assert!(qbit.deleted.lock().unwrap().is_empty());
+
+    // Simulate app restart with a fresh TorrentService on the same SQLite store.
+    drop(svc);
+    let (svc2, _rx2, _) = tracked_qbit_service_on(st.clone(), dir.path(), http(), qbit.clone());
+    // Client comes back online and is polled: old torrent h1 is removed with files.
+    qbit.up.store(true, SeqCst);
+    let _ = svc2.transfers(ClientKind::QBittorrent).await.unwrap();
+    assert_eq!(
+        *qbit.deleted.lock().unwrap(),
+        vec![(h1.clone(), true)],
+        "pending removal must survive restart and run once the client answers"
+    );
+}
+
+/// 7b point 5: when automatic search finds a release that `enqueue_release` skips (e.g. same
+/// torrent already running with unknown episodes), it must advance `next_at` like NotOut instead
+/// of leaving the episode due in the past and looping forever.
+#[tokio::test(start_paused = true)]
+async fn automatic_search_skip_advances_next_time_without_looping() {
+    let dir = tempfile::tempdir().unwrap();
+    let web = Arc::new(FakeHttp::with(Box::new(|req: &HttpRequest| {
+        req.url
+            .contains("nyaa.si")
+            .then(|| resp(200, &[("ETag", "e1")], NYAA))
+    })));
+    let (svc, _rx, qbit) = tracked_qbit_service(dir.path(), web);
+    let mut s = svc.settings();
+    s.automatic.enabled = true;
+    s.automatic.filters_migrated = true;
+    svc.set_settings(s);
+    svc.edit_show(FRIEREN, |show| show.since = Some(NOW - 86_400));
+    airs(svc.db().store(), &[(12, NOW - 600)]);
+
+    // NYAA's Frieren ep 12 hash is already running with unknown episodes (e.g. unnumbered batch).
+    let hash = "0123456789abcdef0123456789abcdef01234567";
+    qbit.set_progress(hash, 0.3);
+    let running = crate::download::DownloadRequest {
+        origin: DownloadOrigin::Manual,
+        title: "[SubsPlease] Sousou no Frieren".into(),
+        link: "https://nyaa.si/download/1.torrent".into(),
+        info_hash: Some(hash.into()),
+        media_id: Some(FRIEREN),
+        episode: None,
+        client: ClientKind::QBittorrent,
+        state: DownloadState::Queued,
+        ..Default::default()
+    };
+    let id = svc.db().insert_download(&running, NOW - 100).unwrap();
+    let mut row = svc.db().download(id).unwrap().unwrap();
+    row.state = DownloadState::HandedOff;
+    svc.db().update_download(&row, NOW - 100).unwrap();
+    let _ = svc.transfers(ClientKind::QBittorrent).await.unwrap();
+
+    svc.run_followed().await;
+
+    let tracked = svc.db().tracked().unwrap();
+    let entry = tracked
+        .get(&(FRIEREN, 12))
+        .expect("skipped automatic search must record next check time");
+    assert!(
+        entry.next_at > NOW,
+        "next_at must be in the future, got {} <= {}",
+        entry.next_at,
+        NOW
+    );
+    assert!(
+        svc.next_wake().is_none_or(|t| t > NOW),
+        "next_wake must not stay due at or before NOW"
+    );
+}
+
+/// 7b point 6: click-search must download whenever the card offered Download (after an external
+/// handoff, an unpolled client, or a finished download whose file was deleted), while still
+/// skipping if a newer download arrived during the search.
+#[tokio::test(start_paused = true)]
+async fn click_search_downloads_after_external_or_finished_and_skips_new_arrival() {
+    let dir = tempfile::tempdir().unwrap();
+    let web = Arc::new(FakeHttp::with(Box::new(|req: &HttpRequest| {
+        req.url
+            .contains("nyaa.si")
+            .then(|| resp(200, &[("ETag", "e1")], NYAA))
+    })));
+    let (svc, _rx, _qbit) = tracked_qbit_service(dir.path(), web);
+
+    // 1. Previous External download for ep 12: click-search must still add a download.
+    let ext = crate::download::DownloadRequest {
+        origin: DownloadOrigin::Manual,
+        title: "[Old] Sousou no Frieren - 12".into(),
+        link: "https://nyaa.si/download/old.torrent".into(),
+        info_hash: Some("1".repeat(40)),
+        media_id: Some(FRIEREN),
+        episode: Some((12, 12)),
+        client: ClientKind::External,
+        state: DownloadState::Queued,
+        ..Default::default()
+    };
+    let ext_id = svc.db().insert_download(&ext, NOW - 3600).unwrap();
+    let mut ext_row = svc.db().download(ext_id).unwrap().unwrap();
+    ext_row.state = DownloadState::HandedOff;
+    svc.db().update_download(&ext_row, NOW - 3600).unwrap();
+
+    assert_eq!(
+        svc.download_episode(FRIEREN, crate::pick::Want::Episode(12))
+            .await,
+        Ok(true)
+    );
+    assert_eq!(
+        svc.downloads().len(),
+        2,
+        "click-search must add a download after an old External handoff"
+    );
+
+    // 2. Previous Done download (file deleted, torrent removed): click-search must download again.
+    let mut second = svc.downloads().pop().unwrap();
+    second.state = DownloadState::Done;
+    svc.db().update_download(&second, NOW - 100).unwrap();
+    assert_eq!(
+        svc.download_episode(FRIEREN, crate::pick::Want::Episode(12))
+            .await,
+        Ok(true)
+    );
+    assert_eq!(
+        svc.downloads().len(),
+        3,
+        "click-search must add a download after a previous Done download whose file is gone"
+    );
+
+    // 3. Previous HandedOff to qBit before client was asked (Unknown): click-search must download.
+    let mut third = svc.downloads().pop().unwrap();
+    third.state = DownloadState::HandedOff;
+    svc.db().update_download(&third, NOW - 100).unwrap();
+    assert_eq!(
+        svc.download_episode(FRIEREN, crate::pick::Want::Episode(12))
+            .await,
+        Ok(true)
+    );
+    assert_eq!(
+        svc.downloads().len(),
+        4,
+        "click-search must add a download when old HandedOff client was not asked yet"
+    );
+
+    // 4. An External download inserted *during* the search still stops the click-search.
+    let dir2 = tempfile::tempdir().unwrap();
+    let hook: Arc<Hook> = Arc::default();
+    let h = hook.clone();
+    let web2 = Arc::new(FakeHttp::with(Box::new(move |req: &HttpRequest| {
+        if let Some(f) = h.lock().unwrap().take() {
+            f();
+        }
+        req.url
+            .contains("nyaa.si")
+            .then(|| resp(200, &[("ETag", "e1")], NYAA))
+    })));
+    let (svc2, _rx2, _qbit2) = tracked_qbit_service(dir2.path(), web2);
+    let svc2_clone = svc2.clone();
+    *hook.lock().unwrap() = Some(Box::new(move || {
+        let mut s = svc2_clone.settings();
+        s.download.client = ClientKind::External;
+        svc2_clone.set_settings(s);
+        let r = preview_release(
+            "[Ext] Sousou no Frieren - 12",
+            &"9".repeat(40),
+            Some((12, 12)),
+        );
+        svc2_clone.download_release_checked(FRIEREN, crate::pick::Want::Episode(12), &r, false);
+        let id = svc2_clone.downloads()[0].id;
+        let mut row = svc2_clone.db().download(id).unwrap().unwrap();
+        row.state = DownloadState::HandedOff;
+        svc2_clone.db().update_download(&row, NOW).unwrap();
+    }));
+    assert_eq!(
+        svc2.download_episode(FRIEREN, crate::pick::Want::Episode(12))
+            .await,
+        Ok(true)
+    );
+    assert_eq!(
+        svc2.downloads().len(),
+        1,
+        "a download started during the click-search must still stop it"
+    );
+}
+
+/// 7b point 8: an unnumbered torrent whose files have no episode numbers (only extras) is asked
+/// for its file list at most once per session.
+#[tokio::test(start_paused = true)]
+async fn unknown_episodes_with_only_extras_are_checked_once_per_session() {
+    use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
+    let dir = tempfile::tempdir().unwrap();
+    let files_calls = Arc::new(AtomicUsize::new(0));
+    let calls = files_calls.clone();
+    let hash = "7".repeat(40);
+    let h_req = hash.clone();
+    let local = Arc::new(FakeHttp::with(Box::new(move |req: &HttpRequest| {
+        if req.url.contains("/app/version") {
+            Some(resp(200, &[], "v5.0.0"))
+        } else if req.url.contains("/torrents/info") {
+            let list = serde_json::json!([{
+                "hash": h_req,
+                "name": "Extras",
+                "size": 1000,
+                "progress": 0.5,
+                "dlspeed": 0,
+                "upspeed": 0,
+                "eta": 0,
+                "num_seeds": 1,
+                "state": "downloading",
+                "content_path": ""
+            }]);
+            Some(resp(200, &[], &list.to_string()))
+        } else if req.url.contains("/torrents/files") {
+            calls.fetch_add(1, SeqCst);
+            let files = serde_json::json!([
+                {"index": 0, "name": "NCOP.mkv", "size": 10},
+                {"index": 1, "name": "Menu.mkv", "size": 10}
+            ]);
+            Some(resp(200, &[], &files.to_string()))
+        } else {
+            Some(resp(200, &[], "Ok."))
+        }
+    })));
+    let (svc, _rx) = TorrentService::new(
+        store(),
+        http(),
+        local,
+        Arc::new(FakeLauncher::default()),
+        Arc::new(TokioClock::new(NOW)),
+        ServiceConfig {
+            data_dir: dir.path().to_path_buf(),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let mut s = svc.settings();
+    s.download.client = ClientKind::QBittorrent;
+    svc.set_settings(s);
+
+    let req = crate::download::DownloadRequest {
+        origin: DownloadOrigin::Manual,
+        title: "[Group] Sousou no Frieren Extras".into(),
+        link: format!("magnet:?xt=urn:btih:{hash}"),
+        info_hash: Some(hash.clone()),
+        media_id: Some(FRIEREN),
+        episode: None,
+        client: ClientKind::QBittorrent,
+        state: DownloadState::Queued,
+        ..Default::default()
+    };
+    let id = svc.db().insert_download(&req, NOW).unwrap();
+    let mut row = svc.db().download(id).unwrap().unwrap();
+    row.state = DownloadState::HandedOff;
+    svc.db().update_download(&row, NOW).unwrap();
+
+    let _ = svc.transfers(ClientKind::QBittorrent).await.unwrap();
+    let _ = svc.transfers(ClientKind::QBittorrent).await.unwrap();
+    let _ = svc.transfers(ClientKind::QBittorrent).await.unwrap();
+    assert_eq!(
+        files_calls.load(SeqCst),
+        1,
+        "client.files() must be called only once per torrent per session when files have no episodes"
+    );
+}
+
+#[cfg(feature = "builtin-client")]
+#[tokio::test(start_paused = true)]
+async fn builtin_pending_removal_deletes_errored_partial_unless_missing_or_drive_away() {
+    let dir = tempfile::tempdir().unwrap();
+    let online_drive = dir.path().join("online");
+    let offline_drive = dir.path().join("offline");
+    std::fs::create_dir_all(&online_drive).unwrap();
+
+    let (svc, _rx) = TorrentService::new(
+        store(),
+        http(),
+        http(),
+        Arc::new(FakeLauncher::default()),
+        Arc::new(TokioClock::new(NOW)),
+        ServiceConfig {
+            data_dir: dir.path().to_path_buf(),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let mut s = svc.settings();
+    s.download.client = ClientKind::Builtin;
+    svc.set_settings(s);
+    svc.set_library(LibraryInfo {
+        roots: vec![online_drive.clone(), offline_drive.clone()],
+        ..Default::default()
+    });
+
+    let h = |c: char| c.to_string().repeat(40);
+    let mk = |c: char, folder: &std::path::Path, error: Option<&str>| crate::repo::BuiltinTorrent {
+        hash: h(c),
+        name: format!("Show {c}"),
+        folder: folder.to_path_buf(),
+        size: 1000,
+        have: 620,
+        error: error.map(str::to_string),
+        ..Default::default()
+    };
+
+    // a: disk full at 62% on online drive -> must be removed.
+    // b: files missing at 62% on online drive -> must wait (defer).
+    // c: disk full at 62% on disconnected drive -> must wait (defer).
+    for (c, folder, err) in [
+        (
+            'a',
+            online_drive.join("ShowA"),
+            Some("No space left on device"),
+        ),
+        (
+            'b',
+            online_drive.join("ShowB"),
+            Some("The files were moved or deleted."),
+        ),
+        (
+            'c',
+            offline_drive.join("ShowC"),
+            Some("No space left on device"),
+        ),
+    ] {
+        let t = mk(c, &folder, err);
+        svc.db().add_builtin_torrent(&t, None).unwrap();
+        svc.db()
+            .add_pending_removal(ClientKind::Builtin, &t.hash)
+            .unwrap();
+    }
+
+    svc.drain_builtin_pending_removals().await;
+
+    assert!(
+        svc.db().builtin_torrent(&h('a')).unwrap().is_none(),
+        "errored partial on online drive must be removed"
+    );
+    assert!(
+        svc.db().builtin_torrent(&h('b')).unwrap().is_some(),
+        "files missing must keep waiting"
+    );
+    assert!(
+        svc.db().builtin_torrent(&h('c')).unwrap().is_some(),
+        "disconnected drive must keep waiting"
+    );
+    let pending: Vec<String> = svc
+        .db()
+        .pending_removals(Some(ClientKind::Builtin))
+        .unwrap()
+        .into_iter()
+        .map(|(_, hash)| hash)
+        .collect();
+    assert_eq!(pending, vec![h('b'), h('c')]);
+}
+
+/// Build minimal valid bencoded `.torrent` bytes with root folder `root` and relative paths.
+fn bencoded_torrent(root: &str, paths: &[&str]) -> Vec<u8> {
+    let bstr = |s: &str| format!("{}:{s}", s.len());
+    let mut files = String::new();
+    for p in paths {
+        let segs: String = p.split('/').map(bstr).collect();
+        files.push_str(&format!("d6:lengthi100e4:pathl{segs}ee"));
+    }
+    let pieces = "0".repeat(20);
+    format!(
+        "d4:infod5:filesl{files}e4:name{}12:piece lengthi16384e6:pieces20:{pieces}ee",
+        bstr(root)
+    )
+    .into_bytes()
+}
+
+/// Broadened search still runs `preview()`, so season releases get `is_batch` and metadata;
+/// inspecting `.torrent` files wins over the title (1-12 -> 1-13), caches by info hash so the
+/// second run makes zero HTTP requests, and `clear_cache()` removes it.
+#[tokio::test(start_paused = true)]
+async fn inspect_torrent_files_overrides_title_uses_cache_and_clears() {
+    let dir = tempfile::tempdir().unwrap();
+    let files_13: Vec<String> = (1..=13)
+        .map(|n| format!("[Group] Sousou no Frieren - {n:02} (1080p).mkv"))
+        .collect();
+    let refs: Vec<&str> = files_13.iter().map(String::as_str).collect();
+    let torrent_bytes = bencoded_torrent("[Group] Sousou no Frieren (01-12)", &refs);
+    let meta = crate::magnet::parse_torrent(&torrent_bytes).unwrap();
+    let hash = meta.info_hash.clone();
+    let rss = format!(
+        "<rss version=\"2.0\" xmlns:nyaa=\"https://nyaa.si/xmlns/nyaa\"><channel>\
+         <title>Nyaa</title><link>https://nyaa.si/</link>\
+         <item><title>[Group] Sousou no Frieren (01-12) (1080p)</title>\
+         <link>https://nyaa.si/download/1.torrent</link>\
+         <nyaa:infoHash>{hash}</nyaa:infoHash>\
+         <nyaa:seeders>50</nyaa:seeders><nyaa:size>10 GiB</nyaa:size></item>\
+         <item><title>[Group] Sousou no Frieren S1 (1080p)</title>\
+         <link>https://nyaa.si/download/2.torrent</link>\
+         <nyaa:infoHash>{:040x}</nyaa:infoHash>\
+         <nyaa:seeders>40</nyaa:seeders><nyaa:size>12 GiB</nyaa:size></item>\
+         </channel></rss>",
+        2u32
+    );
+    let empty = "<rss version=\"2.0\"><channel><title>Nyaa</title></channel></rss>";
+    let tb = torrent_bytes.clone();
+    let fake = Arc::new(FakeHttp::with(Box::new(move |req: &HttpRequest| {
+        if req.url.ends_with("/1.torrent") {
+            Some(Ok(HttpResponse {
+                status: 200,
+                headers: vec![("content-type".into(), "application/x-bittorrent".into())],
+                body: tb.clone(),
+            }))
+        } else if req.url.ends_with("/2.torrent") {
+            // Simulate 404 / error: must silently keep the title answer.
+            Some(resp(404, &[], "not found"))
+        } else if req.url.contains("q=Sousou%20no%20Frieren") {
+            Some(resp(200, &[], &rss))
+        } else {
+            Some(resp(200, &[], empty))
+        }
+    })));
+    let (svc, _rx) = service(
+        store(),
+        fake.clone(),
+        Arc::new(FakeLauncher::default()),
+        dir.path(),
+    );
+    let req = SearchRequest {
+        media_id: FRIEREN,
+        providers: vec!["nyaa".into()],
+        smart: true,
+        options: SmartSearchOptions {
+            episode_number: 12,
+            ..Default::default()
+        },
+        fresh: true,
+    };
+    let mut r = svc.search_torrents(req.clone()).await.unwrap();
+    assert!(r.broadened);
+    assert_eq!(r.torrents.len(), 2);
+    // Broadened search still detects both as batches from their titles!
+    assert!(r.torrents[0].torrent.is_batch);
+    assert_eq!(r.torrents[0].range, Some((1, 12)));
+    assert!(r.torrents[1].torrent.is_batch);
+    assert_eq!(r.torrents[1].range, None);
+
+    let before_reqs = fake.requests().len();
+    let rate_limited = svc.inspect_previews(FRIEREN, 0, &mut r.torrents).await;
+    assert!(!rate_limited);
+    assert_eq!(fake.requests().len(), before_reqs + 2);
+    // Row 0: title said 1-12, files said 1-13 -> files win!
+    assert_eq!(r.torrents[0].episodes, (1..=13).collect::<Vec<_>>());
+    assert_eq!(r.torrents[0].range, Some((1, 13)));
+    assert!(r.torrents[0].torrent.is_batch);
+    // Row 1: 404 -> silently keeps title answer (is_batch = true, no episodes).
+    assert!(r.torrents[1].episodes.is_empty());
+    assert!(r.torrents[1].torrent.is_batch);
+
+    // Cache is used the second time: zero HTTP requests for /1.torrent!
+    let reqs_after_first = fake.requests().len();
+    let cached = svc
+        .inspect_torrent_episodes(FRIEREN, &hash, "https://nyaa.si/download/1.torrent")
+        .await;
+    assert_eq!(
+        cached,
+        crate::InspectOutcome::Resolved {
+            episodes: (1..=13).collect(),
+            video_count: 13,
+            from_cache: true,
+        }
+    );
+    assert_eq!(fake.requests().len(), reqs_after_first);
+
+    // A fresh search immediately picks up the cached file list inside previews().
+    let r2 = svc.search_torrents(req).await.unwrap();
+    assert_eq!(r2.torrents[0].episodes, (1..=13).collect::<Vec<_>>());
+    assert_eq!(r2.torrents[0].range, Some((1, 13)));
+
+    // Cache bytes include the file-list cache and clear_cache() empties it.
+    assert!(svc.cache_bytes() > 0);
+    svc.clear_cache();
+    assert_eq!(svc.cache_bytes(), 0);
+    assert!(svc.db().cached_torrent_files(&hash).unwrap().is_none());
+}
+
+/// HTTP 429 stops inspecting remaining rows and leaves their title answers untouched.
+#[tokio::test(start_paused = true)]
+async fn inspect_stops_on_429() {
+    let dir = tempfile::tempdir().unwrap();
+    let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let calls_cb = calls.clone();
+    let fake = Arc::new(FakeHttp::with(Box::new(move |req: &HttpRequest| {
+        if req.url.ends_with(".torrent") {
+            calls_cb.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Some(resp(429, &[], "Too Many Requests"))
+        } else {
+            None
+        }
+    })));
+    let (svc, _rx) = service(store(), fake, Arc::new(FakeLauncher::default()), dir.path());
+    let mut rows: Vec<TorrentPreview> = (1..=6)
+        .map(|i| TorrentPreview {
+            torrent: crate::search::ProviderTorrent {
+                name: format!("[G] Sousou no Frieren Batch {i}"),
+                info_hash: format!("{i:040x}"),
+                is_batch: true,
+                item: TorrentItem {
+                    link: format!("https://nyaa.si/download/{i}.torrent"),
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+            episode: None,
+            range: Some((1, 12)),
+            episodes: Vec::new(),
+        })
+        .collect();
+    let rate_limited = svc.inspect_previews(FRIEREN, 0, &mut rows).await;
+    assert!(rate_limited);
+    // Only the first batch (at most INSPECT_CONCURRENCY = 2) was attempted; rows 3..6 were never
+    // requested, and all rows kept their title answers.
+    assert!(calls.load(std::sync::atomic::Ordering::SeqCst) <= crate::INSPECT_CONCURRENCY);
+    for row in &rows {
+        assert_eq!(row.range, Some((1, 12)));
+        assert!(row.episodes.is_empty());
     }
 }

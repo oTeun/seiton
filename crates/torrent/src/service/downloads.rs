@@ -1,14 +1,18 @@
 //! Download queue (14): commands and job processing.
 
-use super::{ClientDown, ClientWait, TorrentEvent, TorrentService};
-use crate::clients::{AddOutcome, AddRequest, ClientBackend, ClientError, ClientFile};
+use super::{ClientDown, ClientWait, DownloadResult, TorrentEvent, TorrentService};
+use crate::clients::{
+    AddOutcome, AddRequest, ClientBackend, ClientError, ClientFile, ClientTorrent,
+};
 use crate::download::{
-    DownloadOrigin, DownloadRequest, DownloadState, FileSelection, JobError,
-    is_forbidden_destination, is_magnet, missing_root, retry_delay, torrent_file_name,
+    CandidateDownload, DownloadIntent, DownloadOrigin, DownloadPlan, DownloadRequest,
+    DownloadState, ExistingDownload, FileSelection, JobError, RemovalAction,
+    builtin_pending_removal_action, is_forbidden_destination, is_magnet, missing_root,
+    pending_removal_action, plan_download, retry_delay, torrent_file_name,
     validate_torrent_response,
 };
-use crate::lookup::{analyzer_media, smart_select};
-use crate::magnet::{build_magnet, extract_info_hash};
+use crate::lookup::{analyzer_media, episodes_of_files, smart_select};
+use crate::magnet::{TorrentFileEntry, TorrentMeta, build_magnet, extract_info_hash};
 use crate::model::MediaId;
 use crate::net::HttpRequest;
 use crate::notify;
@@ -17,6 +21,15 @@ use crate::settings::{ClientKind, QueueStart};
 use crate::util::url_host;
 use std::path::PathBuf;
 use std::time::Duration;
+
+/// Result of running [`TorrentService::enqueue_planned`].
+pub(super) enum EnqueueOutcome {
+    Added { id: i64, episodes: Vec<u32> },
+    Replaced { id: i64, episodes: Vec<u32> },
+    StartedHeld(i64),
+    Skipped,
+    NeedsConfirmReplace,
+}
 
 /// How long a started client gets to answer (15.1), and a torrent to list its files (14.8).
 pub(super) const CLIENT_START_SECS: i64 = 30;
@@ -40,7 +53,10 @@ pub(super) enum JobStep {
         added: bool,
     },
     /// In the client, which has no file list for the selection yet: look again next pass.
-    AwaitFiles,
+    AwaitFiles {
+        /// The client did not have the torrent before this job.
+        added: bool,
+    },
     /// The client executable was started and does not answer yet: try again next pass.
     ClientStarting,
     /// The client does not answer and is not being started (#285): wait for it. A normal
@@ -59,9 +75,12 @@ impl TorrentService {
 
     pub fn retry_download(&self, id: i64) {
         if let Some(mut d) = self.inner.db.download(id).ok().flatten() {
+            d.client = self.state().settings.download.client;
             d.state = DownloadState::Queued;
+            d.last_error = None;
             d.next_attempt_at = None;
             d.attempts = 0;
+            d.added_by_seiton = false;
             self.report(self.inner.db.update_download(&d, self.now()));
             self.emit(TorrentEvent::DownloadsChanged);
             self.wake();
@@ -89,7 +108,7 @@ impl TorrentService {
         {
             let from = std::mem::replace(&mut d.state, DownloadState::Cancelled);
             // Again when the queue took the job a step further in between.
-            if self.update_from(&d, from) {
+            if self.update_from(&mut d, from) {
                 self.state().files_deadline.remove(&id);
                 self.remove_unchosen(&d);
                 return true;
@@ -98,9 +117,22 @@ impl TorrentService {
         false
     }
 
-    /// Save a job that was read in state `from`. `false`: somebody else changed it since.
-    fn update_from(&self, d: &DownloadRequest, from: DownloadState) -> bool {
-        let saved = self.inner.db.update_download_from(d, from, self.now());
+    /// Save a job that was read in state `from`. `false`: somebody else changed it since
+    /// (cancelled, held, or moved to another client while waiting). A job returning to `Queued`
+    /// follows the currently selected client, clearing any wait time for its old client.
+    fn update_from(&self, d: &mut DownloadRequest, from: DownloadState) -> bool {
+        let from_client = d.client;
+        if d.state == DownloadState::Queued {
+            let selected = self.state().settings.download.client;
+            if d.client != selected {
+                d.client = selected;
+                d.next_attempt_at = None;
+            }
+        }
+        let saved = self
+            .inner
+            .db
+            .update_download_from(d, from, from_client, self.now());
         // A failed write is not a change: it was reported.
         self.report(saved) != Some(false)
     }
@@ -140,40 +172,170 @@ impl TorrentService {
         }
     }
 
-    /// Enqueue search results (drawer "Download N torrents").
-    pub fn download_results(
+    /// Episodes covered by `files` after excluding `deselected` indices (for "Select files...").
+    pub fn episodes_from_files(
+        &self,
+        media_id: MediaId,
+        files: &[TorrentFileEntry],
+        deselected: &[u32],
+    ) -> Vec<u32> {
+        let kept: Vec<ClientFile> = files
+            .iter()
+            .filter(|f| !deselected.contains(&f.index))
+            .map(|f| ClientFile {
+                index: f.index,
+                path: f.path.clone(),
+                size: f.size,
+            })
+            .collect();
+        let (media, data) = analyzer_media(self.inner.db.store(), Some(media_id));
+        episodes_of_files(&kept, &media, &data)
+    }
+
+    /// Per-file episode numbers for "Select files..." so toggling files never hits SQLite on
+    /// the UI thread.
+    pub fn file_episode_map(
+        &self,
+        media_id: MediaId,
+        files: &[TorrentFileEntry],
+    ) -> std::collections::HashMap<u32, Vec<u32>> {
+        let (media, data) = analyzer_media(self.inner.db.store(), Some(media_id));
+        files
+            .iter()
+            .filter_map(|f| {
+                let cf = ClientFile {
+                    index: f.index,
+                    path: f.path.clone(),
+                    size: f.size,
+                };
+                let eps = episodes_of_files(&[cf], &media, &data);
+                (!eps.is_empty()).then_some((f.index, eps))
+            })
+            .collect()
+    }
+
+    /// Enqueue search results through the unified download rule.
+    ///
+    /// Torrents ticked together never replace each other. When `allow_replace` is `false` and
+    /// any selected torrent would replace an existing download, nothing is inserted and
+    /// [`DownloadResult::NeedsConfirmReplace`] is returned.
+    #[allow(clippy::too_many_arguments)]
+    pub fn download_results_checked(
         &self,
         torrents: &[TorrentPreview],
         media_id: Option<MediaId>,
         destination: Option<PathBuf>,
         selection: Option<FileSelection>,
+        chosen_episodes: Option<Vec<u32>>,
         add_to_list: bool,
-    ) {
+        allow_replace: bool,
+    ) -> DownloadResult {
         let s = self.settings_snapshot();
-        let now = self.now();
         // D-37: the suggested new subfolder becomes the anime's folder, as for feed downloads.
         let assign = media_id
             .and_then(|id| self.destination(self.anime_view(id).as_ref(), ""))
             .is_some_and(|(p, assign)| assign && destination.as_ref() == Some(&p));
+
+        let mut reqs = Vec::with_capacity(torrents.len());
         for t in torrents {
-            let mut req = DownloadRequest::from_item(
-                &t.torrent.item,
-                media_id,
-                t.range,
-                DownloadOrigin::Search,
-            );
+            let mut req =
+                DownloadRequest::from_item(&t.torrent.item, media_id, None, DownloadOrigin::Search);
+            // Chosen files decide the episodes; else the range in the title.
+            match &selection {
+                Some(FileSelection::Episodes(eps)) => req.set_episodes(eps.clone()),
+                Some(FileSelection::Deselect(_)) => {
+                    if let Some(eps) = &chosen_episodes {
+                        req.set_episodes(eps.clone());
+                    }
+                }
+                None => {
+                    let eps = t.known_episodes();
+                    if !eps.is_empty() {
+                        req.set_episodes(eps);
+                    } else {
+                        req.episode = t.range;
+                    }
+                }
+            }
             req.destination = destination.clone();
             req.assign_folder = assign;
             req.file_selection = selection.clone();
             req.add_to_list = add_to_list && media_id.is_some();
             req.client = s.download.client;
-            self.enqueue(req, now);
-            if let (Some(id), Some(range)) = (media_id, t.range) {
-                self.taken(id, range);
+            reqs.push(req);
+        }
+
+        let intent = DownloadIntent::UserPick { allow_replace };
+        let mut batch_ids: Vec<i64> = Vec::new();
+        let mut taken_all: Vec<u32> = Vec::new();
+        let mut queued = 0usize;
+
+        {
+            let _guard = self
+                .inner
+                .enqueue_lock
+                .lock()
+                .unwrap_or_else(|p| p.into_inner());
+            let now = self.now();
+            if !allow_replace {
+                let existing = self.existing_downloads(now, &[]);
+                let queue_held = self.queue_held();
+                let on_disk: Vec<u32> = media_id
+                    .and_then(|id| self.state().library.available.get(&id).cloned())
+                    .map(|s| s.into_iter().collect())
+                    .unwrap_or_default();
+                for req in &reqs {
+                    let cand = CandidateDownload {
+                        media_id: req.media_id,
+                        episodes: req.episodes_list(),
+                        info_hash: job_hash(req),
+                        link: req.link.clone(),
+                    };
+                    if matches!(
+                        plan_download(&cand, &existing, &on_disk, intent, queue_held),
+                        DownloadPlan::NeedsConfirmReplace(_)
+                    ) {
+                        return DownloadResult::NeedsConfirmReplace;
+                    }
+                }
+            }
+            for req in reqs {
+                match self.enqueue_planned_locked(req, intent, &batch_ids) {
+                    EnqueueOutcome::Added { id, episodes }
+                    | EnqueueOutcome::Replaced { id, episodes } => {
+                        batch_ids.push(id);
+                        taken_all.extend(episodes);
+                        queued += 1;
+                    }
+                    EnqueueOutcome::StartedHeld(id) => {
+                        batch_ids.push(id);
+                        if let Some(d) = self.inner.db.download(id).ok().flatten() {
+                            taken_all.extend(d.episodes_list());
+                        }
+                        queued += 1;
+                    }
+                    EnqueueOutcome::Skipped => {}
+                    EnqueueOutcome::NeedsConfirmReplace => {
+                        return DownloadResult::NeedsConfirmReplace;
+                    }
+                }
             }
         }
-        self.emit(TorrentEvent::DownloadsChanged);
-        self.wake();
+
+        if let Some(id) = media_id
+            && !taken_all.is_empty()
+        {
+            taken_all.sort_unstable();
+            taken_all.dedup();
+            self.taken_episodes(id, &taken_all);
+        }
+        if queued > 0 {
+            self.emit(TorrentEvent::DownloadsChanged);
+            self.wake();
+            DownloadResult::Queued(queued)
+        } else {
+            DownloadResult::AlreadyActive
+        }
     }
 
     /// The queue starts only when the user presses Start (#285): new downloads are held.
@@ -181,25 +343,430 @@ impl TorrentService {
         self.state().settings.download.queue_start == QueueStart::Manual
     }
 
-    /// Every download enters the queue here (14.1, #285), whoever asked for it: queued, or on
-    /// hold when the queue starts on a button. `None`: an active duplicate.
-    pub(super) fn enqueue(&self, mut req: DownloadRequest, now: i64) -> Option<i64> {
-        req.state = if self.queue_held() {
-            DownloadState::Held
-        } else {
-            DownloadState::Queued
+    /// Unified download entry point: serializes check-and-insert under `enqueue_lock`,
+    /// runs [`plan_download`], saves the new download first, then cancels/queues removal
+    /// of any replaced downloads.
+    pub(super) fn enqueue_planned(
+        &self,
+        req: DownloadRequest,
+        intent: DownloadIntent,
+        batch_exclude: &[i64],
+    ) -> EnqueueOutcome {
+        let _guard = self
+            .inner
+            .enqueue_lock
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        self.enqueue_planned_locked(req, intent, batch_exclude)
+    }
+
+    fn enqueue_planned_locked(
+        &self,
+        mut req: DownloadRequest,
+        intent: DownloadIntent,
+        batch_exclude: &[i64],
+    ) -> EnqueueOutcome {
+        let now = self.now();
+        let queue_held = self.queue_held();
+        let existing = self.existing_downloads(now, batch_exclude);
+        let on_disk: Vec<u32> = req
+            .media_id
+            .and_then(|id| self.state().library.available.get(&id).cloned())
+            .map(|s| s.into_iter().collect())
+            .unwrap_or_default();
+        let cand = CandidateDownload {
+            media_id: req.media_id,
+            episodes: req.episodes_list(),
+            info_hash: job_hash(&req),
+            link: req.link.clone(),
         };
-        self.report(self.inner.db.enqueue_download(&req, now))
-            .flatten()
+        let plan = plan_download(&cand, &existing, &on_disk, intent, queue_held);
+        match plan {
+            DownloadPlan::Skip => EnqueueOutcome::Skipped,
+            DownloadPlan::NeedsConfirmReplace(_) => EnqueueOutcome::NeedsConfirmReplace,
+            DownloadPlan::StartHeld(id) => {
+                if let Some(mut d) = self.inner.db.download(id).ok().flatten()
+                    && d.state == DownloadState::Held
+                {
+                    d.state = DownloadState::Queued;
+                    d.next_attempt_at = None;
+                    d.client = self.state().settings.download.client;
+                    self.report(self.inner.db.update_download(&d, now));
+                }
+                EnqueueOutcome::StartedHeld(id)
+            }
+            DownloadPlan::Add => {
+                req.state = if queue_held {
+                    DownloadState::Held
+                } else {
+                    DownloadState::Queued
+                };
+                let episodes = req.episodes_list();
+                match self.report(self.inner.db.insert_download(&req, now)) {
+                    Some(id) => EnqueueOutcome::Added { id, episodes },
+                    None => EnqueueOutcome::Skipped,
+                }
+            }
+            DownloadPlan::Replace(old_ids) => {
+                req.state = if queue_held {
+                    DownloadState::Held
+                } else {
+                    DownloadState::Queued
+                };
+                let episodes = req.episodes_list();
+                // Always save the new download first; never remove an old one if saving fails.
+                let Some(new_id) = self.report(self.inner.db.insert_download(&req, now)) else {
+                    return EnqueueOutcome::Skipped;
+                };
+                for old_id in old_ids {
+                    let Some(old) = self.inner.db.download(old_id).ok().flatten() else {
+                        continue;
+                    };
+                    if self
+                        .report(self.inner.db.cancel_replaced_download(old_id, now))
+                        .unwrap_or(false)
+                    {
+                        self.state().files_deadline.remove(&old_id);
+                        self.remove_unchosen(&old);
+                        let in_client = old.state == DownloadState::HandedOff
+                            || (old.state == DownloadState::AwaitingFiles
+                                && old.client != ClientKind::Builtin);
+                        if old.added_by_seiton
+                            && in_client
+                            && old.client != ClientKind::External
+                            && let Some(hash) = old.effective_hash()
+                        {
+                            self.report(self.inner.db.add_pending_removal(old.client, &hash));
+                        }
+                    }
+                }
+                EnqueueOutcome::Replaced {
+                    id: new_id,
+                    episodes,
+                }
+            }
+        }
+    }
+
+    /// Snapshot of non-cancelled downloads with their transfer status for [`plan_download`].
+    fn existing_downloads(&self, now: i64, exclude_ids: &[i64]) -> Vec<ExistingDownload> {
+        let downloads = self.downloads();
+        #[cfg(feature = "builtin-client")]
+        let builtin = self.inner.builtin.torrents().unwrap_or_default();
+        #[cfg(not(feature = "builtin-client"))]
+        let builtin: Vec<ClientTorrent> = Vec::new();
+        let last_transfers = self.state().last_transfers.clone();
+
+        downloads
+            .into_iter()
+            .filter(|d| d.state != DownloadState::Cancelled && !exclude_ids.contains(&d.id))
+            .map(|d| {
+                let (asked, list): (bool, Option<&[ClientTorrent]>) = match d.client {
+                    ClientKind::Builtin => (true, Some(&builtin)),
+                    ClientKind::External => (false, None),
+                    kind => match last_transfers.get(&kind) {
+                        Some(v) => (true, Some(v.as_slice())),
+                        None => (false, None),
+                    },
+                };
+                let hash = job_hash(&d);
+                let transfer = hash
+                    .as_deref()
+                    .and_then(|h| list?.iter().find(|t| t.hash.eq_ignore_ascii_case(h)));
+                ExistingDownload::from_request(&d, transfer, asked, now)
+            })
+            .collect()
+    }
+
+    /// Whether any non-cancelled download job in the database still references `hash`.
+    fn hash_in_use(&self, hash: &str) -> bool {
+        self.downloads().iter().any(|d| {
+            d.state != DownloadState::Cancelled
+                && d.effective_hash()
+                    .is_some_and(|h| h.eq_ignore_ascii_case(hash))
+        })
+    }
+
+    /// Process pending removals for `kind` using an already-fetched transfer list.
+    /// Removes a torrent only when no non-cancelled job still uses its hash and the client
+    /// confirms it is certainly unfinished (not finished, not checking/verifying/moving).
+    pub(super) async fn apply_pending_removals_with_list(
+        &self,
+        kind: ClientKind,
+        client: &dyn ClientBackend,
+        list: &mut Vec<ClientTorrent>,
+    ) {
+        let removals = self
+            .inner
+            .db
+            .pending_removals(Some(kind))
+            .unwrap_or_default();
+        if removals.is_empty() {
+            return;
+        }
+        for (_, hash) in removals {
+            if self.hash_in_use(&hash) {
+                self.report(self.inner.db.remove_pending_removal(kind, &hash));
+                continue;
+            }
+            let transfer = list.iter().find(|t| t.hash.eq_ignore_ascii_case(&hash));
+            match pending_removal_action(transfer) {
+                RemovalAction::Drop => {
+                    self.report(self.inner.db.remove_pending_removal(kind, &hash));
+                }
+                RemovalAction::Defer => {}
+                RemovalAction::Remove => {
+                    let Some(exact_hash) = transfer.map(|t| t.hash.clone()) else {
+                        continue;
+                    };
+                    match client.remove(vec![exact_hash.clone()], true).await {
+                        Ok(()) => {
+                            self.report(self.inner.db.remove_pending_removal(kind, &hash));
+                            list.retain(|t| !t.hash.eq_ignore_ascii_case(&hash));
+                        }
+                        Err(e) => {
+                            tracing::warn!("could not remove replaced torrent {exact_hash}: {e}");
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// Drain pending removals for the local built-in client without blocking on network IO.
+    pub(super) async fn drain_builtin_pending_removals(&self) {
+        #[cfg(feature = "builtin-client")]
+        {
+            let removals = self
+                .inner
+                .db
+                .pending_removals(Some(ClientKind::Builtin))
+                .unwrap_or_default();
+            if removals.is_empty() {
+                return;
+            }
+            let Some(client) = self.client_for(ClientKind::Builtin) else {
+                return;
+            };
+            for (_, hash) in removals {
+                if self.hash_in_use(&hash) {
+                    self.report(
+                        self.inner
+                            .db
+                            .remove_pending_removal(ClientKind::Builtin, &hash),
+                    );
+                    continue;
+                }
+                let t = self.inner.db.builtin_torrent(&hash).ok().flatten();
+                let drive_offline = t.as_ref().is_some_and(|t| {
+                    let st = self.inner.state.lock().unwrap();
+                    missing_root(&t.folder, &st.settings.download, &st.library.roots).is_some()
+                });
+                match builtin_pending_removal_action(t.as_ref(), drive_offline) {
+                    RemovalAction::Drop => {
+                        self.report(
+                            self.inner
+                                .db
+                                .remove_pending_removal(ClientKind::Builtin, &hash),
+                        );
+                    }
+                    RemovalAction::Defer => {}
+                    RemovalAction::Remove => match client.remove(vec![hash.clone()], true).await {
+                        Ok(()) => {
+                            self.report(
+                                self.inner
+                                    .db
+                                    .remove_pending_removal(ClientKind::Builtin, &hash),
+                            );
+                        }
+                        Err(e) => {
+                            tracing::warn!("could not remove replaced torrent {hash}: {e}");
+                        }
+                    },
+                }
+            }
+        }
+    }
+
+    /// Drain pending removals for a client that was just found reachable.
+    /// Returns immediately with no network call when nothing is pending for `kind`.
+    pub(super) async fn drain_client_pending_removals(&self, kind: ClientKind) {
+        if kind == ClientKind::Builtin {
+            self.drain_builtin_pending_removals().await;
+            return;
+        }
+        let removals = self
+            .inner
+            .db
+            .pending_removals(Some(kind))
+            .unwrap_or_default();
+        if removals.is_empty() {
+            return;
+        }
+        let mut remaining = false;
+        for (_, hash) in removals {
+            if self.hash_in_use(&hash) {
+                self.report(self.inner.db.remove_pending_removal(kind, &hash));
+            } else {
+                remaining = true;
+            }
+        }
+        if !remaining {
+            return;
+        }
+        let Some(client) = self.client_for(kind) else {
+            return;
+        };
+        match client.list().await {
+            Ok(mut list) => {
+                self.apply_pending_removals_with_list(kind, client.as_ref(), &mut list)
+                    .await;
+                self.state().last_transfers.insert(kind, list);
+            }
+            Err(e) => {
+                tracing::warn!(
+                    "could not reach {} to remove replaced torrents: {e}",
+                    kind.label()
+                );
+            }
+        }
+    }
+
+    /// Resolve episodes for handed-off jobs whose titles had no episode numbers once the client
+    /// knows their file list.
+    pub(super) async fn resolve_unknown_episodes(
+        &self,
+        kind: ClientKind,
+        client: &dyn ClientBackend,
+        list: &[ClientTorrent],
+    ) {
+        let unknown: Vec<DownloadRequest> = self
+            .downloads()
+            .into_iter()
+            .filter(|d| {
+                d.client == kind
+                    && d.state == DownloadState::HandedOff
+                    && d.media_id.is_some()
+                    && !d.has_known_episodes()
+            })
+            .collect();
+        let mut changed = false;
+        let now = self.now();
+        for mut d in unknown {
+            let Some(hash) = job_hash(&d) else {
+                continue;
+            };
+            let key = (kind, hash.to_ascii_lowercase());
+            if self.state().checked_unknown_episodes.contains(&key) {
+                continue;
+            }
+            if !list.iter().any(|t| t.hash.eq_ignore_ascii_case(&hash)) {
+                continue;
+            }
+            let Ok(files) = client.files(hash).await else {
+                continue;
+            };
+            if files.is_empty() {
+                continue;
+            }
+            self.state().checked_unknown_episodes.insert(key);
+            let Some(id) = d.media_id else {
+                continue;
+            };
+            let (media, data) = analyzer_media(self.inner.db.store(), Some(id));
+            let eps = episodes_of_files(&files, &media, &data);
+            if eps.is_empty() {
+                continue;
+            }
+            d.set_episodes(eps.clone());
+            if self
+                .report(self.inner.db.update_download_episodes(d.id, &d, now))
+                .is_some()
+            {
+                self.taken_episodes(id, &eps);
+                changed = true;
+            }
+        }
+        if changed {
+            self.emit(TorrentEvent::DownloadsChanged);
+        }
+    }
+
+    /// Resolve episodes for handed-off Built-in jobs whose titles had no episode numbers once
+    /// the engine has their metadata.
+    pub fn resolve_builtin_unknown_episodes(&self) {
+        #[cfg(feature = "builtin-client")]
+        {
+            let unknown: Vec<DownloadRequest> = self
+                .downloads()
+                .into_iter()
+                .filter(|d| {
+                    d.client == ClientKind::Builtin
+                        && d.state == DownloadState::HandedOff
+                        && d.media_id.is_some()
+                        && !d.has_known_episodes()
+                })
+                .collect();
+            if unknown.is_empty() {
+                return;
+            }
+            let mut changed = false;
+            let now = self.now();
+            for mut d in unknown {
+                let Some(hash) = job_hash(&d) else {
+                    continue;
+                };
+                let key = (ClientKind::Builtin, hash.to_ascii_lowercase());
+                if self.state().checked_unknown_episodes.contains(&key) {
+                    continue;
+                }
+                let Ok(Some(bytes)) = self.inner.db.builtin_torrent_file(&key.1) else {
+                    continue;
+                };
+                self.state().checked_unknown_episodes.insert(key.clone());
+                let Some(meta) = crate::magnet::parse_torrent(&bytes) else {
+                    continue;
+                };
+                let Some(id) = d.media_id else {
+                    continue;
+                };
+                let unwanted = self
+                    .inner
+                    .db
+                    .builtin_torrent(&key.1)
+                    .ok()
+                    .flatten()
+                    .map(|t| t.unwanted)
+                    .unwrap_or_default();
+                let eps = self.episodes_from_files(id, &meta.files, &unwanted);
+                if eps.is_empty() {
+                    continue;
+                }
+                d.set_episodes(eps.clone());
+                if self
+                    .report(self.inner.db.update_download_episodes(d.id, &d, now))
+                    .is_some()
+                {
+                    self.taken_episodes(id, &eps);
+                    changed = true;
+                }
+            }
+            if changed {
+                self.emit(TorrentEvent::DownloadsChanged);
+            }
+        }
     }
 
     // ---- download queue (14) ------------------------------------------------------------------
 
     pub(super) async fn process_downloads(&self) {
+        self.resolve_builtin_unknown_episodes();
+        self.drain_builtin_pending_removals().await;
         loop {
             if self.state().shutdown {
                 return;
             }
+            self.drain_builtin_pending_removals().await;
             let now = self.now();
             let Some(mut job) = self.inner.db.next_download(now).ok().flatten() else {
                 return;
@@ -215,21 +782,21 @@ impl TorrentService {
                 let news = job.last_error.as_ref() != Some(&waits);
                 job.last_error = Some(waits);
                 job.next_attempt_at = Some(now + FOLDER_WAIT_SECS);
-                self.update_from(&job, from);
+                self.update_from(&mut job, from);
                 if news {
                     self.emit(TorrentEvent::DownloadsChanged);
                 }
                 continue;
             }
             let result = if job.state == DownloadState::AwaitingFiles {
-                self.poll_files(&job).await
+                self.poll_files(&mut job).await
             } else {
                 // The client first (#285): while it is closed nothing is fetched or counted.
                 match self.client_ready(job.client).await {
                     Ok(None) => {
                         job.state = DownloadState::Fetching;
-                        // Held, cancelled or removed while the client was asked: leave it.
-                        if !self.update_from(&job, from) {
+                        // Held, cancelled, removed or switched to another client while asked: leave it.
+                        if !self.update_from(&mut job, from) {
                             continue;
                         }
                         from = job.state;
@@ -241,28 +808,29 @@ impl TorrentService {
                 }
             };
             let now = self.now();
-            if !matches!(result, Ok(JobStep::AwaitFiles)) {
+            if !matches!(result, Ok(JobStep::AwaitFiles { .. })) {
                 self.state().files_deadline.remove(&job.id);
             }
             // Another client's torrent waits for its files only when the job added it.
             let added = match &result {
                 Ok(JobStep::Done { added, .. }) => *added,
-                Ok(JobStep::AwaitFiles) => job.client != ClientKind::Builtin,
+                Ok(JobStep::AwaitFiles { added }) => *added && job.client != ClientKind::Builtin,
                 _ => false,
             };
             match result {
                 Ok(JobStep::Dropped) => continue,
-                Ok(JobStep::AwaitFiles) => {
+                Ok(JobStep::AwaitFiles { added: step_added }) => {
                     let first = from != DownloadState::AwaitingFiles;
                     if first {
                         // A wait left from before a cancel and a retry does not count.
                         self.state().files_deadline.remove(&job.id);
+                        job.added_by_seiton = step_added;
                     }
                     job.state = DownloadState::AwaitingFiles;
                     job.last_error = None;
                     // A `.torrent` has its files at once: look in this pass, then once a second.
                     job.next_attempt_at = Some(if first { now } else { now + 1 });
-                    if !self.update_from(&job, from) {
+                    if !self.update_from(&mut job, from) {
                         self.take_back(&job, added).await;
                         continue;
                     }
@@ -280,32 +848,37 @@ impl TorrentService {
                         JobStep::ClientStarting => 1,
                         _ => CLIENT_WAIT_SECS,
                     };
+                    let tried = job.client;
                     let quiet = from != DownloadState::Fetching && job.last_error.is_none();
                     if from != DownloadState::AwaitingFiles {
                         job.state = DownloadState::Queued;
                     }
                     job.last_error = None;
                     job.next_attempt_at = Some(now + delay);
-                    if !self.update_from(&job, from) {
+                    if !self.update_from(&mut job, from) {
                         self.take_back(&job, added).await;
                         continue;
                     }
-                    self.report(self.inner.db.defer_client_jobs(job.client, now + delay));
-                    self.restart_file_waits(job.client);
-                    if quiet {
+                    self.report(self.inner.db.defer_client_jobs(tried, now + delay));
+                    self.restart_file_waits(tried);
+                    if quiet && job.client == tried {
                         // The rows follow `client_wait()`; nothing else has changed.
                         continue;
                     }
                 }
-                Ok(JobStep::Done { message, .. }) => {
+                Ok(JobStep::Done {
+                    message,
+                    added: step_added,
+                }) => {
                     job.state = DownloadState::HandedOff;
+                    job.added_by_seiton = step_added;
                     if job.client == ClientKind::Builtin {
                         // Finds the row again when the download is complete (#361).
                         job.info_hash = job_hash(&job);
                     }
                     job.last_error = None;
                     job.next_attempt_at = None;
-                    if !self.update_from(&job, from) {
+                    if !self.update_from(&mut job, from) {
                         self.take_back(&job, added).await;
                         continue;
                     }
@@ -333,7 +906,7 @@ impl TorrentService {
                         }
                         None => job.state = DownloadState::Failed,
                     }
-                    if !self.update_from(&job, from) {
+                    if !self.update_from(&mut job, from) {
                         self.take_back(&job, added).await;
                         continue;
                     }
@@ -370,7 +943,9 @@ impl TorrentService {
             let mut u = store.get_anime_user(id).ok().flatten().unwrap_or_default();
             if u.folder.trim().is_empty() {
                 u.folder = dest.to_string_lossy().into_owned();
-                self.report(store.set_anime_user(id, &u));
+                if self.report(store.set_anime_user(id, &u)).is_some() {
+                    self.emit(TorrentEvent::AnimeFolderSet(id));
+                }
             }
         }
     }
@@ -405,16 +980,23 @@ impl TorrentService {
         }
         match job.client {
             ClientKind::External => {
-                let magnet = is_magnet(job, &s.download);
-                let target = if magnet {
-                    job.magnet.clone().unwrap_or_else(|| job.link.clone())
+                let file = if is_magnet(job, &s.download) {
+                    None
                 } else {
-                    self.fetch_torrent_file(job)
-                        .await?
-                        .0
-                        .to_string_lossy()
-                        .into_owned()
+                    match self.fetch_torrent_file(job).await {
+                        Ok((path, _)) => Some(path.to_string_lossy().into_owned()),
+                        // The magnet is the same torrent.
+                        Err(e) if job.magnet.is_some() => {
+                            tracing::debug!("magnet instead of the .torrent: {}", e.message());
+                            None
+                        }
+                        Err(e) => return Err(e),
+                    }
                 };
+                let magnet = file.is_none();
+                let target = file
+                    .or_else(|| job.magnet.clone())
+                    .unwrap_or_else(|| job.link.clone());
                 // Nothing can be taken back once it is opened.
                 if !self.update_from(job, job.state) {
                     return Ok(JobStep::Dropped);
@@ -474,7 +1056,21 @@ impl TorrentService {
                 } else {
                     let (path, meta) = self.fetch_torrent_file(job).await?;
                     add.torrent_file = std::fs::read(&path).ok();
-                    job.info_hash = Some(meta);
+                    job.info_hash = Some(meta.info_hash);
+                    if let Some(id) = job.media_id
+                        && (!job.has_known_episodes()
+                            || matches!(job.file_selection, Some(FileSelection::Deselect(_))))
+                    {
+                        let deselected = match &job.file_selection {
+                            Some(FileSelection::Deselect(d)) => d.as_slice(),
+                            _ => &[],
+                        };
+                        let eps = self.episodes_from_files(id, &meta.files, deselected);
+                        if !eps.is_empty() {
+                            job.set_episodes(eps.clone());
+                            self.taken_episodes(id, &eps);
+                        }
+                    }
                 }
                 let choose = job.file_selection.is_some() && job_hash(job).is_some();
                 add.choose_files = choose;
@@ -486,6 +1082,9 @@ impl TorrentService {
                     Ok(o) => o,
                     // Closed in the meantime: wait for it like any other job (#285).
                     Err(ClientError::Unreachable(_)) => {
+                        if self.state().settings.download.client != kind {
+                            return Ok(JobStep::ClientWaiting);
+                        }
                         return Ok(self.client_unreachable(kind, client.name()));
                     }
                     Err(e) => return Err(client_job_error(e)),
@@ -493,7 +1092,24 @@ impl TorrentService {
                 // The built-in client can add files to a torrent it has (15.6). Another client's
                 // torrent is the user's own: its selection is left alone.
                 if choose && (outcome == AddOutcome::Added || kind == ClientKind::Builtin) {
-                    return Ok(JobStep::AwaitFiles);
+                    return Ok(JobStep::AwaitFiles {
+                        added: outcome == AddOutcome::Added,
+                    });
+                }
+                // For unnumbered magnet batches, check if the client already knows the file list.
+                if !choose
+                    && let Some(id) = job.media_id
+                    && !job.has_known_episodes()
+                    && let Some(hash) = job_hash(job)
+                    && let Ok(files) = client.files(hash).await
+                    && !files.is_empty()
+                {
+                    let (media, data) = analyzer_media(self.inner.db.store(), Some(id));
+                    let eps = episodes_of_files(&files, &media, &data);
+                    if !eps.is_empty() {
+                        job.set_episodes(eps.clone());
+                        self.taken_episodes(id, &eps);
+                    }
                 }
                 Ok(JobStep::Done {
                     message: ADDED.into(),
@@ -532,12 +1148,16 @@ impl TorrentService {
         match client.test().await {
             Ok(_) => {
                 self.client_answered(kind);
+                self.drain_client_pending_removals(kind).await;
                 Ok(None)
             }
             Err(ClientError::Auth) => {
                 Err(JobError::Permanent("Invalid username or password.".into()))
             }
             Err(ClientError::Unreachable(_)) => {
+                if self.state().settings.download.client != kind {
+                    return Ok(Some(JobStep::Dropped));
+                }
                 Ok(Some(self.client_unreachable(kind, client.name())))
             }
             Err(e) => Err(JobError::Transient(e.to_string())),
@@ -658,10 +1278,8 @@ impl TorrentService {
         }
     }
 
-    /// Downloads waiting for a closed client, or for one being started (#285). `None` when
-    /// nothing waits. When two clients are closed (the client was switched while jobs
-    /// waited), the selected one is shown first.
-    pub fn client_wait(&self) -> Option<ClientWait> {
+    /// All API clients that currently have waiting downloads (selected client first).
+    pub fn client_waits(&self) -> Vec<ClientWait> {
         let (selected, mut down) = {
             let st = self.state();
             let down: Vec<(ClientKind, ClientDown)> =
@@ -669,15 +1287,24 @@ impl TorrentService {
             (st.settings.download.client, down)
         };
         down.sort_by_key(|(k, _)| (*k != selected, k.as_str()));
-        down.into_iter().find_map(|(kind, d)| {
-            let jobs = self.inner.db.client_job_count(kind).unwrap_or(0);
-            (jobs > 0).then_some(ClientWait {
-                client: kind,
-                starting: d.starting,
-                jobs,
-                can_start: d.can_start,
+        down.into_iter()
+            .filter_map(|(kind, d)| {
+                let jobs = self.inner.db.client_job_count(kind).unwrap_or(0);
+                (jobs > 0).then_some(ClientWait {
+                    client: kind,
+                    starting: d.starting,
+                    jobs,
+                    can_start: d.can_start,
+                })
             })
-        })
+            .collect()
+    }
+
+    /// Downloads waiting for a closed client, or for one being started (#285). `None` when
+    /// nothing waits. When two clients are closed (the client was switched while jobs
+    /// waited), the selected one is shown first.
+    pub fn client_wait(&self) -> Option<ClientWait> {
+        self.client_waits().into_iter().next()
     }
 
     /// "Start qBittorrent" (#285): start the client now, whatever the setting says, and let
@@ -734,12 +1361,12 @@ impl TorrentService {
     /// when the client has the files, give up after [`FILES_TIMEOUT_SECS`] of the client
     /// answering without them. Failures remove the torrent (D-40: keep data), the built-in
     /// client's only when it is new.
-    pub(super) async fn poll_files(&self, job: &DownloadRequest) -> Result<JobStep, JobError> {
+    pub(super) async fn poll_files(&self, job: &mut DownloadRequest) -> Result<JobStep, JobError> {
         let fail = |e: &str| JobError::Permanent(e.into());
         let client = self
             .client_for(job.client)
             .ok_or_else(|| fail("No torrent client is configured."))?;
-        let (Some(hash), Some(sel)) = (job_hash(job), &job.file_selection) else {
+        let (Some(hash), Some(sel)) = (job_hash(job), job.file_selection.clone()) else {
             return Ok(JobStep::Done {
                 message: ADDED.into(),
                 added: false,
@@ -764,7 +1391,9 @@ impl TorrentService {
             .or_insert(now + FILES_TIMEOUT_SECS);
         if files.is_empty() {
             if now < deadline {
-                return Ok(JobStep::AwaitFiles);
+                return Ok(JobStep::AwaitFiles {
+                    added: job.added_by_seiton,
+                });
             }
             // The built-in client's may be from an earlier job: see `remove_unchosen`.
             if job.client != ClientKind::Builtin {
@@ -775,7 +1404,7 @@ impl TorrentService {
         #[cfg(feature = "builtin-client")]
         if job.client == ClientKind::Builtin {
             // Nothing of a new torrent is wanted yet, so there is nothing to pause or deselect.
-            let unwanted = self.unwanted_files(sel, job.media_id, &files);
+            let unwanted = self.unwanted_files(&sel, job.media_id, &files);
             let unwanted = unwanted.map_err(JobError::Permanent)?;
             let mut wanted: Vec<u32> = files.iter().map(|f| f.index).collect();
             wanted.retain(|i| !unwanted.contains(i));
@@ -783,17 +1412,43 @@ impl TorrentService {
             let added = builtin.unchosen().contains(&hash.to_lowercase());
             let chosen = builtin.choose(&hash.to_lowercase(), &wanted, job.media_id);
             chosen.map_err(client_job_error)?;
+            self.record_chosen_episodes(job, &files, &unwanted);
             return Ok(JobStep::Done {
                 message: ADDED.into(),
                 added,
             });
         }
-        self.select_files(client.as_ref(), &hash, sel, job.media_id, &files)
+        let unwanted = self
+            .select_files(client.as_ref(), &hash, &sel, job.media_id, &files)
             .await?;
+        self.record_chosen_episodes(job, &files, &unwanted);
         Ok(JobStep::Done {
             message: ADDED.into(),
-            added: true,
+            added: job.added_by_seiton,
         })
+    }
+
+    /// Record the exact episodes of the files kept by `unwanted` on `job` and mark them taken.
+    fn record_chosen_episodes(
+        &self,
+        job: &mut DownloadRequest,
+        files: &[ClientFile],
+        unwanted: &[u32],
+    ) {
+        let Some(id) = job.media_id else {
+            return;
+        };
+        let kept: Vec<ClientFile> = files
+            .iter()
+            .filter(|f| !unwanted.contains(&f.index))
+            .cloned()
+            .collect();
+        let (media, data) = analyzer_media(self.inner.db.store(), Some(id));
+        let eps = episodes_of_files(&kept, &media, &data);
+        if !eps.is_empty() {
+            job.set_episodes(eps.clone());
+            self.taken_episodes(id, &eps);
+        }
     }
 
     /// The files a selection leaves out.
@@ -881,6 +1536,7 @@ impl TorrentService {
     }
 
     /// Smart select / deselect (14.8). Failures remove the torrent (D-40: keep data).
+    /// Returns the deselected file indices.
     pub(super) async fn select_files(
         &self,
         client: &dyn ClientBackend,
@@ -888,7 +1544,7 @@ impl TorrentService {
         sel: &FileSelection,
         media: Option<MediaId>,
         files: &[ClientFile],
-    ) -> Result<(), JobError> {
+    ) -> Result<Vec<u32>, JobError> {
         let fail = |e: String| JobError::Permanent(e);
         let remove = || client.remove(vec![hash.to_string()], false);
         if client.pause(vec![hash.to_string()]).await.is_err() {
@@ -904,7 +1560,7 @@ impl TorrentService {
         };
         if !unwanted.is_empty()
             && client
-                .set_file_priority(hash.to_string(), unwanted, 0)
+                .set_file_priority(hash.to_string(), unwanted.clone(), 0)
                 .await
                 .is_err()
         {
@@ -913,20 +1569,20 @@ impl TorrentService {
         }
         tokio::time::sleep(Duration::from_secs(1)).await;
         let _ = client.resume(vec![hash.to_string()]).await;
-        Ok(())
+        Ok(unwanted)
     }
 
-    /// Download and validate the `.torrent` (14.4); returns (path, info hash).
+    /// Download and validate the `.torrent` (14.4); returns (path, parsed metadata).
     pub(super) async fn fetch_torrent_file(
         &self,
         job: &mut DownloadRequest,
-    ) -> Result<(PathBuf, String), JobError> {
+    ) -> Result<(PathBuf, TorrentMeta), JobError> {
         if let Some(p) = job.torrent_file.clone().filter(|p| p.is_file())
             && let Some(m) = std::fs::read(&p)
                 .ok()
                 .and_then(|b| crate::magnet::parse_torrent(&b))
         {
-            return Ok((p, m.info_hash));
+            return Ok((p, m));
         }
         let url = job.link.clone();
         if url.is_empty() || url.starts_with("magnet:") {
@@ -993,7 +1649,7 @@ impl TorrentService {
         }
         job.torrent_file = Some(path.clone());
         job.info_hash = Some(meta.info_hash.clone());
-        Ok((path, meta.info_hash))
+        Ok((path, meta))
     }
 }
 
@@ -1001,9 +1657,7 @@ const ADDED: &str = "Added to torrent client.";
 
 /// The info hash the client knows the job's torrent by.
 fn job_hash(job: &DownloadRequest) -> Option<String> {
-    job.info_hash
-        .clone()
-        .or_else(|| job.magnet.as_deref().and_then(extract_info_hash))
+    job.effective_hash()
 }
 
 fn client_job_error(e: ClientError) -> JobError {

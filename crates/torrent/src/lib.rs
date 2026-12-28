@@ -39,7 +39,7 @@
 //! * Automatic downloads (8.11, #438): `settings().automatic` switches them on; the episodes of
 //!   the Schedule's My list then download when they are out ([`follow`]). `schedule_changed`:
 //!   the air times changed. `shows` / `edit_show`: what a show has of its own ([`follow::Show`]:
-//!   on or off, offset, group and quality), `prefer_release` (the star), `needs_choice`, event
+//!   on or off, group, quality and kind), `prefer_like` (the star), `needs_choice`, event
 //!   `AutomaticChanged`.
 //! * One episode by a click: `want_episode` and `download_episode`, with the release
 //!   [`pick::pick`] takes for automatic downloads too.
@@ -101,6 +101,7 @@ pub mod repo;
 pub mod search;
 pub mod service;
 pub mod settings;
+pub mod stated;
 pub mod util;
 mod xml;
 
@@ -111,7 +112,8 @@ pub use model::{
 pub use net::{Http, Launcher, ReqwestHttp, SystemLauncher};
 pub use notify::{Notification, NotificationKind};
 pub use service::{
-    ClientWait, Clock, SearchRequest, SearchResponse, ServiceConfig, SystemClock, TokioClock,
+    ClientWait, Clock, CompletedFiles, DownloadResult, INSPECT_CONCURRENCY, INSPECT_PAUSE,
+    InspectOutcome, SearchRequest, SearchResponse, ServiceConfig, SystemClock, TokioClock,
     TorrentEvent, TorrentService, TransferAction,
 };
 pub use settings::{ClientKind, ClientSecrets, TorrentSettings};

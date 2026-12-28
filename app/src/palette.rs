@@ -297,6 +297,7 @@ impl Shell {
             self.close_palette(window, cx);
             return;
         }
+        self.state.update(cx, |s, cx| s.stop_countdown(cx));
         self.menu = None;
         self.select_open = None;
         self.history.update(cx, |p, cx| p.close_select(cx));

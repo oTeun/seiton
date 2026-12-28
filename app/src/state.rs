@@ -266,8 +266,8 @@ pub struct AppState {
     pub torrent: crate::torrent_service::TorrentRuntime,
     /// Feeds the mpv watcher its IPC name (#239), see `playing::start_player`.
     pub(crate) player_watch: Option<tokio::sync::watch::Sender<seiton_player::WatchConfig>>,
-    /// Opens files in the mpv that is running (#431).
-    pub(crate) player_loads: Option<async_channel::Sender<seiton_player::Load>>,
+    /// Sends commands (load, pause, seek, quit) to the mpv that is running (#431).
+    pub(crate) player_commands: Option<async_channel::Sender<seiton_player::PlayerCommand>>,
     /// The anime being dragged towards a list status (NAV-13).
     pub(crate) dragged: Option<crate::anime_drag::Dragged>,
 }
@@ -331,7 +331,7 @@ impl AppState {
             window_active: true,
             torrent: Default::default(),
             player_watch: None,
-            player_loads: None,
+            player_commands: None,
             dragged: None,
         };
         match list {
@@ -1213,19 +1213,26 @@ impl AppState {
         }
     }
 
-    /// Go back from Now Playing when it has nothing left to show (playback ended, undo clicked
-    /// or superseded, or post-close question cancelled); Home when no page came before it.
+    /// Go back from Now Playing when it has nothing left to show (playback ended without a next
+    /// episode, undo clicked, or post-close question cancelled); Home when no page came before it.
     pub(crate) fn leave_empty_now_playing(&mut self, cx: &mut Context<Self>) {
-        if self.page() == Page::NowPlaying && !self.now.is_active() {
-            self.nav.drop_from_stacks(Page::NowPlaying);
-            if self.can_go_back() {
-                self.go_back(cx);
-            } else {
-                self.nav.replace_current(Page::Home);
-                self.nav_dir = seiton_ui::motion::NavDirection::Jump;
-                self.nav_restore = false;
-                cx.notify();
-            }
+        if !self.has_now_page() {
+            self.leave_now_playing(cx);
+        }
+    }
+
+    pub(crate) fn leave_now_playing(&mut self, cx: &mut Context<Self>) {
+        if self.page() != Page::NowPlaying {
+            return;
+        }
+        self.nav.drop_from_stacks(Page::NowPlaying);
+        if self.can_go_back() {
+            self.go_back(cx);
+        } else {
+            self.nav.replace_current(Page::Home);
+            self.nav_dir = seiton_ui::motion::NavDirection::Jump;
+            self.nav_restore = false;
+            cx.notify();
         }
     }
 

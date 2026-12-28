@@ -485,6 +485,14 @@ impl SyncService {
         }
     }
 
+    /// Read a cached AniZip mapping from SQLite without touching the network.
+    pub fn cached_mapping(&self, id: AnimeId) -> Option<AnimeMapping> {
+        let c = self.store().mapping_get(id).ok()??;
+        serde_json::from_value::<AnimeMapping>(c.data)
+            .ok()
+            .filter(|m| !m.is_empty())
+    }
+
     /// Episode mapping for an anime (AniZip), cached offline for the mapping TTL: the short one
     /// while the anime airs (#177), so a new episode's card fills in. `None` when the provider
     /// has no data. Errors only when nothing is cached and the fetch fails.

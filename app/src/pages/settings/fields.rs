@@ -222,9 +222,29 @@ impl SettingsView {
         input: &Entity<InputState>,
         width: Option<f32>,
     ) -> Div {
+        self.field_with_unit(theme, input, width, None)
+    }
+
+    /// Like [`Self::field`], with a muted unit label inside the field at the right.
+    pub(crate) fn field_with_unit(
+        &self,
+        theme: &Theme,
+        input: &Entity<InputState>,
+        width: Option<f32>,
+        unit: Option<&str>,
+    ) -> Div {
         let error = self.form.fields.errors.get(&input.entity_id()).cloned();
-        let frame =
-            text_input(theme, input).when(error.is_some(), |el| el.border_color(theme.danger));
+        let frame = text_input(theme, input)
+            .when_some(unit, |el, u| {
+                el.gap(px(layout::SPACE_XS_SM)).child(
+                    div()
+                        .flex_none()
+                        .text_size(ui_size(layout::TEXT_SMALL))
+                        .text_color(theme.text_muted)
+                        .child(SharedString::from(u.to_owned())),
+                )
+            })
+            .when(error.is_some(), |el| el.border_color(theme.danger));
         let el = div().flex().flex_col().gap(px(4.0));
         let el = match width {
             Some(w) => el.w(px(w)).flex_none(),

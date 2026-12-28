@@ -611,7 +611,19 @@ impl Driver {
             }
         }
         if now.unfinished.len() < t.unfinished.len() {
-            b.emit(TorrentEvent::FilesCompleted);
+            let files: Vec<std::path::PathBuf> = t
+                .unfinished
+                .iter()
+                .filter(|p| !now.unfinished.contains(p))
+                .map(std::path::PathBuf::from)
+                .collect();
+            b.emit(TorrentEvent::FilesCompleted(
+                crate::service::CompletedFiles {
+                    hash: now.hash.clone(),
+                    media_id: now.media_id,
+                    files,
+                },
+            ));
         }
         if now.done_at.is_some() && t.done_at.is_none() {
             b.emit(TorrentEvent::Notify(notify::download_done(&now.name)));

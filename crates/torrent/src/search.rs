@@ -81,14 +81,16 @@ pub fn base_title(title: &str) -> String {
     }
 }
 
-/// Season title group for Nyaa: `(b S03 | b S3 | b Season 3)`. No ordinal `3rd Season`
-/// variant: an OR group with one makes Nyaa return nothing for the whole query (issue #50).
-pub fn build_season_query(title: &str, season: u32) -> String {
-    let b = sanitize_for_search(&base_title(title));
-    if season <= 1 {
-        return b;
-    }
-    format!("({b} S{season:02} | {b} S{season} | {b} Season {season})")
+/// The words of a title without season, part and filler, written together: names write one title
+/// in several ways ("Ao Ashi", "Aoashi").
+pub fn squeezed(title: &str) -> String {
+    base_title(title).replace(' ', "")
+}
+
+/// The part of a title before its subtitle: "Mushoku Tensei III: Isekai ...".
+pub fn before_subtitle(title: &str) -> Option<&str> {
+    let (a, _) = title.split_once(':').or_else(|| title.split_once(" - "))?;
+    Some(a.trim()).filter(|a| a.chars().count() >= 5)
 }
 
 fn roman(n: u32) -> &'static str {
@@ -98,65 +100,64 @@ fn roman(n: u32) -> &'static str {
         .unwrap_or("")
 }
 
-/// Part title group for Nyaa: `(b Part 2 | b Part II)`. No ordinal `2nd Cour` variant, for
-/// the same reason as [`build_season_query`].
-pub fn build_part_query(title: &str, part: u32) -> String {
-    let b = sanitize_for_search(&base_title(title));
-    if part <= 1 {
-        return b;
-    }
-    let r = roman(part);
-    if r.is_empty() {
-        format!("({b} Part {part})")
-    } else {
-        format!("({b} Part {part} | {b} Part {r})")
-    }
-}
-
-/// Search titles plus season/part signals (`build_smart_search_titles`).
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct SmartTitles {
-    pub titles: Vec<String>,
-    pub season: u32,
-    pub part: u32,
-}
-
-pub fn build_smart_search_titles(titles: &[String]) -> SmartTitles {
-    let mut out = SmartTitles::default();
-    let mut seen = HashSet::new();
-    let mut add = |out: &mut SmartTitles, s: String| {
-        let s = sanitize_for_search(&s);
-        if !s.is_empty() && seen.insert(s.to_lowercase()) {
-            out.titles.push(s);
-        }
+fn ordinal(n: u32) -> String {
+    let end = match (n % 100, n % 10) {
+        (11..=13, _) => "th",
+        (_, 1) => "st",
+        (_, 2) => "nd",
+        (_, 3) => "rd",
+        _ => "th",
     };
-    for t in titles.iter().filter(|t| !t.is_empty()) {
-        if out.season == 0 {
-            let s = extract_season_number(t);
-            if s > 0 {
-                out.season = s as u32;
-            }
-        }
-        if out.part == 0 {
-            let p = extract_part_number(t);
-            if p > 0 {
-                out.part = p as u32;
-            }
-        }
-        let n = normalize_title(t);
-        add(&mut out, n.denoised_title);
-        add(&mut out, n.clean_base_title);
-        let prefix = t
-            .split_once(':')
-            .map(|(a, _)| a)
-            .or_else(|| t.split_once(" - ").map(|(a, _)| a));
-        if let Some(p) = prefix
-            && p.trim().chars().count() >= 5
-        {
-            add(&mut out, p.trim().to_string());
+    format!("{n}{end}")
+}
+
+/// `((a) | (b))`. Nyaa reads `|` from left to right without precedence, so `a b | c d` asks for
+/// d too: every choice needs parentheses of its own.
+fn any_of<S: AsRef<str>>(choices: &[S]) -> String {
+    match choices {
+        [] => String::new(),
+        [one] => format!("({})", one.as_ref()),
+        _ => {
+            let each: Vec<String> = choices
+                .iter()
+                .map(|c| format!("({})", c.as_ref()))
+                .collect();
+            format!("({})", each.join(" | "))
         }
     }
-    out
+}
+
+/// How names write a season: `((S02) | (S2) | (Season 2) | (2nd Season))`, and `(II)` when a title
+/// of the anime does.
+fn season_words(season: u32, titles: &[String]) -> String {
+    let mut words = vec![
+        format!("S{season:02}"),
+        format!("S{season}"),
+        format!("Season {season}"),
+        format!("{} Season", ordinal(season)),
+    ];
+    let numeral = roman(season);
+    let mut own = titles.iter().flat_map(|t| t.split([' ', ':']));
+    if !numeral.is_empty() && own.any(|w| w == numeral) {
+        words.push(numeral.into());
+    }
+    any_of(&words)
+}
+
+/// How names write a part: `((Part 2) | (Part II) | (Cour 2))`.
+fn part_words(part: u32) -> String {
+    let mut words = vec![format!("Part {part}")];
+    if !roman(part).is_empty() {
+        words.push(format!("Part {}", roman(part)));
+    }
+    words.push(format!("Cour {part}"));
+    any_of(&words)
+}
+
+/// The first number that `f` finds in one of `titles`; 0 = none.
+fn first_number(titles: &[String], f: fn(&str) -> i32) -> u32 {
+    let mut found = titles.iter().filter_map(|t| u32::try_from(f(t)).ok());
+    found.find(|n| *n > 0).unwrap_or(0)
 }
 
 /// Seanime `CleanMediaTitle` (simple search).
@@ -183,6 +184,17 @@ pub struct SearchMedia {
     pub absolute_season_offset: u32,
     /// Synonyms that carry a season number.
     pub synonyms: Vec<String>,
+    /// The other ones, the user's own included.
+    pub aliases: Vec<String>,
+    /// Titles and synonyms of the seasons before this one, the first season last: names of a
+    /// later one often have those, in a spelling AniList only gives there ("Ao Ashi").
+    pub earlier: Vec<String>,
+    /// It continues another show.
+    pub prequel: bool,
+    /// There are other shows with nearly its name.
+    pub has_related: bool,
+    /// Season and number on TVDB of the episode that is looked for.
+    pub tvdb_episode: Option<(u32, u32)>,
     pub is_adult: bool,
     pub end_date: FuzzyDate,
 }
@@ -208,9 +220,33 @@ impl SearchMedia {
                 .filter(|s| seiton_matching::value_contains_season(s))
                 .cloned()
                 .collect(),
+            aliases: a
+                .synonyms
+                .iter()
+                .filter(|s| !seiton_matching::value_contains_season(s))
+                .chain(&a.user_synonyms)
+                .cloned()
+                .collect(),
             is_adult: a.is_adult,
             end_date: a.date_end,
+            ..Default::default()
         }
+    }
+    /// Its own titles.
+    fn main_titles(&self) -> Vec<String> {
+        let mut v = vec![self.romaji_title.clone()];
+        v.extend(self.english_title.clone());
+        v.extend(self.synonyms.iter().cloned());
+        v.retain(|s| !s.is_empty());
+        v
+    }
+    /// The season its titles name; 0 = none.
+    pub fn season(&self) -> u32 {
+        first_number(&self.main_titles(), extract_season_number)
+    }
+    /// The part its titles name; 0 = none.
+    pub fn part(&self) -> u32 {
+        first_number(&self.main_titles(), extract_part_number)
     }
     pub fn is_movie(&self) -> bool {
         self.format == Some(MediaFormat::Movie)
@@ -219,10 +255,8 @@ impl SearchMedia {
         self.is_movie() || self.episode_count == 1
     }
     pub fn all_titles(&self) -> Vec<String> {
-        let mut v = vec![self.romaji_title.clone()];
-        v.extend(self.english_title.clone());
-        v.extend(self.synonyms.iter().cloned());
-        v.retain(|s| !s.is_empty());
+        let mut v = self.main_titles();
+        v.extend(self.aliases.iter().filter(|s| !s.is_empty()).cloned());
         v
     }
 }
@@ -241,10 +275,13 @@ pub struct SmartSearchOptions {
 /// forms checked against the live sites.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum QuerySyntax {
-    /// Nyaa and AnimeTosho: `"phrases"` and `(a|b)` OR groups. A quoted hyphenated phrase (`"Blu-ray"`,
-    /// `"01-28"`) or an ordinal term (`3rd Season`, `2nd Cour`) inside an OR group empties
-    /// or guts the whole result, so none are emitted.
+    /// `((a) | (b))` for a choice, see [`any_of`]. A word also finds the longer ones that start
+    /// with it: `12` finds `12v2`, `S02` finds `S02E12`, and `10` finds `1080p`. A `"phrase"`
+    /// works by itself, but empties a choice it is in.
     Nyaa,
+    /// The same, except that a phrase works anywhere, and that a word is found inside others
+    /// too: `ao ashi` finds "Taoshite" and "Subarashii".
+    AnimeTosho,
     /// NekoBT: every term is required and there is no OR operator. `(a|b)` is read as "a and
     /// b", so queries are plain term lists: one title, then the episode number. Release names
     /// there rarely say `batch`, so a batch search is the title alone.
@@ -253,10 +290,10 @@ pub enum QuerySyntax {
 
 impl QuerySyntax {
     pub fn for_provider(source_id: &str) -> Self {
-        if source_id == "nekobt" {
-            QuerySyntax::NekoBt
-        } else {
-            QuerySyntax::Nyaa
+        match source_id {
+            "nekobt" => QuerySyntax::NekoBt,
+            "animetosho" => QuerySyntax::AnimeTosho,
+            _ => QuerySyntax::Nyaa,
         }
     }
 }
@@ -270,87 +307,183 @@ fn pad_episode(n: u32) -> String {
     }
 }
 
-/// The smart query (12.4, Seiton design U-3), in the provider's syntax.
-/// Second element: the absolute-number fallback query, if any.
-pub fn smart_query(
-    media: &SearchMedia,
-    o: &SmartSearchOptions,
-    syntax: QuerySyntax,
-) -> (String, Option<String>) {
-    let mut titles = vec![media.romaji_title.clone()];
-    titles.extend(media.english_title.clone());
-    titles.extend(media.synonyms.iter().cloned());
-    let st = build_smart_search_titles(&titles);
-    let n = o.episode_number;
+/// The start of words that are in most names: a search for episode 10 finds every `1080p`.
+const COMMON_NUMBERS: [&str; 6] = ["1080", "720", "480", "2160", "264", "265"];
+
+/// What to search a site for (12.4).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SmartQuery {
+    pub main: String,
+    /// Asked too, for what cannot be in `main`.
+    pub also: Option<String>,
+    /// Asked when the others find little.
+    pub fallback: Option<String>,
+}
+
+/// The titles to search for, each once and at most four: the anime's own two, those of the
+/// first season for what they do not say, and other spellings of either.
+fn search_titles(media: &SearchMedia, season: u32) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    let mut add = |title: &str| {
+        let title = sanitize_for_search(&base_title(title));
+        let words = |t: &str| t.split(' ').map(str::to_string).collect::<Vec<_>>();
+        // A shorter title finds everything a longer one with the same words does.
+        let covers = |a: &str, b: &str| {
+            let b = words(b);
+            // Not one as short as "K", which finds everything.
+            a.len() > 3
+                && words(a)
+                    .iter()
+                    .all(|w| b.iter().any(|x| x.starts_with(w.as_str())))
+        };
+        if title.is_empty() || out.iter().any(|t| covers(t, &title)) {
+            return;
+        }
+        out.retain(|t| !covers(&title, t));
+        out.push(title);
+    };
+    let mut own = vec![media.romaji_title.as_str()];
+    own.extend(media.english_title.as_deref());
+    for t in &own {
+        add(t);
+        // "Mushoku Tensei III - 08", "BLEACH S17E17".
+        if let Some(t) = before_subtitle(t) {
+            add(t);
+        }
+    }
+    // A name of a later season can have any title of the show, and the season next to it.
+    if season > 1 {
+        media.synonyms.iter().for_each(|t| add(t));
+    }
+    let spelled: Vec<String> = own.iter().map(|t| squeezed(t)).collect();
+    let others = media.aliases.iter().chain(&media.earlier);
+    for t in others.filter(|t| spelled.contains(&squeezed(t))) {
+        add(t);
+    }
+    out.truncate(4);
+    out
+}
+
+/// Whether all words of `title` are short, and stand in a real title just so.
+fn is_short_phrase(title: &str, media: &SearchMedia) -> bool {
+    let all = media.all_titles();
+    let mut real = all.iter().chain(&media.aliases).chain(&media.earlier);
+    title.contains(' ')
+        && title.split(' ').all(|w| w.len() <= 4)
+        && real.any(|t| sanitize_for_search(t).to_lowercase().contains(title))
+}
+
+/// The smart query, in the provider's syntax.
+pub fn smart_query(media: &SearchMedia, o: &SmartSearchOptions, syntax: QuerySyntax) -> SmartQuery {
+    let n = if o.batch { 0 } else { o.episode_number };
     let join = |parts: &[&str]| {
-        parts
-            .iter()
-            .filter(|p| !p.is_empty())
-            .copied()
-            .collect::<Vec<_>>()
-            .join(" ")
+        let parts = parts.iter().filter(|p| !p.is_empty()).copied();
+        parts.collect::<Vec<_>>().join(" ")
     };
     let typed = sanitize_for_search(&o.query);
-    let base = sanitize_for_search(&base_title(&media.romaji_title));
-    let absolute_n = (media.absolute_season_offset > 0 && n > 0 && !o.batch)
-        .then(|| n + media.absolute_season_offset);
+    let absolute = (media.absolute_season_offset > 0 && n > 0)
+        .then(|| pad_episode(n + media.absolute_season_offset));
+    let number = if n > 0 { pad_episode(n) } else { String::new() };
 
     if syntax == QuerySyntax::NekoBt {
         // One title as plain words (all required), so no OR group is needed. The base title
         // also drops season words, which the site would otherwise require literally.
-        let title = if !typed.is_empty() {
-            typed
-        } else if !base.is_empty() {
-            base.clone()
-        } else {
-            st.titles.first().cloned().unwrap_or_default()
+        let base = sanitize_for_search(&base_title(&media.romaji_title));
+        let title = if typed.is_empty() { &base } else { &typed };
+        return SmartQuery {
+            main: join(&[title, &number]),
+            also: None,
+            fallback: absolute.map(|abs| join(&[&base, &abs])),
         };
-        let filter = if n > 0 && !o.batch {
-            pad_episode(n)
-        } else {
-            String::new()
-        };
-        let main = join(&[&title, &filter]);
-        let absolute = absolute_n.map(|abs| join(&[&base, &pad_episode(abs)]));
-        return (main, absolute);
     }
 
-    let title_expr = if !typed.is_empty() {
-        typed
-    } else if st.season > 1 {
-        let mut seen = HashSet::new();
-        let parts: Vec<String> = titles
-            .iter()
-            .filter(|t| seen.insert(base_title(t)))
-            .take(2)
-            .map(|t| build_season_query(t, st.season))
-            .collect();
-        format!("({})", parts.join(" | "))
-    } else if st.part > 1 {
-        build_part_query(&titles[0], st.part)
+    let own = media.main_titles();
+    let (season, part) = (media.season(), media.part());
+    let titles = if typed.is_empty() {
+        let mut titles = search_titles(media, season);
+        if syntax == QuerySyntax::AnimeTosho {
+            for t in titles.iter_mut().filter(|t| is_short_phrase(t, media)) {
+                *t = format!("\"{t}\"");
+            }
+        }
+        any_of(&titles)
     } else {
-        let firsts: Vec<&str> = st.titles.iter().take(3).map(String::as_str).collect();
-        if firsts.is_empty() {
-            String::new()
-        } else {
-            format!("(\"{}\")", firsts.join("\"|\""))
-        }
+        typed.clone()
     };
-    let filter = if o.batch {
-        "(batch|complete|BD|BluRay|BDRip)".to_string()
-    } else if n > 0 {
-        let mut e = format!("({}|E{}", pad_episode(n), pad_episode(n));
-        if st.season > 1 {
-            e.push_str(&format!("|S{:02}E{}", st.season, pad_episode(n)));
-        }
-        e.push(')');
-        e
+    // What the user typed says which season it is.
+    let which = if !typed.is_empty() {
+        String::new()
+    } else if season > 1 {
+        season_words(season, &own)
+    } else if part > 1 {
+        part_words(part)
     } else {
         String::new()
     };
-    let main = join(&[&title_expr, &filter]);
-    let absolute = absolute_n.map(|abs| join(&[&base, &format!("({abs}|{})", pad_episode(abs))]));
-    (main, absolute)
+    if n == 0 {
+        let batch = if o.batch {
+            "(batch|complete|BD|BluRay|BDRip)"
+        } else {
+            ""
+        };
+        return SmartQuery {
+            main: join(&[&titles, &which, batch]),
+            ..Default::default()
+        };
+    }
+
+    let common = |n: &str| COMMON_NUMBERS.iter().any(|c| c.starts_with(n));
+    let mut forms: Vec<String> = Vec::new();
+    let mut add = |f: String| {
+        if !forms.contains(&f) {
+            forms.push(f);
+        }
+    };
+    // "- 10", for a number that finds too much by itself.
+    let mut phrase = None;
+    let mut coded = vec![(season.max(1), n)];
+    coded.extend(media.tvdb_episode);
+    for (season, n) in coded {
+        let n = pad_episode(n);
+        add(format!("S{season:02}E{n}"));
+        add(format!("S{season}E{n}"));
+    }
+    let bare = if which.is_empty() {
+        [Some(&number), absolute.as_ref()]
+    } else {
+        // The season next to the number keeps out the rest.
+        add(format!(
+            "{which} {}",
+            any_of(&[number.clone(), format!("E{number}")])
+        ));
+        [None, absolute.as_ref()]
+    };
+    // "17" is in every "S17E.." too.
+    let in_season = |n: &str| media.tvdb_episode.is_some_and(|(s, _)| pad_episode(s) == n);
+    for n in bare.into_iter().flatten() {
+        if phrase.is_none() && (common(n) || in_season(n)) {
+            phrase = Some(format!("\"- {n}\""));
+        } else {
+            add(n.clone());
+        }
+        add(format!("E{n}"));
+    }
+    // A site gives 75 results at most, and the newer season would take most of them.
+    let first = typed.is_empty()
+        && season <= 1
+        && part <= 1
+        && !media.prequel
+        && media.tvdb_episode.is_none_or(|(s, _)| s == 1);
+    let not = if first {
+        r#"-S02 -S2 -"2nd Season" -"Season 2""#
+    } else {
+        ""
+    };
+    SmartQuery {
+        main: join(&[&titles, &any_of(&forms), not]),
+        also: phrase.map(|p| join(&[&titles, &p, not])),
+        fallback: None,
+    }
 }
 
 /// The NekoBT query for the English title. Releases there often carry only one of the two
@@ -360,7 +493,7 @@ pub fn nekobt_english_query(media: &SearchMedia, o: &SmartSearchOptions) -> Opti
         romaji_title: media.english_title.clone()?,
         ..media.clone()
     };
-    let query = |m| smart_query(m, o, QuerySyntax::NekoBt).0;
+    let query = |m| smart_query(m, o, QuerySyntax::NekoBt).main;
     Some(query(&english)).filter(|q| *q != query(media))
 }
 
@@ -373,19 +506,12 @@ pub fn nyaa_url(query: &str) -> String {
 }
 
 pub fn animetosho_url(query: &str) -> String {
-    format!(
-        "{}?magnet_only=1&q={}",
-        crate::feed::ANIMETOSHO_FEED,
-        url_encode(query)
-    )
+    format!("{}?q={}", crate::feed::ANIMETOSHO_JSON, url_encode(query))
 }
 
 /// The releases AnimeTosho files under an AniDB episode, whatever number their names use.
 pub fn animetosho_episode_url(anidb_episode: u32) -> String {
-    format!(
-        "{}?magnet_only=1&eid={anidb_episode}",
-        crate::feed::ANIMETOSHO_FEED
-    )
+    format!("{}?eid={anidb_episode}", crate::feed::ANIMETOSHO_JSON)
 }
 
 pub fn nekobt_url(query: &str) -> String {
@@ -430,6 +556,9 @@ pub struct ProviderTorrent {
     pub release_group: String,
     pub is_best_release: bool,
     pub confirmed: bool,
+    /// Its name says it is another episode or season than the one asked for.
+    #[serde(default)]
+    pub other: bool,
     /// Min Levenshtein distance of the parsed title to the media titles (1000 = none).
     pub distance: usize,
     /// The underlying feed item (for downloading).
@@ -528,6 +657,10 @@ pub struct TorrentPreview {
     /// First and last episode inside, in this anime's own numbers, when the release was
     /// identified as this anime.
     pub range: Option<(u32, u32)>,
+    /// Exact sorted, deduplicated episodes inside when known from the `.torrent` file list.
+    /// When non-empty, wins over `range` and `episode`.
+    #[serde(default)]
+    pub episodes: Vec<u32>,
 }
 
 /// Whether a release with the episodes `range` is episode `n`, by itself or in a double episode
@@ -536,14 +669,126 @@ pub fn is_episode((first, last): (u32, u32), n: u32) -> bool {
     (first..=last).contains(&n) && last - first <= 1
 }
 
+/// Format sorted, deduplicated episode numbers as a compact badge label: `"Ep 5"`, `"Ep 1–24"`,
+/// `"Ep 1–12, 14"`. Returns `None` when empty.
+pub fn format_episodes(eps: &[u32]) -> Option<String> {
+    if eps.is_empty() {
+        return None;
+    }
+    let mut sorted = eps.to_vec();
+    sorted.sort_unstable();
+    sorted.dedup();
+    let mut runs: Vec<(u32, u32)> = Vec::new();
+    for ep in sorted {
+        match runs.last_mut() {
+            Some((_, end)) if ep == *end + 1 => *end = ep,
+            _ => runs.push((ep, ep)),
+        }
+    }
+    let fmt_run = |(a, b): (u32, u32)| {
+        if a == b {
+            a.to_string()
+        } else {
+            format!("{a}\u{2013}{b}")
+        }
+    };
+    if runs.len() <= 3 {
+        let joined = runs.into_iter().map(fmt_run).collect::<Vec<_>>().join(", ");
+        Some(format!("Ep {joined}"))
+    } else {
+        Some(format!(
+            "Ep {}, \u{2026}, {}",
+            fmt_run(runs[0]),
+            fmt_run(*runs.last().unwrap())
+        ))
+    }
+}
+
 impl TorrentPreview {
-    /// Every episode inside is in `available`. False while that is unknown: `episode` can be the
-    /// number of another season, so only `range` counts.
-    pub fn all_in(&self, available: &[u32]) -> bool {
+    /// Episodes known to belong to this anime (from the `.torrent` file list, else the title
+    /// `range`). Empty while unknown.
+    pub fn known_episodes(&self) -> Vec<u32> {
+        if !self.episodes.is_empty() {
+            return self.episodes.clone();
+        }
         self.range
             // A batch with one number: the rest of what it holds is unknown.
             .filter(|(first, last)| !self.torrent.is_batch || first < last)
-            .is_some_and(|(first, last)| (first..=last).all(|n| available.contains(&n)))
+            .map(|(first, last)| (first..=last).collect())
+            .unwrap_or_default()
+    }
+
+    /// Episodes to display in the row's badge: file list, else identified range, else single
+    /// parsed episode from the title.
+    pub fn badge_episodes(&self) -> Vec<u32> {
+        let known = self.known_episodes();
+        if !known.is_empty() {
+            return known;
+        }
+        if !self.torrent.is_batch
+            && let Some(ep) = self.episode
+        {
+            return vec![ep];
+        }
+        Vec::new()
+    }
+
+    /// Every episode inside is in `available`. False while that is unknown: `episode` can be the
+    /// number of another season, so only `episodes` or `range` counts.
+    pub fn all_in(&self, available: &[u32]) -> bool {
+        let known = self.known_episodes();
+        !known.is_empty() && known.iter().all(|n| available.contains(n))
+    }
+
+    /// Whether inspecting the `.torrent` file list can improve this row's episodes or batch flag.
+    /// Magnets, single-episode results found by episode id, and single clear title episodes do
+    /// not need a `.torrent` fetch.
+    pub fn needs_file_inspection(&self) -> bool {
+        let t = &self.torrent;
+        if t.item.link.is_empty() || t.item.link.starts_with("magnet:") {
+            return false;
+        }
+        if !self.episodes.is_empty() {
+            return false;
+        }
+        // A result found by episode id with a single episode needs no .torrent read.
+        if t.item.extra.contains_key(FOUND_BY_EPISODE_ID) && !t.is_batch && self.episode.is_some() {
+            return false;
+        }
+        t.is_batch || self.episode.is_none() || self.range.is_some_and(|(a, b)| a < b)
+    }
+
+    /// Replace title-derived episode information with the result of reading the `.torrent`'s
+    /// file list. File names win over the title.
+    pub fn apply_file_episodes(&mut self, mut episodes: Vec<u32>, video_count: usize, wanted: u32) {
+        episodes.sort_unstable();
+        episodes.dedup();
+        if episodes.is_empty() {
+            self.episodes.clear();
+            self.range = None;
+            self.episode = None;
+            self.torrent.is_batch = video_count > 1;
+            if video_count == 0 {
+                self.torrent.confirmed = false;
+            }
+            return;
+        }
+        let first = episodes[0];
+        let last = *episodes.last().unwrap();
+        let is_batch = episodes.len() > 1;
+        self.torrent.is_batch = is_batch;
+        self.range = Some((first, last));
+        if is_batch {
+            self.episode = None;
+        } else {
+            self.episode = Some(first);
+            self.torrent.episode_number = i64::from(first);
+        }
+        // File names seldom say the season; the torrent's name did.
+        self.torrent.confirmed = !self.torrent.other
+            && (wanted == 0
+                || (episodes.contains(&wanted) && (episodes.len() <= 2 && last - first <= 1)));
+        self.episodes = episodes;
     }
 }
 
@@ -579,12 +824,13 @@ pub fn preview(
             torrent: t,
             episode: None,
             range: None,
+            episodes: Vec::new(),
         };
     }
     if t.episode_number == -1 && parsed.episode_numbers.len() == 1 {
         t.episode_number = i64::from(parsed.episode_numbers[0]);
     }
-    if t.confirmed {
+    if t.confirmed && requested_episode > 0 {
         t.episode_number = i64::from(requested_episode);
     }
     if t.episode_number == -1 && media.is_movie_or_single_episode() {
@@ -598,24 +844,29 @@ pub fn preview(
         {
             t.episode_number -= i64::from(offset);
         }
-        if is_probably_same_episode(&parsed.episode_numbers, requested_episode, offset) {
+        if requested_episode > 0 {
+            if is_probably_same_episode(&parsed.episode_numbers, requested_episode, offset) {
+                return TorrentPreview {
+                    torrent: t,
+                    episode: Some(requested_episode),
+                    range: None,
+                    episodes: Vec::new(),
+                };
+            }
             return TorrentPreview {
                 torrent: t,
-                episode: Some(requested_episode),
+                episode: None,
                 range: None,
+                episodes: Vec::new(),
             };
         }
-        return TorrentPreview {
-            torrent: t,
-            episode: None,
-            range: None,
-        };
     }
     let ep = (t.episode_number > 0).then_some(t.episode_number as u32);
     TorrentPreview {
         torrent: t,
         episode: ep,
         range: None,
+        episodes: Vec::new(),
     }
 }
 
@@ -755,34 +1006,32 @@ mod tests {
 
     #[test]
     fn query_builders() {
-        assert_eq!(
-            build_season_query("Mushoku Tensei II Part 2", 2),
-            "(mushoku tensei S02 | mushoku tensei S2 | mushoku tensei Season 2)"
-        );
-        assert_eq!(
-            build_part_query("Mushoku Tensei II Part 2", 2),
-            "(mushoku tensei Part 2 | mushoku tensei Part II)"
-        );
-        assert_eq!(
-            build_part_query("Mushoku Tensei II Part 2", 12),
-            "(mushoku tensei Part 12)"
-        );
         assert_eq!(sanitize_for_search("Re:Zero (2nd) [x]"), "Re:Zero 2nd x");
         assert_eq!(
             clean_media_title("Steins;Gate 0 - Test (TV)"),
             "SteinsGate 0 Test TV"
         );
-        let st = build_smart_search_titles(&[
-            "Bungou Stray Dogs 5th Season".into(),
-            "Bungou Stray Dogs".into(),
-        ]);
-        assert_eq!(st.season, 5);
-        let st = build_smart_search_titles(&["Sword Art Online: Alicization".into()]);
-        assert!(st.titles.iter().any(|t| t == "Sword Art Online"));
         assert_eq!(
             search_url("https://x/?q=%title%", "a b&c"),
             "https://x/?q=a%20b%26c"
         );
+        assert_eq!(any_of(&["a"]), "(a)");
+        assert_eq!(any_of(&["a b", "c"]), "((a b) | (c))");
+        let ordinals: Vec<String> = [1, 2, 3, 4, 11, 12, 13, 21, 22].map(ordinal).into();
+        assert_eq!(
+            ordinals,
+            [
+                "1st", "2nd", "3rd", "4th", "11th", "12th", "13th", "21st", "22nd"
+            ]
+        );
+        assert_eq!(part_words(2), "((Part 2) | (Part II) | (Cour 2))");
+        // The numeral is in no name of a show whose titles do not use it.
+        let words = |title: &str| season_words(3, &[title.into()]);
+        assert_eq!(
+            words("Aoashi 3rd Season"),
+            "((S03) | (S3) | (Season 3) | (3rd Season))"
+        );
+        assert!(words("Mushoku Tensei III: Isekai").ends_with(" | (III))"));
     }
 
     fn media() -> SearchMedia {
@@ -821,50 +1070,127 @@ mod tests {
         }
     }
 
-    /// The exact strings sent to Nyaa. Every form here was checked against nyaa.si (issue #50):
-    /// no quoted hyphenated phrase, no ordinal season/cour term.
+    const NOT_THE_SECOND: &str = r#"-S02 -S2 -"2nd Season" -"Season 2""#;
+
+    /// The exact strings sent to Nyaa. Every form here was checked against nyaa.si.
     #[test]
     fn smart_queries_nyaa() {
-        let nyaa = QuerySyntax::Nyaa;
+        let ask = |m: &SearchMedia, o: &SmartSearchOptions| smart_query(m, o, QuerySyntax::Nyaa);
+        let only = |main: &str| SmartQuery {
+            main: main.into(),
+            ..Default::default()
+        };
         assert_eq!(
-            smart_query(&media(), &ep(5), nyaa),
-            (
-                "(\"sousou frieren\"|\"sousou no frieren\") (05|E05)".to_string(),
-                None
+            ask(&media(), &ep(5)),
+            only(&format!(
+                "(sousou frieren) ((S01E05) | (S1E05) | (05) | (E05)) {NOT_THE_SECOND}"
+            ))
+        );
+        assert_eq!(
+            ask(&media(), &batch()),
+            only("(sousou frieren) (batch|complete|BD|BluRay|BDRip)")
+        );
+        assert_eq!(ask(&media(), &ep(0)), only("(sousou frieren)"));
+        // The title before the subtitle finds what the entire ones do.
+        assert_eq!(
+            ask(&mushoku_s3(), &ep(13)),
+            only(
+                "(mushoku tensei) ((S03E13) | (S3E13) | \
+                 (((S03) | (S3) | (Season 3) | (3rd Season) | (III)) ((13) | (E13))))"
             )
         );
-        assert_eq!(
-            smart_query(&media(), &batch(), nyaa).0,
-            "(\"sousou frieren\"|\"sousou no frieren\") (batch|complete|BD|BluRay|BDRip)"
-        );
-        assert_eq!(
-            smart_query(&mushoku_s3(), &ep(13), nyaa).0,
-            "((mushoku tensei isekai ittara honki dasu S03 | \
-             mushoku tensei isekai ittara honki dasu S3 | \
-             mushoku tensei isekai ittara honki dasu Season 3) | \
-             (mushoku tensei jobless reincarnation S03 | mushoku tensei jobless reincarnation S3 | \
-             mushoku tensei jobless reincarnation Season 3)) (13|E13|S03E13)"
-        );
-        // A typed query replaces the title expression.
+        // A typed query replaces the title, and the season with it.
         let typed = SmartSearchOptions {
             query: "Frieren (TV)".into(),
             ..ep(5)
         };
-        assert_eq!(smart_query(&media(), &typed, nyaa).0, "Frieren TV (05|E05)");
-        let mut m = media();
-        m.absolute_season_offset = 12;
-        assert_eq!(smart_query(&m, &batch(), nyaa).1, None);
         assert_eq!(
-            smart_query(&m, &ep(1), nyaa).1.as_deref(),
-            Some("sousou frieren (13|13)")
+            ask(&media(), &typed),
+            only("Frieren TV ((S01E05) | (S1E05) | (05) | (E05))")
         );
-        for o in [ep(5), batch()] {
-            for m in [media(), mushoku_s3()] {
-                let q = smart_query(&m, &o, nyaa).0;
-                assert!(!q.contains("Blu-ray") && !q.contains("\"01-"), "{q}");
-                assert!(!q.contains("rd Season") && !q.contains("Cour"), "{q}");
+        // Both titles when neither finds what the other does.
+        let mut m = media();
+        m.english_title = Some("Demon Slayer".into());
+        assert!(
+            ask(&m, &ep(5))
+                .main
+                .starts_with("((sousou frieren) | (demon slayer)) ")
+        );
+        // `10` is the start of every `1080p`: "- 10" is asked by itself.
+        assert_eq!(
+            ask(&media(), &ep(10)),
+            SmartQuery {
+                main: format!("(sousou frieren) ((S01E10) | (S1E10) | (E10)) {NOT_THE_SECOND}"),
+                also: Some(format!("(sousou frieren) \"- 10\" {NOT_THE_SECOND}")),
+                fallback: None,
             }
+        );
+        // TVDB's season 17 is in the name of all its episodes, and one show can be many seasons
+        // there: "One Piece S22E32".
+        let bleach = SearchMedia {
+            absolute_season_offset: 13,
+            prequel: true,
+            tvdb_episode: Some((17, 17)),
+            ..media()
+        };
+        let q = ask(&bleach, &ep(4));
+        assert!(!q.main.contains("(17)") && !q.main.contains("-S2"), "{q:?}");
+        assert_eq!(q.also.as_deref(), Some("(sousou frieren) \"- 17\""));
+    }
+
+    /// A later season: every way AniList and the names write it, and the number counted through
+    /// all seasons.
+    #[test]
+    fn a_later_season_is_searched_for_in_every_form() {
+        let ask = |m: &SearchMedia, n| smart_query(m, &ep(n), QuerySyntax::Nyaa);
+        let titled = |romaji: &str| SearchMedia {
+            romaji_title: romaji.into(),
+            earlier: ["Aoashi", "Ao Ashi", "AA"].map(String::from).into(),
+            absolute_season_offset: 24,
+            ..media()
+        };
+        let forms = "((S02E12) | (S2E12) | \
+                     (((S02) | (S2) | (Season 2) | (2nd Season)) ((12) | (E12))) | (36) | (E36))";
+        for romaji in [
+            "Aoashi 2nd Season",
+            "Aoashi Season 2",
+            "Aoashi Second Season",
+            "Aoashi 2",
+        ] {
+            assert_eq!(
+                ask(&titled(romaji), 12).main,
+                format!("((aoashi) | (ao ashi)) {forms}"),
+                "{romaji}"
+            );
         }
+        // Short words are inside many others, and AnimeTosho finds them there.
+        let tosho = QuerySyntax::for_provider("animetosho");
+        let q = smart_query(&titled("Aoashi 2nd Season"), &ep(12), tosho);
+        assert_eq!(q.main, format!("((aoashi) | (\"ao ashi\")) {forms}"));
+        let q = ask(&titled("Aoashi 2nd Season"), 24);
+        assert!(
+            !q.main.contains("(48)") && q.main.contains("(E48)"),
+            "{q:?}"
+        );
+        assert_eq!(q.also.as_deref(), Some("((aoashi) | (ao ashi)) \"- 48\""));
+        // Split over two parts: the site counts on.
+        let mut part = titled("Aoashi Season 2 Part 2");
+        part.tvdb_episode = Some((2, 24));
+        assert!(ask(&part, 12).main.contains("(S02E24) | (S2E24)"));
+        let mut first = titled("Aoashi Part 2");
+        first.absolute_season_offset = 0;
+        assert_eq!(
+            smart_query(&first, &batch(), QuerySyntax::Nyaa).main,
+            "((aoashi) | (ao ashi)) ((Part 2) | (Part II) | (Cour 2)) \
+             (batch|complete|BD|BluRay|BDRip)"
+        );
+        // A title as short as this one finds everything: the other stays too.
+        let k = SearchMedia {
+            romaji_title: "K".into(),
+            english_title: Some("K Project".into()),
+            ..media()
+        };
+        assert!(ask(&k, 1).main.starts_with("((k) | (k project)) "));
     }
 
     /// The exact strings sent to NekoBT, checked against nekobt.to: no OR groups at all, since
@@ -873,15 +1199,13 @@ mod tests {
     fn smart_queries_nekobt() {
         let neko = QuerySyntax::for_provider("nekobt");
         assert_eq!(neko, QuerySyntax::NekoBt);
-        for id in ["nyaa", "animetosho"] {
-            assert_eq!(QuerySyntax::for_provider(id), QuerySyntax::Nyaa);
-        }
+        assert_eq!(QuerySyntax::for_provider("nyaa"), QuerySyntax::Nyaa);
         let m = SearchMedia {
             english_title: Some("Frieren: Beyond Journey's End".into()),
             ..media()
         };
-        assert_eq!(smart_query(&m, &ep(5), neko).0, "sousou frieren 05");
-        assert_eq!(smart_query(&m, &batch(), neko).0, "sousou frieren");
+        assert_eq!(smart_query(&m, &ep(5), neko).main, "sousou frieren 05");
+        assert_eq!(smart_query(&m, &batch(), neko).main, "sousou frieren");
         assert_eq!(
             nekobt_english_query(&m, &ep(5)).as_deref(),
             Some("frieren beyond journey end 05")
@@ -897,20 +1221,20 @@ mod tests {
             ..ep(5)
         };
         assert_eq!(nekobt_english_query(&m, &typed), None);
-        assert_eq!(smart_query(&m, &typed, neko).0, "Frieren 05");
+        assert_eq!(smart_query(&m, &typed, neko).main, "Frieren 05");
         assert_eq!(
-            smart_query(&mushoku_s3(), &ep(13), neko).0,
+            smart_query(&mushoku_s3(), &ep(13), neko).main,
             "mushoku tensei isekai ittara honki dasu 13"
         );
         let mut offset = media();
         offset.absolute_season_offset = 12;
         assert_eq!(
-            smart_query(&offset, &ep(1), neko).1.as_deref(),
+            smart_query(&offset, &ep(1), neko).fallback.as_deref(),
             Some("sousou frieren 13")
         );
         for o in [ep(5), batch()] {
             for m in [media(), mushoku_s3()] {
-                let q = smart_query(&m, &o, neko).0;
+                let q = smart_query(&m, &o, neko).main;
                 assert!(!q.contains(['(', '|', '"']), "{q}");
             }
         }
@@ -956,6 +1280,7 @@ mod tests {
             },
             episode,
             range,
+            episodes: Vec::new(),
         };
         let disk = [1, 2, 3];
         assert!(p(false, None, Some((2, 2))).all_in(&disk));
@@ -1094,5 +1419,96 @@ mod tests {
         assert_eq!(search_cache_ttl(false, true, false), 60);
         assert_eq!(search_cache_ttl(false, false, true), 300);
         assert_eq!(search_cache_ttl(false, false, false), 1800);
+    }
+
+    #[test]
+    fn format_episodes_ranges_and_gaps() {
+        assert_eq!(format_episodes(&[]), None);
+        assert_eq!(format_episodes(&[5]), Some("Ep 5".into()));
+        assert_eq!(
+            format_episodes(&(1..=24).collect::<Vec<_>>()),
+            Some("Ep 1\u{2013}24".into())
+        );
+        let mut with_gap: Vec<u32> = (1..=12).collect();
+        with_gap.push(14);
+        assert_eq!(
+            format_episodes(&with_gap),
+            Some("Ep 1\u{2013}12, 14".into())
+        );
+        assert_eq!(
+            format_episodes(&[1, 2, 4, 5, 7, 8, 10, 11]),
+            Some("Ep 1\u{2013}2, \u{2026}, 10\u{2013}11".into())
+        );
+    }
+
+    #[test]
+    fn apply_file_episodes_wins_over_title_and_updates_flags() {
+        let mut p = TorrentPreview {
+            torrent: ProviderTorrent {
+                name: "[G] Show (01-12)".into(),
+                is_batch: true,
+                confirmed: false,
+                item: TorrentItem {
+                    link: "https://example.test/1.torrent".into(),
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+            episode: None,
+            range: Some((1, 12)),
+            episodes: Vec::new(),
+        };
+        assert!(p.needs_file_inspection());
+        assert_eq!(
+            format_episodes(&p.badge_episodes()),
+            Some("Ep 1\u{2013}12".into())
+        );
+        // Title says 1-12, files say 1-13 -> files win.
+        p.apply_file_episodes((1..=13).collect(), 13, 0);
+        assert!(p.torrent.is_batch);
+        assert!(p.torrent.confirmed);
+        assert_eq!(p.range, Some((1, 13)));
+        assert_eq!(p.episodes, (1..=13).collect::<Vec<_>>());
+        assert_eq!(
+            format_episodes(&p.badge_episodes()),
+            Some("Ep 1\u{2013}13".into())
+        );
+        assert!(!p.all_in(&(1..=12).collect::<Vec<_>>()));
+        assert!(p.all_in(&(1..=13).collect::<Vec<_>>()));
+        assert!(!p.needs_file_inspection());
+
+        // Single episode with extras -> is_batch flips to false, confirmed when matching wanted.
+        p.apply_file_episodes(vec![5], 1, 5);
+        assert!(!p.torrent.is_batch);
+        assert!(p.torrent.confirmed);
+        assert_eq!(p.episode, Some(5));
+        assert_eq!(p.range, Some((5, 5)));
+
+        // Unnumbered multi-video -> keeps is_batch = true, no known episodes.
+        p.apply_file_episodes(Vec::new(), 3, 0);
+        assert!(p.torrent.is_batch);
+        assert!(p.badge_episodes().is_empty());
+
+        // Single episode found by id needs no .torrent read.
+        let mut by_id = TorrentPreview {
+            torrent: ProviderTorrent {
+                is_batch: false,
+                confirmed: true,
+                item: TorrentItem {
+                    link: "https://example.test/2.torrent".into(),
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+            episode: Some(12),
+            range: Some((12, 12)),
+            episodes: Vec::new(),
+        };
+        by_id
+            .torrent
+            .item
+            .extra
+            .insert(FOUND_BY_EPISODE_ID.into(), "12".into());
+        assert!(!by_id.needs_file_inspection());
     }
 }

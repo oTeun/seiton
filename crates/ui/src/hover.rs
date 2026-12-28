@@ -12,7 +12,7 @@ use std::collections::HashMap;
 use std::rc::Rc;
 
 use gpui::{
-    App, Bounds, DispatchPhase, Element, ElementId, Global, GlobalElementId, Hitbox,
+    App, Bounds, Corners, DispatchPhase, Element, ElementId, Global, GlobalElementId, Hitbox,
     HitboxBehavior, Hsla, InspectorElementId, IntoElement, LayoutId, MouseButton, MouseDownEvent,
     MouseMoveEvent, MouseUpEvent, Pixels, Position, Rgba, SharedString, Style, Window, fill, px,
 };
@@ -106,11 +106,21 @@ pub fn fade_wash(color: Hsla, t: f32) -> Hsla {
 /// top. It keeps its own state, so a widget adds it once and every call site fades,
 /// including inside cached views; it never takes clicks from the parent.
 pub fn wash_layer(id: impl Into<ElementId>, hover: Hsla, press: Hsla, radius: f32) -> WashLayer {
+    wash_layer_corners(id, hover, press, Corners::all(px(radius)))
+}
+
+/// Like [`wash_layer`], with per-corner radii (for one half of a split button).
+pub fn wash_layer_corners(
+    id: impl Into<ElementId>,
+    hover: Hsla,
+    press: Hsla,
+    radii: Corners<Pixels>,
+) -> WashLayer {
     WashLayer {
         id: id.into(),
         hover,
         press,
-        radius: px(radius),
+        radii,
         state: None,
     }
 }
@@ -120,7 +130,7 @@ pub struct WashLayer {
     id: ElementId,
     hover: Hsla,
     press: Hsla,
-    radius: Pixels,
+    radii: Corners<Pixels>,
     state: Option<Rc<RefCell<WashState>>>,
 }
 
@@ -231,7 +241,7 @@ impl Element for WashLayer {
         };
         let color = blend(fade_wash(self.hover, h), self.press, p);
         if color.a > 0.0 {
-            window.paint_quad(fill(bounds, color).corner_radii(self.radius));
+            window.paint_quad(fill(bounds, color).corner_radii(self.radii));
         }
         let view = window.current_view();
         {

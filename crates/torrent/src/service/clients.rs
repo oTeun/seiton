@@ -27,6 +27,22 @@ impl TorrentService {
         &self,
         link: &str,
     ) -> Result<Vec<crate::magnet::TorrentFileEntry>, String> {
+        self.torrent_files_cached("", link).await
+    }
+
+    /// Files inside a `.torrent`, checking the SQLite cache by `info_hash` first so already
+    /// inspected torrents open instantaneously without another HTTP request.
+    pub async fn torrent_files_cached(
+        &self,
+        info_hash: &str,
+        link: &str,
+    ) -> Result<Vec<crate::magnet::TorrentFileEntry>, String> {
+        let norm = crate::magnet::normalize_hash(info_hash);
+        if let Some(hash) = &norm
+            && let Ok(Some(files)) = self.inner.db.cached_torrent_files(hash)
+        {
+            return Ok(files);
+        }
         if link.is_empty() || link.starts_with("magnet:") {
             return Err("File selection is unavailable for magnet links.".into());
         }
@@ -35,15 +51,28 @@ impl TorrentService {
             ..HttpRequest::get(link).header("Accept", "application/x-bittorrent, */*")
         };
         let resp = self.inner.http.send(req).await.map_err(|e| e.to_string())?;
-        validate_torrent_response(
+        let meta = validate_torrent_response(
             link,
             resp.status,
             resp.header("content-type"),
             resp.header("content-disposition").is_some(),
             &resp.body,
         )
-        .map(|m| m.files)
-        .map_err(|e| e.message().to_string())
+        .map_err(|e| e.message().to_string())?;
+        let now = self.now();
+        let _ = self
+            .inner
+            .db
+            .put_torrent_files_cache(&meta.info_hash, &meta.files, now);
+        if let Some(hash) = &norm
+            && *hash != meta.info_hash
+        {
+            let _ = self
+                .inner
+                .db
+                .put_torrent_files_cache(hash, &meta.files, now);
+        }
+        Ok(meta.files)
     }
 
     /// Torrents in an API client (15.4 "Transfers"); `Ok(None)` for an external application.
@@ -55,16 +84,33 @@ impl TorrentService {
         let Some(client) = self.client_for(kind) else {
             return Ok(None);
         };
-        let list = client.list().await?;
+        let mut list = client.list().await?;
         // It answers: downloads that wait for it can go on (#285).
         self.client_reachable(kind);
+        self.apply_pending_removals_with_list(kind, client.as_ref(), &mut list)
+            .await;
+        self.state().last_transfers.insert(kind, list.clone());
         let hashes: Vec<&str> = list.iter().map(|t| t.hash.as_str()).collect();
         self.report(
             self.inner
                 .db
                 .prune_client_downloads(kind, &hashes, self.now()),
         );
+        self.resolve_unknown_episodes(kind, client.as_ref(), &list)
+            .await;
         Ok(Some(list))
+    }
+
+    /// Files of a torrent already in `kind`.
+    pub async fn client_files(
+        &self,
+        kind: ClientKind,
+        hash: String,
+    ) -> Result<Vec<crate::clients::ClientFile>, String> {
+        let client = self
+            .client_for(kind)
+            .ok_or("Not supported by this torrent client.")?;
+        client.files(hash).await.map_err(|e| e.to_string())
     }
 
     /// Torrents of the built-in client, whichever client is selected: they go on after a switch.

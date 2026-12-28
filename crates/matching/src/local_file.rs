@@ -432,12 +432,12 @@ impl LocalFile {
 
     /// Season signal: parsed season, else a folder's, else extracted from the file title, else
     /// from a folder title (-1 if none).
-    pub(crate) fn season_signal(&self) -> i32 {
+    pub fn season_signal(&self) -> i32 {
         self.signal(|p| &p.season, crate::comparison::extract_season_number)
     }
 
     /// Part signal, same order as [`season_signal`](Self::season_signal).
-    pub(crate) fn part_signal(&self) -> i32 {
+    pub fn part_signal(&self) -> i32 {
         self.signal(|p| &p.part, crate::normalize::extract_part_number)
     }
 
@@ -472,7 +472,7 @@ impl LocalFile {
     }
 
     /// Year signal: the file's parsed year only.
-    pub(crate) fn year_signal(&self) -> i32 {
+    pub fn year_signal(&self) -> i32 {
         if self.parsed.year.is_empty() {
             -1
         } else {

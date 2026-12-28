@@ -14,8 +14,9 @@ use seiton_ui::icons::{Icon, icon};
 use seiton_ui::menu::{menu_row, menu_row_danger, menu_separator, popover_card};
 use seiton_ui::theme::{Theme, layout};
 
-use super::rows::Action;
+use super::rows::{Action, Row};
 use super::{PageEvent, TorrentsPage};
+use crate::pages::releases::open_web_url;
 
 /// Titles named in the confirmation before the rest is counted.
 const NAMED: usize = 5;
@@ -35,6 +36,7 @@ impl TorrentsPage {
         let known = first
             .media_id
             .filter(|id| rows.len() == 1 && self.state.read(cx).anime(*id).is_some());
+        let page = torrent_page_link(&rows).map(str::to_owned);
         let glyph = |i: Icon| icon(i).size(px(14.0)).text_color(theme.text_muted);
 
         let mut card = popover_card(&theme).w(px(220.0));
@@ -47,6 +49,19 @@ impl TorrentsPage {
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.ui.menu = None;
                         cx.emit(PageEvent::OpenDetails(id));
+                        cx.notify();
+                    })),
+            );
+        }
+        if let Some(url) = page {
+            card = card.child(
+                menu_row(&theme, false)
+                    .id("tor-m-page")
+                    .child(glyph(Icon::Link))
+                    .child("Torrent page")
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.ui.menu = None;
+                        open_web_url(&url, cx);
                         cx.notify();
                     })),
             );
@@ -183,5 +198,50 @@ impl TorrentsPage {
             window.viewport_size(),
             div().child(card),
         ))
+    }
+}
+
+/// The torrent's own page, only when the menu is for a single row that has one.
+fn torrent_page_link<'a>(rows: &[&'a Row]) -> Option<&'a str> {
+    match rows {
+        [row] => row.link.as_deref(),
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::pages::torrents::rows::Group;
+    use seiton_torrent::ClientKind;
+
+    fn row(id: i64, link: Option<&str>) -> Row {
+        Row {
+            id,
+            ids: vec![id],
+            group: Group::Downloading,
+            media_id: None,
+            episodes: None,
+            release: String::new(),
+            link: link.map(str::to_owned),
+            client: ClientKind::Builtin,
+            queued: false,
+            error: None,
+            destination: None,
+            transfer: None,
+        }
+    }
+
+    #[test]
+    fn torrent_page_item_is_only_for_one_row_with_a_link() {
+        let with = row(1, Some("https://nyaa.si/view/123"));
+        let without = row(2, None);
+        assert_eq!(
+            torrent_page_link(&[&with]),
+            Some("https://nyaa.si/view/123")
+        );
+        assert_eq!(torrent_page_link(&[&without]), None);
+        assert_eq!(torrent_page_link(&[&with, &without]), None);
+        assert_eq!(torrent_page_link(&[]), None);
     }
 }

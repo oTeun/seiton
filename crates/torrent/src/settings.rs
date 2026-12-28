@@ -1,6 +1,6 @@
-//! Torrent settings (spec 4.2). Defaults are normative; owner decisions: default feed Nyaa
-//! (D-2), automatic downloads off for new installs (#165). Passwords are never
-//! stored here (the app keeps them in the OS keyring and hands them to the service).
+//! Torrent settings (spec 4.2). Defaults are normative; owner decisions: default search source
+//! AnimeTosho (D-2, Decisions 21), automatic downloads off for new installs (#165). Passwords are
+//! never stored here (the app keeps them in the OS keyring and hands them to the service).
 //!
 //! Persisted by the service as JSON in the store's `kv` table (`torrent.settings`): the store
 //! cannot depend on this crate, so the section does not live in `settings.json`.
@@ -17,6 +17,9 @@ pub enum NewAction {
     Download,
 }
 
+/// Default search source for installs that have not chosen one (Decisions 21).
+pub const DEFAULT_SEARCH_SOURCE_ID: &str = "animetosho";
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct DiscoverySettings {
@@ -24,8 +27,8 @@ pub struct DiscoverySettings {
     /// it is the search source of who never chose one.
     #[serde(skip_serializing)]
     pub source_id: String,
-    /// "Search on" (`search_url` of this source). Empty until the user chooses one: Seiton
-    /// contacts no torrent site on its own (Decisions 21).
+    /// "Search on" (`search_url` of this source). Defaults to AnimeTosho in
+    /// [`TorrentSettings::validated`] so an old `source_id` still wins when missing from JSON.
     pub search_source_id: String,
     pub new_action: NewAction,
 }
@@ -362,7 +365,11 @@ impl TorrentSettings {
         }
         let feed = std::mem::take(&mut self.discovery.source_id);
         if self.discovery.search_source_id.is_empty() {
-            self.discovery.search_source_id = feed;
+            self.discovery.search_source_id = if feed.is_empty() {
+                DEFAULT_SEARCH_SOURCE_ID.into()
+            } else {
+                feed
+            };
         }
         let builtin = &mut self.clients.builtin;
         for limit in [&mut builtin.down_limit_kib, &mut builtin.up_limit_kib] {
@@ -388,7 +395,11 @@ mod tests {
     #[test]
     fn defaults_and_clamps() {
         let s = TorrentSettings::default();
-        assert_eq!(s.clone().validated().discovery.search_source_id, "");
+        assert_eq!(
+            s.clone().validated().discovery.search_source_id,
+            DEFAULT_SEARCH_SOURCE_ID
+        );
+        assert!(!s.automatic.enabled);
         assert_eq!(s.download.client, ClientKind::default());
         assert_eq!(s.clients.qbittorrent.host, "127.0.0.1");
         assert_eq!(s.clients.qbittorrent.port, 8080);
@@ -430,20 +441,25 @@ mod tests {
         }
     }
 
-    /// The feed someone had is what they search on, unless they chose another site for that.
+    /// Whoever has no search source gets AnimeTosho; an old feed or own choice wins (Decisions 21).
     #[test]
     fn the_feed_becomes_the_search_source() {
         for (saved, used) in [
+            // New install / saved empty -> default AnimeTosho.
+            ("{}", "animetosho"),
+            (r#"{"search_source_id":""}"#, "animetosho"),
+            // Old feed before #438 wins over the default.
             (r#"{"source_id":"nyaa"}"#, "nyaa"),
+            // Explicit choice wins over both old feed and default.
             (
-                r#"{"source_id":"nyaa","search_source_id":"animetosho"}"#,
-                "animetosho",
+                r#"{"source_id":"nyaa","search_source_id":"nekobt"}"#,
+                "nekobt",
             ),
-            ("{}", ""),
+            (r#"{"search_source_id":"nyaa"}"#, "nyaa"),
         ] {
             let s: TorrentSettings =
                 serde_json::from_str(&format!(r#"{{"discovery":{saved}}}"#)).unwrap();
-            assert_eq!(s.validated().discovery.search_source_id, used);
+            assert_eq!(s.validated().discovery.search_source_id, used, "{saved}");
         }
     }
 

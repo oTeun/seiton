@@ -2,14 +2,16 @@
 //! themselves or by a click. What is due is decided in [`crate::follow`], which release is
 //! taken in [`crate::pick`].
 
-use super::{SearchRequest, SearchResponse, TorrentEvent, TorrentService};
+use super::{DownloadResult, SearchRequest, SearchResponse, TorrentEvent, TorrentService};
 use crate::carry::{CarryOver, carry_over};
-use crate::download::{DownloadOrigin, DownloadRequest, DownloadState, download_path};
+use crate::download::{
+    DownloadIntent, DownloadOrigin, DownloadRequest, DownloadState, download_path,
+};
 use crate::follow::{self, EpisodeState, Show, Tracked, Wanted};
 use crate::model::{AnimeLookup, AnimeView, MediaId, MyStatus};
 use crate::notify;
-use crate::pick::{Pick, Want, Wishes, best_first, pick};
-use crate::search::{SmartSearchOptions, TorrentPreview, provider_settings};
+use crate::pick::{Kind, Pick, Want, Wishes, best_first, pick};
+use crate::search::{ProviderTorrent, SmartSearchOptions, TorrentPreview, provider_settings};
 use crate::settings::TorrentSettings;
 use seiton_core::schedule::on_schedule;
 use std::collections::{HashMap, HashSet};
@@ -17,6 +19,17 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 const DAY: i64 = 86_400;
+
+/// Clears `searching_now` even if the task is dropped on shutdown.
+struct SearchingGuard<'a>(&'a TorrentService);
+
+impl Drop for SearchingGuard<'_> {
+    fn drop(&mut self) {
+        if self.0.state().searching_now.take().is_some() {
+            self.0.emit(TorrentEvent::AutomaticChanged);
+        }
+    }
+}
 
 /// What a search for one episode came to.
 enum Found {
@@ -62,9 +75,16 @@ impl TorrentService {
         self.emit(TorrentEvent::AutomaticChanged);
     }
 
-    /// Take this group and quality for a show from now on (the star).
+    /// The star: take releases like this one for a show from now on. `Wishes::starred` says
+    /// which ones have it, and `prefer_release(id, "", "")` takes it off.
+    pub fn prefer_like(&self, id: MediaId, t: &ProviderTorrent) {
+        self.edit_show(id, |show| show.wishes.star(t));
+    }
+
+    /// Take this group and quality for a show from now on, of any kind.
     pub fn prefer_release(&self, id: MediaId, group: &str, quality: &str) {
         self.edit_show(id, |show| {
+            show.wishes.kind = Kind::default();
             show.wishes.groups = vec![group.trim().to_string()];
             show.wishes.groups.retain(|g| !g.is_empty());
             show.wishes.quality = quality.trim().to_string();
@@ -145,7 +165,7 @@ impl TorrentService {
         }
         let now = self.now();
         let store = self.inner.db.store();
-        let past = now - follow::FILM_GIVE_UP_SECS - i64::from(follow::MAX_OFFSET_HOURS) * 3600;
+        let past = now - follow::FILM_GIVE_UP_SECS;
         let rows = self.report(store.airing_between(past, now + 60 * DAY));
         let rows = rows.unwrap_or_default();
         let ids: HashSet<MediaId> = rows
@@ -172,12 +192,17 @@ impl TorrentService {
         )
     }
 
-    /// Episode ranges with a download, also one that failed: that is for the user to retry.
-    fn covered_episodes(&self) -> Vec<(MediaId, u32, u32)> {
+    /// Episodes with a download, also one that failed: that is for the user to retry.
+    fn covered_episodes(&self) -> HashSet<(MediaId, u32)> {
         self.downloads()
             .into_iter()
             .filter(|d| d.state != DownloadState::Cancelled)
-            .filter_map(|d| Some((d.media_id?, d.episode?.0, d.episode?.1)))
+            .flat_map(|d| {
+                let id = d.media_id;
+                d.episodes_list()
+                    .into_iter()
+                    .filter_map(move |ep| Some((id?, ep)))
+            })
             .collect()
     }
 
@@ -197,11 +222,16 @@ impl TorrentService {
                 // Two requests a second per source.
                 tokio::time::sleep(Duration::from_millis(500)).await;
             }
+            let (first, last) = w.want.range();
+            self.state().searching_now = Some((w.id, first, last));
+            self.emit(TorrentEvent::AutomaticChanged);
+            let _guard = SearchingGuard(self);
             let search = self.find_release(w.id, w.want, true);
             let Some(found) = self.unless_closing(search).await else {
                 interrupted = true;
                 break;
             };
+            drop(_guard);
             // Switched off, watched or downloaded by hand meanwhile.
             let same = |f: &Wanted| (f.id, f.episode) == (w.id, w.episode);
             if !self.followed().iter().any(same) {
@@ -211,12 +241,25 @@ impl TorrentService {
             let again = w.again(now).unwrap_or(i64::MAX);
             let before = self.inner.db.tracked().unwrap_or_default();
             let before = before.get(&(w.id, w.episode)).map(|t| t.state);
-            let mut range = (w.episode, w.episode);
+            let mut episodes = vec![w.episode];
             let (state, next_at) = match found {
                 Ok(Found::Take(t)) => {
-                    range = self.enqueue_release(w.id, w.want, &t, DownloadOrigin::FilterAuto);
-                    titles.push(self.episode_title(w.id, w.want));
-                    (EpisodeState::Taken, now)
+                    match self.enqueue_release(
+                        w.id,
+                        w.want,
+                        &t,
+                        DownloadOrigin::FilterAuto,
+                        DownloadIntent::Automatic,
+                    ) {
+                        super::downloads::EnqueueOutcome::Added { episodes: eps, .. } => {
+                            episodes = eps;
+                            titles.push(self.episode_title(w.id, w.want));
+                            (EpisodeState::Taken, now)
+                        }
+                        // Skipped (e.g. same torrent already runs with unknown episodes): advance
+                        // the next check time like NotOut so the loop does not spin.
+                        _ => (before.unwrap_or(EpisodeState::Searching), again),
+                    }
                 }
                 Ok(Found::Choose) => (EpisodeState::Choose, again),
                 Ok(Found::NotOut) => (before.unwrap_or(EpisodeState::Searching), again),
@@ -229,7 +272,7 @@ impl TorrentService {
             };
             let track = Tracked { state, next_at };
             // A release that was taken can have more episodes.
-            self.report(self.inner.db.track(w.id, range, track, now));
+            self.report(self.inner.db.track_episodes(w.id, &episodes, track, now));
             if before != Some(state) {
                 self.emit(TorrentEvent::AutomaticChanged);
             }
@@ -240,14 +283,70 @@ impl TorrentService {
         if !titles.is_empty() {
             self.emit(TorrentEvent::DownloadsChanged);
         }
-        let next = if interrupted {
-            Some(self.now())
+        self.refresh_followed_state(interrupted);
+    }
+
+    /// Recompute `followed_now`, `choices` and the next wake boundary (search due, patience
+    /// boundary, or give-up boundary) without a polling timer.
+    fn refresh_followed_state(&self, interrupted: bool) {
+        let now = self.now();
+        let tracked = self.inner.db.tracked().unwrap_or_default();
+        let followed = self.followed();
+        let choices: Vec<(MediaId, u32)> = followed
+            .iter()
+            .filter(|w| {
+                tracked
+                    .get(&(w.id, w.episode))
+                    .is_some_and(|t| follow::needs_choice(t.state, w.aired_at, now))
+            })
+            .map(|w| (w.id, w.episode))
+            .collect();
+        let choice_set: HashSet<(MediaId, u32)> = choices.iter().copied().collect();
+        let online = self.state().online;
+        let followed_now: Vec<(MediaId, u32, u32)> = if online {
+            followed
+                .iter()
+                .filter(|w| w.aired_at <= now && !choice_set.contains(&(w.id, w.episode)))
+                .map(|w| {
+                    let (lo, hi) = w.want.range();
+                    (w.id, lo, hi)
+                })
+                .collect()
         } else {
-            self.followed().first().map(|w| w.at)
+            Vec::new()
         };
-        self.state().followed_at = next;
-        let choices = self.find_choices();
-        if std::mem::replace(&mut self.state().choices, choices.clone()) != choices {
+        let next = if interrupted {
+            Some(now)
+        } else {
+            followed
+                .iter()
+                .flat_map(|w| {
+                    let give_up = w.aired_at + follow::give_up_secs(w.want);
+                    let choose_at = tracked
+                        .get(&(w.id, w.episode))
+                        .filter(|t| t.state == EpisodeState::Choose)
+                        .map(|_| w.aired_at + follow::PATIENCE_SECS)
+                        .filter(|&at| at > now);
+                    let choose_end = tracked
+                        .get(&(w.id, w.episode))
+                        .filter(|t| t.state == EpisodeState::Choose)
+                        .map(|_| w.aired_at + follow::GIVE_UP_SECS)
+                        .filter(|&at| at > now && at < give_up);
+                    let search_at = (w.at < i64::MAX).then_some(w.at);
+                    [search_at, choose_at, choose_end, Some(give_up)]
+                        .into_iter()
+                        .flatten()
+                })
+                .min()
+        };
+        let changed = {
+            let mut st = self.state();
+            st.followed_at = next;
+            let c1 = std::mem::replace(&mut st.choices, choices.clone()) != choices;
+            let c2 = std::mem::replace(&mut st.followed_now, followed_now.clone()) != followed_now;
+            c1 || c2
+        };
+        if changed {
             self.emit(TorrentEvent::AutomaticChanged);
         }
     }
@@ -258,21 +357,15 @@ impl TorrentService {
         self.state().choices.clone()
     }
 
-    fn find_choices(&self) -> Vec<(MediaId, u32)> {
-        let tracked = self.inner.db.tracked().unwrap_or_default();
-        if !tracked.values().any(|t| t.state == EpisodeState::Choose) {
-            return Vec::new();
-        }
-        let now = self.now();
-        self.followed()
-            .iter()
-            .filter(|w| {
-                tracked
-                    .get(&(w.id, w.episode))
-                    .is_some_and(|t| follow::needs_choice(t.state, w.start, w.aired_at, now))
-            })
-            .map(|w| (w.id, w.episode))
-            .collect()
+    /// Episodes Seiton is currently looking for by itself (search window open, no pick needed,
+    /// online), as `(media_id, first_episode, last_episode)`.
+    pub fn followed_episodes(&self) -> Vec<(MediaId, u32, u32)> {
+        self.state().followed_now.clone()
+    }
+
+    /// Automatic search request currently running, if any.
+    pub fn searching_now(&self) -> Option<(MediaId, u32, u32)> {
+        self.state().searching_now
     }
 
     // ---- one release ----------------------------------------------------------------------------
@@ -332,28 +425,85 @@ impl TorrentService {
         if self.search_source().is_none() {
             return Ok(false);
         }
+        let after_id = self.downloads().iter().map(|d| d.id).max().unwrap_or(0);
         let Found::Take(t) = self.find_release(id, want, false).await? else {
             return Ok(false);
         };
-        self.download_release(id, want, &t);
-        Ok(true)
+        match self.enqueue_release(
+            id,
+            want,
+            &t,
+            DownloadOrigin::Search,
+            DownloadIntent::ClickSearch { after_id },
+        ) {
+            super::downloads::EnqueueOutcome::Added { episodes, .. } => {
+                self.taken_episodes(id, &episodes);
+                self.emit(TorrentEvent::DownloadsChanged);
+                Ok(true)
+            }
+            // Already got a download or came on disk while searching: add nothing and do not
+            // open Find torrents.
+            super::downloads::EnqueueOutcome::Skipped
+            | super::downloads::EnqueueOutcome::StartedHeld(_)
+            | super::downloads::EnqueueOutcome::NeedsConfirmReplace
+            | super::downloads::EnqueueOutcome::Replaced { .. } => Ok(true),
+        }
     }
 
-    /// Download a release the user picked for `want`.
-    pub fn download_release(&self, id: MediaId, want: Want, t: &TorrentPreview) {
-        let range = self.enqueue_release(id, want, t, DownloadOrigin::Search);
-        self.taken(id, range);
-        self.emit(TorrentEvent::DownloadsChanged);
+    /// Download a release the user picked for `want`, checking whether replacement was allowed.
+    pub fn download_release_checked(
+        &self,
+        id: MediaId,
+        want: Want,
+        t: &TorrentPreview,
+        allow_replace: bool,
+    ) -> DownloadResult {
+        match self.enqueue_release(
+            id,
+            want,
+            t,
+            DownloadOrigin::Search,
+            DownloadIntent::UserPick { allow_replace },
+        ) {
+            super::downloads::EnqueueOutcome::Added { episodes, .. }
+            | super::downloads::EnqueueOutcome::Replaced { episodes, .. } => {
+                self.taken_episodes(id, &episodes);
+                self.emit(TorrentEvent::DownloadsChanged);
+                DownloadResult::Queued(1)
+            }
+            super::downloads::EnqueueOutcome::StartedHeld(job_id) => {
+                if let Some(d) = self.inner.db.download(job_id).ok().flatten() {
+                    self.taken_episodes(id, &d.episodes_list());
+                }
+                self.emit(TorrentEvent::DownloadsChanged);
+                DownloadResult::Queued(1)
+            }
+            super::downloads::EnqueueOutcome::Skipped => DownloadResult::AlreadyActive,
+            super::downloads::EnqueueOutcome::NeedsConfirmReplace => {
+                DownloadResult::NeedsConfirmReplace
+            }
+        }
     }
 
-    /// The user chose or queued a release: its episodes are not searched for any more.
-    pub(super) fn taken(&self, id: MediaId, episodes: (u32, u32)) {
+    /// The user chose or queued a release: its episodes are not searched for any more, and any
+    /// pending "pick one" clears immediately (even offline).
+    pub(super) fn taken_episodes(&self, id: MediaId, episodes: &[u32]) {
+        if episodes.is_empty() {
+            return;
+        }
         let now = self.now();
         let track = Tracked {
             state: EpisodeState::Taken,
             next_at: now,
         };
-        self.report(self.inner.db.track(id, episodes, track, now));
+        self.report(self.inner.db.track_episodes(id, episodes, track, now));
+        {
+            let mut st = self.state();
+            st.choices
+                .retain(|&(mid, ep)| mid != id || !episodes.contains(&ep));
+            st.followed_now
+                .retain(|&(mid, lo, hi)| mid != id || !(lo..=hi).all(|ep| episodes.contains(&ep)));
+        }
         self.follow_again();
         self.emit(TorrentEvent::AutomaticChanged);
     }
@@ -372,14 +522,15 @@ impl TorrentService {
         )
     }
 
-    /// The episodes inside.
+    /// Enqueue one release through the unified download rule.
     fn enqueue_release(
         &self,
         id: MediaId,
         want: Want,
         t: &TorrentPreview,
         origin: DownloadOrigin,
-    ) -> (u32, u32) {
+        intent: DownloadIntent,
+    ) -> super::downloads::EnqueueOutcome {
         let item = &t.torrent.item;
         let range = match want {
             Want::Episode(_) => t.range.unwrap_or(want.range()),
@@ -391,9 +542,9 @@ impl TorrentService {
             req.assign_folder = assign;
         }
         req.client = self.settings_snapshot().download.client;
-        self.enqueue(req, self.now());
+        let outcome = self.enqueue_planned(req, intent, &[]);
         self.wake();
-        range
+        outcome
     }
 
     /// "Title · 19" for notifications.

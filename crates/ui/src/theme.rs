@@ -91,6 +91,8 @@ pub mod layout {
     pub const TEXT_TINY: f32 = 12.0;
     pub const TEXT_FIELD: f32 = 14.0;
     pub const TEXT_TITLE: f32 = 15.0;
+    /// The number on a large picture.
+    pub const TEXT_NUMBER: f32 = 16.0;
     pub const TEXT_SECTION: f32 = 17.0;
     pub const TEXT_PAGE_TITLE: f32 = 22.0;
     /// Hero titles over art and big figures: the one size above the page title.

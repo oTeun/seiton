@@ -3,7 +3,7 @@
 //! (#295), keeping the legacy `kv` key `torrent.schema_version` in step for older builds.
 
 use crate::download::{DownloadOrigin, DownloadRequest, DownloadState, FileSelection};
-use crate::feed::upgrade_feed_url;
+use crate::feed::{upgrade_builtin_url, upgrade_feed_url};
 use crate::filter::{
     Condition, DiscardOption, Element, Filter, FilterAction, MatchMode, Operator, RankBy, RankOrder,
 };
@@ -57,6 +57,16 @@ pub const MIGRATIONS: &[Migration] = &[
         name: "schedule_downloads",
         sql: include_str!("sql/007_schedule_downloads.sql"),
     },
+    Migration {
+        version: 8,
+        name: "download_episodes",
+        sql: include_str!("sql/008_download_episodes.sql"),
+    },
+    Migration {
+        version: 9,
+        name: "torrent_files_cache",
+        sql: include_str!("sql/009_torrent_files_cache.sql"),
+    },
 ];
 
 pub const MIGRATION_SET: MigrationSet<'static> =
@@ -67,6 +77,8 @@ const BUILTIN_PORT_KEY: &str = "torrent.builtin_port";
 const RULES_NOTICE_KEY: &str = "torrent.rules_notice";
 /// Most search snapshots kept (LRU by fetch time).
 pub const MAX_QUERY_SNAPSHOTS: usize = 30;
+/// Most `.torrent` file lists kept (LRU by fetch time; ~2 KiB each, ~1 MiB typical ceiling).
+pub const MAX_TORRENT_FILES_CACHE: usize = 500;
 /// How long a download that is done with stays listed at least.
 const KEEP_SECS: i64 = 30 * 86_400;
 
@@ -207,9 +219,8 @@ impl TorrentDb {
                     id: r.get(0)?,
                     name: r.get(1)?,
                     kind: SourceKind::parse(&kind),
-                    // Sources saved before a host moved (#5) follow it.
-                    latest_url: upgrade_feed_url(&r.get::<_, String>(3)?),
-                    search_url: r.get::<_, Option<String>>(4)?.map(|u| upgrade_feed_url(&u)),
+                    latest_url: r.get(3)?,
+                    search_url: r.get(4)?,
                     enabled: r.get(5)?,
                     builtin: r.get(6)?,
                     position: r.get(7)?,
@@ -218,9 +229,19 @@ impl TorrentDb {
             Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
         })?;
         let mut out = crate::feed::builtin_sources();
-        for s in stored {
-            match out.iter_mut().find(|b| b.id == s.id) {
-                Some(b) => *b = FeedSource { builtin: true, ..s },
+        for mut s in stored {
+            let preset = out.iter_mut().find(|b| b.id == s.id);
+            s.builtin |= preset.is_some();
+            // Sources saved before a host moved (#5) follow it.
+            let upgrade = if preset.is_some() {
+                upgrade_builtin_url
+            } else {
+                upgrade_feed_url
+            };
+            s.latest_url = upgrade(&s.latest_url);
+            s.search_url = s.search_url.map(|u| upgrade(&u));
+            match preset {
+                Some(b) => *b = s,
                 None => out.push(s),
             }
         }
@@ -340,6 +361,70 @@ impl TorrentDb {
             .write(|tx| Ok(tx.execute("DELETE FROM torrent_feed_snapshot", [])?))
     }
 
+    // ---- cached .torrent file lists -----------------------------------------------------
+
+    /// Cached files of a `.torrent` by lowercase info hash (immutable once fetched).
+    pub fn cached_torrent_files(
+        &self,
+        info_hash: &str,
+    ) -> Result<Option<Vec<crate::magnet::TorrentFileEntry>>> {
+        let hash = info_hash.to_ascii_lowercase();
+        let raw: Option<String> = self.store.read(|c| {
+            Ok(c.query_row(
+                "SELECT files_json FROM torrent_files_cache WHERE info_hash = ?1",
+                [&hash],
+                |r| r.get(0),
+            )
+            .optional()?)
+        })?;
+        Ok(raw.and_then(|s| serde_json::from_str(&s).ok()))
+    }
+
+    /// Store a `.torrent`'s file list by lowercase info hash, pruning oldest entries past
+    /// [`MAX_TORRENT_FILES_CACHE`].
+    pub fn put_torrent_files_cache(
+        &self,
+        info_hash: &str,
+        files: &[crate::magnet::TorrentFileEntry],
+        now: i64,
+    ) -> Result<()> {
+        let hash = info_hash.to_ascii_lowercase();
+        let encoded = json(&files);
+        self.store.write(|tx| {
+            tx.execute(
+                "INSERT INTO torrent_files_cache(info_hash, files_json, fetched_at)
+                 VALUES(?1,?2,?3)
+                 ON CONFLICT(info_hash) DO UPDATE SET
+                   files_json = excluded.files_json,
+                   fetched_at = excluded.fetched_at",
+                params![hash, encoded, now],
+            )?;
+            tx.execute(
+                "DELETE FROM torrent_files_cache WHERE rowid NOT IN (
+                   SELECT rowid FROM torrent_files_cache
+                   ORDER BY fetched_at DESC LIMIT ?1)",
+                [MAX_TORRENT_FILES_CACHE as i64],
+            )?;
+            Ok(())
+        })
+    }
+
+    /// Bytes of cached `.torrent` file lists.
+    pub fn torrent_files_cache_bytes(&self) -> Result<u64> {
+        self.store.read(|c| {
+            Ok(c.query_row(
+                "SELECT COALESCE(SUM(LENGTH(files_json)),0) FROM torrent_files_cache",
+                [],
+                |r| r.get(0),
+            )?)
+        })
+    }
+
+    pub fn clear_torrent_files_cache(&self) -> Result<usize> {
+        self.store
+            .write(|tx| Ok(tx.execute("DELETE FROM torrent_files_cache", [])?))
+    }
+
     // ---- filters ------------------------------------------------------------------------
 
     pub fn filters(&self) -> Result<Vec<Filter>> {
@@ -457,6 +542,10 @@ impl TorrentDb {
             source_id: r.get::<_, Option<String>>(9)?.unwrap_or_default(),
             media_id: r.get::<_, Option<u32>>(10)?.map(MediaId),
             episode: low.zip(high),
+            episodes: r
+                .get::<_, Option<String>>(25)?
+                .and_then(|s| serde_json::from_str::<Vec<u32>>(&s).ok())
+                .unwrap_or_default(),
             file_selection: fs.and_then(|s| serde_json::from_str::<FileSelection>(&s).ok()),
             destination: r.get::<_, Option<String>>(14)?.map(PathBuf::from),
             client: ClientKind::parse(&r.get::<_, String>(15)?),
@@ -469,13 +558,15 @@ impl TorrentDb {
             updated_at: r.get(22)?,
             assign_folder: r.get(23)?,
             add_to_list: r.get(24)?,
+            added_by_seiton: r.get(26)?,
         })
     }
 
     // `rule_id` and `autodl_item_id` (columns 2 and 3) belonged to the removed auto-downloader.
     const DL_COLS: &'static str = "id, origin, rule_id, autodl_item_id, title, link, magnet, info_hash, info_link,
         source_id, media_id, episode_low, episode_high, file_selection, destination, client, state, attempts,
-        last_error, next_attempt_at, torrent_file, created_at, updated_at, assign_folder, add_to_list";
+        last_error, next_attempt_at, torrent_file, created_at, updated_at, assign_folder, add_to_list, episodes,
+        added_by_seiton";
 
     pub fn downloads(&self) -> Result<Vec<DownloadRequest>> {
         self.store.read(|c| {
@@ -524,11 +615,12 @@ impl TorrentDb {
             if dup.is_some() {
                 return Ok(None);
             }
+            let episodes_json = (!d.episodes.is_empty()).then(|| json(&d.episodes));
             tx.execute(
                 "INSERT INTO torrent_download(origin, title, link, magnet, info_hash,
                    info_link, source_id, media_id, episode_low, episode_high, file_selection, destination, client,
-                   state, attempts, created_at, updated_at, assign_folder, add_to_list)
-                 VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?17,0,?14,?14,?15,?16)",
+                   state, attempts, created_at, updated_at, assign_folder, add_to_list, episodes, added_by_seiton)
+                 VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?17,0,?14,?14,?15,?16,?18,?19)",
                 params![
                     d.origin.as_str(),
                     d.title,
@@ -546,10 +638,141 @@ impl TorrentDb {
                     now,
                     d.assign_folder,
                     d.add_to_list,
-                    state.as_str()
+                    state.as_str(),
+                    episodes_json,
+                    d.added_by_seiton,
                 ],
             )?;
             Ok(Some(tx.last_insert_rowid()))
+        })
+    }
+
+    /// Insert a download row unconditionally (called after [`crate::download::plan_download`]).
+    pub fn insert_download(&self, d: &DownloadRequest, now: i64) -> Result<i64> {
+        let state = if d.state == DownloadState::Held {
+            DownloadState::Held
+        } else {
+            DownloadState::Queued
+        };
+        let episodes_json = (!d.episodes.is_empty()).then(|| json(&d.episodes));
+        self.store.write(|tx| {
+            tx.execute(
+                "INSERT INTO torrent_download(origin, title, link, magnet, info_hash,
+                   info_link, source_id, media_id, episode_low, episode_high, file_selection, destination, client,
+                   state, attempts, created_at, updated_at, assign_folder, add_to_list, episodes, added_by_seiton)
+                 VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?17,0,?14,?14,?15,?16,?18,?19)",
+                params![
+                    d.origin.as_str(),
+                    d.title,
+                    d.link,
+                    d.magnet,
+                    d.info_hash,
+                    d.info_link,
+                    d.source_id,
+                    d.media_id.map(|m| m.0),
+                    d.episode.map(|e| e.0),
+                    d.episode.map(|e| e.1),
+                    d.file_selection.as_ref().map(json),
+                    d.destination.as_ref().map(|p| p.to_string_lossy().into_owned()),
+                    d.client.as_str(),
+                    now,
+                    d.assign_folder,
+                    d.add_to_list,
+                    state.as_str(),
+                    episodes_json,
+                    d.added_by_seiton,
+                ],
+            )?;
+            Ok(tx.last_insert_rowid())
+        })
+    }
+
+    /// Queue a replaced torrent to be removed from `client` once it answers and confirms the
+    /// torrent is unfinished. Stored in SQLite so offline clients and restarts do not lose it.
+    pub fn add_pending_removal(&self, client: ClientKind, info_hash: &str) -> Result<()> {
+        let hash = info_hash.to_ascii_lowercase();
+        if hash.is_empty() {
+            return Ok(());
+        }
+        self.store.write(|tx| {
+            tx.execute(
+                "INSERT OR IGNORE INTO torrent_pending_removal(client, info_hash) VALUES (?1, ?2)",
+                params![client.as_str(), hash],
+            )?;
+            Ok(())
+        })
+    }
+
+    /// Pending client removals, optionally filtered to one client.
+    pub fn pending_removals(
+        &self,
+        client: Option<ClientKind>,
+    ) -> Result<Vec<(ClientKind, String)>> {
+        self.store.read(|c| match client {
+            Some(kind) => {
+                let mut st = c.prepare(
+                    "SELECT client, info_hash FROM torrent_pending_removal WHERE client = ?1",
+                )?;
+                let rows = st.query_map([kind.as_str()], |r| {
+                    Ok((
+                        ClientKind::parse(&r.get::<_, String>(0)?),
+                        r.get::<_, String>(1)?,
+                    ))
+                })?;
+                Ok(rows.collect::<rusqlite::Result<_>>()?)
+            }
+            None => {
+                let mut st = c.prepare("SELECT client, info_hash FROM torrent_pending_removal")?;
+                let rows = st.query_map([], |r| {
+                    Ok((
+                        ClientKind::parse(&r.get::<_, String>(0)?),
+                        r.get::<_, String>(1)?,
+                    ))
+                })?;
+                Ok(rows.collect::<rusqlite::Result<_>>()?)
+            }
+        })
+    }
+
+    /// Drop a pending removal once the torrent is removed, finished, gone, or used by another job.
+    pub fn remove_pending_removal(&self, client: ClientKind, info_hash: &str) -> Result<()> {
+        let hash = info_hash.to_ascii_lowercase();
+        self.store.write(|tx| {
+            tx.execute(
+                "DELETE FROM torrent_pending_removal WHERE client = ?1 AND info_hash = ?2",
+                params![client.as_str(), hash],
+            )?;
+            Ok(())
+        })
+    }
+
+    /// Cancel a non-finished download row (used when replacing it after the new one is saved).
+    pub fn cancel_replaced_download(&self, id: i64, now: i64) -> Result<bool> {
+        self.store.write(|tx| {
+            Ok(tx.execute(
+                "UPDATE torrent_download SET state = 'cancelled', next_attempt_at = NULL, updated_at = ?2
+                 WHERE id = ?1 AND state NOT IN ('cancelled', 'done')",
+                params![id, now],
+            )? > 0)
+        })
+    }
+
+    /// Save the discovered episodes of an existing download without touching its state.
+    pub fn update_download_episodes(&self, id: i64, d: &DownloadRequest, now: i64) -> Result<()> {
+        let episodes_json = (!d.episodes.is_empty()).then(|| json(&d.episodes));
+        self.store.write(|tx| {
+            tx.execute(
+                "UPDATE torrent_download SET episode_low = ?2, episode_high = ?3, episodes = ?4, updated_at = ?5
+                 WHERE id = ?1",
+                params![
+                    id,
+                    d.episode.map(|e| e.0),
+                    d.episode.map(|e| e.1),
+                    episodes_json,
+                    now,
+                ],
+            )?;
+            Ok(())
         })
     }
 
@@ -589,6 +812,19 @@ impl TorrentDb {
                 "UPDATE torrent_download SET state = 'queued', next_attempt_at = NULL, updated_at = ?1
                  WHERE state = 'held'",
                 [now],
+            )?)
+        })
+    }
+
+    /// Move waiting downloads (`queued`, `held`) that no client has yet to `client`, clearing
+    /// any retry time that waited for the old client. Returns how many changed.
+    pub fn move_waiting_downloads(&self, client: ClientKind, now: i64) -> Result<usize> {
+        self.store.write(|tx| {
+            Ok(tx.execute(
+                "UPDATE torrent_download
+                 SET client = ?1, next_attempt_at = NULL, updated_at = ?2
+                 WHERE state IN ('queued', 'held') AND client != ?1",
+                params![client.as_str(), now],
             )?)
         })
     }
@@ -637,18 +873,23 @@ impl TorrentDb {
         self.store.write(|tx| Self::write_download(tx, d, now))
     }
 
-    /// [`Self::update_download`], but only while the row is in state `from`. `false`: it is not
-    /// (any more), and was left alone.
+    /// [`Self::update_download`], but only while the row is still in state `from` (and, when
+    /// `from` is `Queued`, still on `from_client`). `false`: somebody changed it since, and it
+    /// was left alone.
     pub fn update_download_from(
         &self,
         d: &DownloadRequest,
         from: DownloadState,
+        from_client: ClientKind,
         now: i64,
     ) -> Result<bool> {
         self.store.write(|tx| {
             let same = tx.query_row(
-                "SELECT EXISTS(SELECT 1 FROM torrent_download WHERE id = ?1 AND state = ?2)",
-                params![d.id, from.as_str()],
+                "SELECT EXISTS(
+                    SELECT 1 FROM torrent_download
+                    WHERE id = ?1 AND state = ?2 AND (?2 != 'queued' OR client = ?3)
+                )",
+                params![d.id, from.as_str(), from_client.as_str()],
                 |r| r.get(0),
             )?;
             if same {
@@ -659,13 +900,16 @@ impl TorrentDb {
     }
 
     fn write_download(c: &rusqlite::Connection, d: &DownloadRequest, now: i64) -> Result<()> {
+        let episodes_json = (!d.episodes.is_empty()).then(|| json(&d.episodes));
         c.execute(
-            "UPDATE torrent_download SET state=?2, attempts=?3, last_error=?4, next_attempt_at=?5,
-                   torrent_file=?6, info_hash=?7, magnet=?8, updated_at=?9,
-                   handed_off_at = CASE WHEN ?2 = 'handed_off' THEN ?9 ELSE handed_off_at END
+            "UPDATE torrent_download SET client=?2, state=?3, attempts=?4, last_error=?5,
+                   next_attempt_at=?6, torrent_file=?7, info_hash=?8, magnet=?9, updated_at=?10,
+                   episode_low=?11, episode_high=?12, episodes=?13, added_by_seiton=?14,
+                   handed_off_at = CASE WHEN ?3 = 'handed_off' THEN ?10 ELSE handed_off_at END
                  WHERE id = ?1",
             params![
                 d.id,
+                d.client.as_str(),
                 d.state.as_str(),
                 d.attempts,
                 d.last_error,
@@ -675,7 +919,11 @@ impl TorrentDb {
                     .map(|p| p.to_string_lossy().into_owned()),
                 d.info_hash,
                 d.magnet,
-                now
+                now,
+                d.episode.map(|e| e.0),
+                d.episode.map(|e| e.1),
+                episodes_json,
+                d.added_by_seiton,
             ],
         )?;
         Ok(())
@@ -901,7 +1149,7 @@ impl TorrentDb {
                    destination, client, state, created_at, updated_at, handed_off_at)
                  VALUES (?1,?2,'',?3,?4,?5,?6,?7,?8,?8,?8)",
                 params![
-                    DownloadOrigin::Manual.as_str(),
+                    DownloadOrigin::Adopted.as_str(),
                     t.name,
                     t.hash,
                     t.media_id.map(|m| m.0),
@@ -1022,9 +1270,8 @@ impl TorrentDb {
     /// What each show has of its own.
     pub fn shows(&self) -> Result<HashMap<MediaId, Show>> {
         self.store.read(|c| {
-            let mut st = c.prepare(
-                "SELECT media_id, since, wishes, downloads, offset_hours FROM torrent_show",
-            )?;
+            let mut st =
+                c.prepare("SELECT media_id, since, wishes, downloads FROM torrent_show")?;
             let rows = st.query_map([], |r| {
                 let wishes: String = r.get(2)?;
                 Ok((
@@ -1033,7 +1280,6 @@ impl TorrentDb {
                         since: r.get(1)?,
                         wishes: serde_json::from_str(&wishes).unwrap_or_default(),
                         downloads: r.get(3)?,
-                        offset_hours: r.get(4)?,
                     },
                 ))
             })?;
@@ -1048,12 +1294,11 @@ impl TorrentDb {
         self.store.write(|tx| {
             for (id, s) in shows {
                 tx.execute(
-                    "INSERT INTO torrent_show(media_id, since, wishes, downloads, offset_hours)
-                     VALUES (?1,?2,?3,?4,?5)
+                    "INSERT INTO torrent_show(media_id, since, wishes, downloads)
+                     VALUES (?1,?2,?3,?4)
                      ON CONFLICT(media_id) DO UPDATE SET since=excluded.since,
-                       wishes=excluded.wishes, downloads=excluded.downloads,
-                       offset_hours=excluded.offset_hours",
-                    params![id.0, s.since, json(&s.wishes), s.downloads, s.offset_hours],
+                       wishes=excluded.wishes, downloads=excluded.downloads",
+                    params![id.0, s.since, json(&s.wishes), s.downloads],
                 )?;
             }
             Ok(())
@@ -1086,6 +1331,20 @@ impl TorrentDb {
         t: Tracked,
         now: i64,
     ) -> Result<()> {
+        let eps: Vec<u32> = (first..=last).collect();
+        self.track_episodes(id, &eps, t, now)
+    }
+
+    pub fn track_episodes(
+        &self,
+        id: MediaId,
+        episodes: &[u32],
+        t: Tracked,
+        now: i64,
+    ) -> Result<()> {
+        if episodes.is_empty() {
+            return Ok(());
+        }
         self.store.write(|tx| {
             let mut insert = tx.prepare(
                 "INSERT INTO torrent_episode(media_id, episode, state, next_at, updated_at)
@@ -1093,7 +1352,7 @@ impl TorrentDb {
                  ON CONFLICT(media_id, episode) DO UPDATE SET state=excluded.state,
                    next_at=excluded.next_at, updated_at=excluded.updated_at",
             )?;
-            for episode in first..=last {
+            for &episode in episodes {
                 insert.execute(params![id.0, episode, t.state.as_str(), t.next_at, now])?;
             }
             Ok(())
@@ -1194,12 +1453,22 @@ mod tests {
                 ..Default::default()
             },
             downloads: false,
-            offset_hours: -6,
         };
         db.save_shows([(&a, &show), (&b, &Show::default())])
             .unwrap();
         let shows = db.shows().unwrap();
         assert_eq!((&shows[&a], &shows[&b]), (&show, &Show::default()));
+        // A legacy offset_hours value in the table is ignored on read and unaffected on write.
+        db.store()
+            .write(|tx| {
+                tx.execute(
+                    "UPDATE torrent_show SET offset_hours = -6 WHERE media_id = ?1",
+                    [a.0],
+                )?;
+                Ok(())
+            })
+            .unwrap();
+        assert_eq!(&db.shows().unwrap()[&a], &show);
 
         let track = |state| Tracked { state, next_at: 7 };
         db.track(a, (3, 3), track(EpisodeState::Searching), 1)
@@ -1387,6 +1656,51 @@ mod tests {
         assert_eq!(db.client_job_count(ClientKind::QBittorrent).unwrap(), 2);
         assert_eq!(db.wake_client_jobs(ClientKind::QBittorrent, 20).unwrap(), 1);
         assert_eq!(db.next_download(20).unwrap().unwrap().id, id);
+
+        // Moving waiting downloads updates only queued/held jobs from other clients and clears
+        // their retry time; active/finished jobs keep their client.
+        let held_id = db
+            .enqueue_download(
+                &DownloadRequest {
+                    state: DownloadState::Held,
+                    ..req(3)
+                },
+                20,
+            )
+            .unwrap()
+            .unwrap();
+        let fetching_id = db.enqueue_download(&req(4), 20).unwrap().unwrap();
+        let mut fetching = db.download(fetching_id).unwrap().unwrap();
+        fetching.state = DownloadState::Fetching;
+        db.update_download(&fetching, 20).unwrap();
+        let awaiting_id = db.enqueue_download(&req(5), 20).unwrap().unwrap();
+        let mut awaiting = db.download(awaiting_id).unwrap().unwrap();
+        awaiting.state = DownloadState::AwaitingFiles;
+        db.update_download(&awaiting, 20).unwrap();
+        let handed_id = db.enqueue_download(&req(6), 20).unwrap().unwrap();
+        let mut handed = db.download(handed_id).unwrap().unwrap();
+        handed.state = DownloadState::HandedOff;
+        db.update_download(&handed, 20).unwrap();
+
+        assert_eq!(
+            db.move_waiting_downloads(ClientKind::Builtin, 25).unwrap(),
+            3
+        );
+        assert_eq!(
+            db.move_waiting_downloads(ClientKind::Builtin, 26).unwrap(),
+            0
+        );
+        for moved in [id, other, held_id] {
+            let row = db.download(moved).unwrap().unwrap();
+            assert_eq!(row.client, ClientKind::Builtin);
+            assert_eq!(row.next_attempt_at, None);
+        }
+        for kept in [fetching_id, awaiting_id, handed_id] {
+            assert_eq!(
+                db.download(kept).unwrap().unwrap().client,
+                ClientKind::QBittorrent
+            );
+        }
     }
 
     #[test]
@@ -1516,14 +1830,26 @@ mod tests {
         db.save_source(&at).unwrap();
         let at = db.source("animetosho").unwrap().unwrap();
         assert!(at.enabled);
-        assert_eq!(
-            at.latest_url,
-            "https://feed.animetosho.net/rss2?magnet_only=1"
-        );
+        assert_eq!(at.latest_url, "https://feed.animetosho.net/json");
         assert_eq!(
             at.search_url.as_deref(),
-            Some("https://feed.animetosho.net/rss2?magnet_only=1&q=%title%")
+            Some("https://feed.animetosho.net/json?q=%title%")
         );
+        // The user's own feed there stays RSS, with what it asks for.
+        let own = FeedSource {
+            id: "custom:1".into(),
+            latest_url: "https://feed.animetosho.org/rss2?only_tor=1&aid=5".into(),
+            search_url: None,
+            builtin: false,
+            ..at
+        };
+        db.save_source(&own).unwrap();
+        let own = db.source("custom:1").unwrap().unwrap();
+        assert_eq!(
+            own.latest_url,
+            "https://feed.animetosho.net/rss2?magnet_only=1&aid=5"
+        );
+        assert!(!own.builtin);
     }
 
     // ---- #295 shared migration runner + legacy kv adoption ---------------------------------
@@ -1664,7 +1990,7 @@ mod tests {
             schema_rows(&store, MIGRATION_SCOPE),
             expected_torrent_rows()
         );
-        assert_eq!(store.kv_get(VERSION_KEY).unwrap().as_deref(), Some("7"));
+        assert_eq!(store.kv_get(VERSION_KEY).unwrap().as_deref(), Some("9"));
         // Fresh database creates no pre-migration backups.
         assert!(!seiton_store::backup_path(&path, 0).exists());
         assert!(!seiton_store::backup_path_for(&path, MIGRATION_SCOPE, 0).exists());
@@ -1694,12 +2020,12 @@ mod tests {
         assert!(seiton_store::backup_path(&path, 5).is_file());
 
         let db = TorrentDb::open(store.clone()).unwrap();
-        assert_eq!(store.schema_version_for(MIGRATION_SCOPE).unwrap(), 7);
+        assert_eq!(store.schema_version_for(MIGRATION_SCOPE).unwrap(), 9);
         assert_eq!(
             schema_rows(&store, MIGRATION_SCOPE),
             expected_torrent_rows()
         );
-        assert_eq!(store.kv_get(VERSION_KEY).unwrap().as_deref(), Some("7"));
+        assert_eq!(store.kv_get(VERSION_KEY).unwrap().as_deref(), Some("9"));
         // Store data survived untouched.
         assert_eq!(
             store
@@ -1736,7 +2062,7 @@ mod tests {
             let db = TorrentDb::open(store.clone()).unwrap();
             assert_eq!(
                 store.schema_version_for(MIGRATION_SCOPE).unwrap(),
-                7,
+                9,
                 "torrent v{v}"
             );
             assert_eq!(
@@ -1746,13 +2072,13 @@ mod tests {
             );
             assert_eq!(
                 store.kv_get(VERSION_KEY).unwrap().as_deref(),
-                Some("7"),
+                Some("9"),
                 "torrent v{v}"
             );
 
-            // Backup created iff torrent actually had pending migrations (v < 7).
+            // Backup created iff torrent actually had pending migrations (v < 9).
             let tor_bak = seiton_store::backup_path_for(&path, MIGRATION_SCOPE, v as u32);
-            assert_eq!(tor_bak.is_file(), v < 7, "torrent v{v}");
+            assert_eq!(tor_bak.is_file(), v < 9, "torrent v{v}");
 
             // Pre-existing user data survived without loss.
             assert_eq!(
@@ -1801,7 +2127,7 @@ mod tests {
                     .store()
                     .schema_version_for(MIGRATION_SCOPE)
                     .unwrap(),
-                7,
+                9,
                 "torrent v{v}"
             );
             assert_eq!(
@@ -1824,11 +2150,11 @@ mod tests {
             assert_eq!(store.schema_version_for(MIGRATION_SCOPE).unwrap(), 0);
             assert_eq!(store.kv_get(VERSION_KEY).unwrap().as_deref(), Some("2"));
         }
-        // Restart: Store::open is a no-op, TorrentDb adopts v2 and applies v3 to v7.
+        // Restart: Store::open is a no-op, TorrentDb adopts v2 and applies v3 to v9.
         let store = Store::open(&path).unwrap();
         let db = TorrentDb::open(store.clone()).unwrap();
-        assert_eq!(store.schema_version_for(MIGRATION_SCOPE).unwrap(), 7);
-        assert_eq!(store.kv_get(VERSION_KEY).unwrap().as_deref(), Some("7"));
+        assert_eq!(store.schema_version_for(MIGRATION_SCOPE).unwrap(), 9);
+        assert_eq!(store.kv_get(VERSION_KEY).unwrap().as_deref(), Some("9"));
         assert_eq!(db.filters().unwrap()[0].action, FilterAction::Rank);
 
         // Case B: interrupted mid-migration on v3 (adoption of v2 committed, v3 fails partway).
@@ -1848,6 +2174,8 @@ mod tests {
             MIGRATIONS[4],
             MIGRATIONS[5],
             MIGRATIONS[6],
+            MIGRATIONS[7],
+            MIGRATIONS[8],
         ];
         let failing_set =
             MigrationSet::new(MIGRATION_SCOPE, &failing_ms).with_legacy_kv_key(VERSION_KEY);
@@ -1863,10 +2191,10 @@ mod tests {
                 .read(|c| Ok(c.prepare("SELECT * FROM partial_rollback_check").is_err()))
                 .unwrap()
         );
-        // Resuming with the real TorrentDb applies only v3 to v7 without re-running v1..=v2.
+        // Resuming with the real TorrentDb applies only v3 to v9 without re-running v1..=v2.
         let db2 = TorrentDb::open(store2.clone()).unwrap();
-        assert_eq!(store2.schema_version_for(MIGRATION_SCOPE).unwrap(), 7);
-        assert_eq!(store2.kv_get(VERSION_KEY).unwrap().as_deref(), Some("7"));
+        assert_eq!(store2.schema_version_for(MIGRATION_SCOPE).unwrap(), 9);
+        assert_eq!(store2.kv_get(VERSION_KEY).unwrap().as_deref(), Some("9"));
         assert_eq!(
             schema_rows(&store2, MIGRATION_SCOPE),
             expected_torrent_rows()
@@ -1889,27 +2217,27 @@ mod tests {
             .unwrap();
         assert!(old_store_max > 5);
 
-        // 2. An older torrent runner reading kv['torrent.schema_version'] sees "7", newer than its
+        // 2. An older torrent runner reading kv['torrent.schema_version'] sees "9", newer than its
         //    own, instead of an old version it would migrate from.
-        assert_eq!(store.kv_get(VERSION_KEY).unwrap().as_deref(), Some("7"));
+        assert_eq!(store.kv_get(VERSION_KEY).unwrap().as_deref(), Some("9"));
 
-        // 3. When a future torrent migration 8 runs, both schema_version and kv advance to 8,
+        // 3. When a future torrent migration 10 runs, both schema_version and kv advance to 10,
         //    so both current TorrentDb::open and an older kv-reading build reject it as NewerSchema.
         let mut future_ms = MIGRATIONS.to_vec();
         future_ms.push(Migration {
-            version: 8,
-            name: "future_torrent_v8",
-            sql: "CREATE TABLE torrent_v8_marker(x INTEGER);",
+            version: 10,
+            name: "future_torrent_v10",
+            sql: "CREATE TABLE torrent_v10_marker(x INTEGER);",
         });
         let future_set =
             MigrationSet::new(MIGRATION_SCOPE, &future_ms).with_legacy_kv_key(VERSION_KEY);
-        assert_eq!(store.migrate(&future_set).unwrap(), 8);
-        assert_eq!(store.kv_get(VERSION_KEY).unwrap().as_deref(), Some("8"));
+        assert_eq!(store.migrate(&future_set).unwrap(), 10);
+        assert_eq!(store.kv_get(VERSION_KEY).unwrap().as_deref(), Some("10"));
         assert!(matches!(
             TorrentDb::open(store.clone()),
             Err(seiton_store::StoreError::NewerSchema {
-                found: 8,
-                supported: 7
+                found: 10,
+                supported: 9
             })
         ));
     }

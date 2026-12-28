@@ -203,7 +203,7 @@ async fn a_magnet_downloads_finishes_and_seeds() {
     );
     let events = c.events();
     let count = |f: &dyn Fn(&TorrentEvent) -> bool| events.iter().filter(|e| f(e)).count();
-    assert_eq!(count(&|e| *e == TorrentEvent::FilesCompleted), 1);
+    assert_eq!(count(&|e| matches!(e, TorrentEvent::FilesCompleted(_))), 1);
     assert_eq!(count(&|e| *e == TorrentEvent::DownloadsChanged), 1);
     assert_eq!(count(&|e| matches!(e, TorrentEvent::Notify(_))), 1);
     assert!(count(&|e| matches!(e, TorrentEvent::Transfers(_))) > 0);
@@ -483,7 +483,11 @@ async fn a_file_that_is_no_video_is_stopped_and_deleted() {
         .await;
     assert!(t.progress < 0.9, "{t:?}");
     assert!(on_disk(&rig.anime()).is_empty());
-    assert!(!c.events().contains(&TorrentEvent::FilesCompleted));
+    assert!(
+        !c.events()
+            .iter()
+            .any(|e| matches!(e, TorrentEvent::FilesCompleted(_)))
+    );
     let row = c.b.row(&hash).unwrap().unwrap();
     assert_eq!(
         row.error.as_deref(),

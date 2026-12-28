@@ -6,11 +6,13 @@
 //! The page is its own view (#299): it asks the [`Shell`] for app-wide things (the anime page,
 //! the context menu, the global search box) through [`ScheduleEvent`]s.
 
-mod strip;
+pub(super) mod card;
+pub(super) mod strip;
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
+use std::sync::Arc;
 use std::time::Instant;
 
 use chrono::{Datelike as _, Duration, Local, TimeZone as _};
@@ -25,32 +27,37 @@ use gpui::{
 use gpui_base::input::InputState;
 use seiton_core::schedule::{STATUSES, on_schedule};
 use seiton_core::{Anime, AnimeId, FuzzyDate, ListStatus};
+use seiton_mapping::AnimeMapping;
 use seiton_sync::Connectivity;
 use seiton_torrent::follow::whole_show;
-use seiton_ui::button::{btn_ghost, icon_button};
+use seiton_ui::button::{SplitButtonParts, btn_ghost, icon_button, split_button};
 use seiton_ui::clip;
 use seiton_ui::dialog::text_tooltip;
-use seiton_ui::episode::{EpisodeAction, action_ring, foot_bar};
+use seiton_ui::episode::foot_bar;
 use seiton_ui::frost::strip_faded;
-use seiton_ui::hover::{hover_amount, hover_listener};
+use seiton_ui::hover::{blend, hover_amount, hover_listener};
 use seiton_ui::icons::{Icon, icon};
 use seiton_ui::menu::{float, popover_card, select_row};
 use seiton_ui::notice::{Severity, notice};
 use seiton_ui::page::page_header;
 use seiton_ui::poster::{self, ASPECT, poster};
 use seiton_ui::tabs::{segment, segment_icon, segment_track};
-use seiton_ui::theme::{Theme, grey, ink, layout, wash};
+use seiton_ui::theme::{Theme, grey, ink, layout, wash, wash_level};
 use seiton_ui::typography::{tabular, ui_size};
 
 use seiton_ui::anime::{PreviewFn, with_preview};
 
+pub(super) use self::card::SOON_SECS;
+use self::card::{
+    ButtonSpec, CardInput, CardView, PosterMode, RailDot, SplitAction, card_view, render_dl_row,
+    render_status,
+};
 use self::strip::Strip;
 use super::anime_item::{Collections, ItemHost, Step};
 use super::cards::CardHost as _;
 use super::empty_state;
-use super::releases::{EpisodeRef, Place, episode_label, releases_button, track};
+use super::releases::{EpisodeRef, Place, episode_label, in_view, track};
 use crate::date_picker::{DatePickers, date_popover};
-use crate::episode_downloads::EpisodeDownload;
 use crate::shell::{ContextMenu, Shell};
 use crate::state::{AppState, Row};
 
@@ -61,11 +68,12 @@ const UP_NEXT_SECS: i64 = 14 * 86_400;
 const LIST_DAYS: (i32, i32) = (-364, 21);
 /// The same for All airing, which AniList answers for any week.
 const ALL_DAYS: (i32, i32) = (-364, 364);
-/// Height of a day's header, and the space under it.
-const HEAD_H: f32 = 34.0;
-const HEAD_GAP: f32 = 12.0;
+/// Height of a day's header, and the space under it (32 px so the 16 px "now" line has 8 px
+/// above and 8 px below it).
+const HEAD_H: f32 = 28.0;
+const HEAD_GAP: f32 = layout::SPACE_2XL;
 /// Height of a card that is still loading.
-const SKELETON_H: f32 = 92.0;
+const SKELETON_H: f32 = 136.0;
 /// Space under the days.
 const PAGE_BOTTOM: f32 = 36.0;
 /// The Shell's page scroll container.
@@ -76,34 +84,21 @@ const KEY_SCROLL: f32 = 120.0;
 const WHEEL_LINE: f32 = 48.0;
 /// Width of an airing card's cover with seven days in view.
 const COVER_W: f32 = 64.0;
-/// The same with three days, and in a small window.
-const COVER_WIDE: f32 = 84.0;
-const COVER_WIDE_SMALL: f32 = 72.0;
-/// From this day-column width three days have room for the wide cover.
-const COVER_WIDE_COLUMN: f32 = 280.0;
-/// From this day-column width the title fits beside the cover.
+/// From this day-column width the title fits beside the cover (7-day view).
 const COVER_BESIDE_COLUMN: f32 = 170.0;
 /// From this day-column width the cover fits at all, above the title; below it cards are text.
 const COVER_ABOVE_COLUMN: f32 = 110.0;
-/// Space between day columns, with seven days in view and with three.
+/// Space between day columns in seven-day view, and in three-day view (wide / 1320 / compact).
 const COLUMN_GAP: f32 = 20.0;
-const COLUMN_GAP_WIDE: f32 = 36.0;
-/// Room for the text beside a cover at the default size: three title lines and the meta line.
+const COLUMN_GAP_WIDE: f32 = layout::SPACE_2XL;
+const COLUMN_GAP_NARROW: f32 = layout::SPACE_XL;
+const COLUMN_GAP_COMPACT: f32 = layout::SPACE_LG;
+/// Room for the text beside a cover in seven-day view at the default size.
 const BESIDE_TEXT_H: f32 = 85.0;
-/// Average width of a character of a card's meta line, on the wide side, at the default size.
-const META_CHAR_W: f32 = 7.0;
-/// Space between the parts of a card's meta line, and beside the text in its badge.
-const META_GAP: f32 = 6.0;
-/// What a card's meta line has beside its text: a dot, a small icon, the releases button.
-const META_DOT: f32 = 6.0;
-const META_ICON: f32 = 11.0;
-const META_BUTTON: f32 = 18.0;
-/// Inset of an airing card, inside the hover wash.
-const CARD_PAD: f32 = 4.0;
-/// Space between a day's rail and its cards.
-const RAIL_INSET: f32 = 12.0;
-/// Upcoming episodes closer than this get the accent countdown.
-pub(super) const SOON_SECS: i64 = 6 * 3600;
+/// Inset of a seven-day airing card, inside the hover wash.
+const CARD_PAD: f32 = layout::SPACE_XS;
+/// Space between a day's rail left edge and its cards (exact 16 px in design B3).
+const RAIL_INSET: f32 = layout::SPACE_LG;
 const STATUS_MENU: &str = "schedule-status";
 
 /// One airing episode as the page shows it.
@@ -180,39 +175,57 @@ fn card_fit(column: f32) -> CardFit {
 
 /// Vertical overdraw (logical pixels) above and below the viewport when culling a day column.
 const DAY_OVERDRAW_PX: f32 = 240.0;
-/// Vertical gap between groups (and around the "now" line) on a day's rail.
+/// Vertical gap between groups on a seven-day rail.
 const RAIL_GROUP_GAP: f32 = 18.0;
 /// Vertical gap between a group's time label and its cards, and between cards in a group.
-const GROUP_ITEM_GAP: f32 = 8.0;
+const GROUP_ITEM_GAP: f32 = layout::SPACE_SM;
 
 /// The sizes of the days, known before layout. Without them every card is measured several times
 /// a frame: 118 episodes in All airing took 100 ms of layout with `flex_1` columns, 13 ms with
 /// these.
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct DayLayout {
+    /// True in the 3-day view (Design B3 cards), false in the 7-day view.
+    three_day: bool,
     column: f32,
     /// Space between columns.
     gap: f32,
     fit: CardFit,
+    /// Poster width (0 when hidden in extreme narrow columns).
     cover_w: f32,
+    /// Poster height (exact 2:3).
+    cover_h: f32,
+    /// Card padding (3-day: 12 wide, 10 at 1320, 8 compact; 7-day: CARD_PAD).
+    pad: f32,
+    /// Horizontal gap between poster and text block.
+    card_gap: f32,
+    /// Gap between Row 3 (download bar) and Row 4 (status + split button) in 3-day view.
+    bottom_gap: f32,
+    /// Compact split button sizing (narrow 1320 and below).
+    compact_button: bool,
+    /// Not enough width for "N behind" beside the title (3-day) or episode label (7-day).
+    behind_below: bool,
     /// Vertical space between two air times.
     group_gap: f32,
-    /// Height of a card with the title beside its cover. It follows the text size (UI-18).
+    /// Height of a card with the title beside its cover (or the B3 fixed card height in 3-day).
     beside_h: f32,
-    /// Height of a card with the cover above the title.
+    /// Inner height of the right column in 3-day view (matches poster height at default text).
+    inner_h: f32,
+    /// Height of a card with the cover above the title (7-day view).
     above_h: f32,
-    /// Height of a text-only card on narrow columns.
+    /// Height of a text-only card on narrow columns (7-day view).
     bare_h: f32,
     /// Height of a time-group header (`"23:30 · in 2h"`).
     time_h: f32,
     /// Height of the "now" line on today's rail.
     now_h: f32,
-    /// [`META_CHAR_W`] at the text size.
-    meta_char_w: f32,
 }
 
 impl DayLayout {
     fn card_h(self) -> f32 {
+        if self.three_day {
+            return self.beside_h;
+        }
         match self.fit {
             CardFit::Beside => self.beside_h,
             CardFit::Above => self.above_h,
@@ -222,26 +235,7 @@ impl DayLayout {
 
     /// Width of a card: the column beside its rail.
     fn card_w(self) -> f32 {
-        (self.column - RAIL_INSET - 1.0).max(0.0)
-    }
-
-    /// Space between a cover and the title beside it.
-    fn cover_gap(self) -> f32 {
-        if self.cover_w > COVER_W { 14.0 } else { 10.0 }
-    }
-
-    /// Whether these texts fit on a card's one meta line, `badge` with its padding, beside
-    /// `icons` pixels of other things.
-    fn meta_fits(self, texts: &[&str], badge: Option<&str>, icons: f32) -> bool {
-        let cover = match self.fit {
-            CardFit::Beside => self.cover_w + self.cover_gap(),
-            CardFit::Above | CardFit::Bare => 0.0,
-        };
-        let all = || texts.iter().chain(badge.iter());
-        let chars: usize = all().map(|t| t.chars().count()).sum();
-        let gaps = all().count() - 1 + badge.map_or(0, |_| 2);
-        chars as f32 * self.meta_char_w + gaps as f32 * META_GAP + icons
-            <= self.card_w() - 2.0 * CARD_PAD - cover
+        (self.column - RAIL_INSET).max(0.0)
     }
 
     /// From one day to the next.
@@ -249,49 +243,138 @@ impl DayLayout {
         self.column + self.gap
     }
 
-    /// Layout height of a card slot inside a day column; the card's hover wash reaches below it,
-    /// into the gap.
+    /// Layout height of a card slot inside a day column.
     fn card_slot_h(self) -> f32 {
-        (self.card_h() - 2.0 * CARD_PAD).max(1.0)
+        if self.three_day {
+            self.beside_h
+        } else {
+            (self.card_h() - 2.0 * CARD_PAD).max(1.0)
+        }
     }
 }
 
 fn day_layout(content: f32, rem_size: f32, days: i32) -> DayLayout {
-    let wide = days == 3;
-    let gap = if wide { COLUMN_GAP_WIDE } else { COLUMN_GAP };
-    let n = days as f32;
-    let column = ((content - (n - 1.0) * gap) / n).max(0.0);
-    let cover_w = match (wide, column >= COVER_WIDE_COLUMN) {
-        (true, true) => COVER_WIDE,
-        (true, false) => COVER_WIDE_SMALL,
-        (false, _) => COVER_W,
-    };
-    let text = f32::from(ui_size(BESIDE_TEXT_H).to_pixels(px(rem_size)));
-    let cover_h = cover_w / ASPECT;
-    let time_h = f32::from(ui_size(20.0).to_pixels(px(rem_size)))
-        .max(20.0)
+    let three_day = days == 3;
+    let time_h = f32::from(ui_size(18.0).to_pixels(px(rem_size)))
+        .max(18.0)
         .round();
     let now_h = f32::from(ui_size(16.0).to_pixels(px(rem_size)))
         .max(16.0)
         .round();
-    let mut layout = DayLayout {
+    if three_day {
+        // Three steps: wide (2000px -> 146 px card, 80x120 poster), standard (1320px -> 136 px
+        // card, 76x114 poster), and compact (900px -> 123 px card, 70x105 poster).
+        let (gap, group_gap, base_card_h, pad, card_gap, bottom_gap, cover_w, compact_button) =
+            if content >= 1200.0 {
+                (
+                    COLUMN_GAP_WIDE,
+                    layout::SPACE_XL,
+                    146.0,
+                    layout::SPACE_MD,
+                    layout::SPACE_MD,
+                    layout::SPACE_SM,
+                    80.0,
+                    false,
+                )
+            } else if content >= 860.0 {
+                (
+                    COLUMN_GAP_NARROW,
+                    layout::SPACE_LG,
+                    136.0,
+                    layout::SPACE_SM_MD,
+                    layout::SPACE_MD,
+                    layout::SPACE_XS_SM,
+                    76.0,
+                    true,
+                )
+            } else {
+                (
+                    COLUMN_GAP_COMPACT,
+                    layout::SPACE_LG,
+                    123.0,
+                    layout::SPACE_SM,
+                    layout::SPACE_SM,
+                    layout::SPACE_XS,
+                    70.0,
+                    true,
+                )
+            };
+        let column = ((content - 2.0 * gap) / 3.0).max(0.0);
+        let cover_w = if column < 190.0 { 0.0 } else { cover_w };
+        let cover_h = (cover_w / ASPECT).round();
+        let extra = ((rem_size - 16.0).max(0.0) * 3.0).round();
+        let card_h = base_card_h + extra;
+        let inner_h = (card_h - 2.0 * pad - 2.0).max(cover_h);
+        let text_w = column - RAIL_INSET - 2.0 * pad - 2.0 - cover_w - card_gap;
+        return DayLayout {
+            three_day: true,
+            column,
+            gap,
+            fit: if cover_w > 0.0 {
+                CardFit::Beside
+            } else {
+                CardFit::Bare
+            },
+            cover_w,
+            cover_h,
+            pad,
+            card_gap,
+            bottom_gap,
+            compact_button,
+            // Below this the pill leaves a title of a word or two.
+            behind_below: text_w < 170.0 * rem_size / 16.0,
+            group_gap,
+            beside_h: card_h,
+            inner_h,
+            above_h: card_h,
+            bare_h: card_h,
+            time_h,
+            now_h,
+        };
+    }
+
+    let gap = COLUMN_GAP;
+    let n = days as f32;
+    let column = ((content - (n - 1.0) * gap) / n).max(0.0);
+    let cover_w = COVER_W;
+    let cover_h = (cover_w / ASPECT).round();
+    let text = f32::from(ui_size(BESIDE_TEXT_H).to_pixels(px(rem_size)));
+    let fit = if rem_size >= 22.0 && card_fit(column) == CardFit::Beside && column < 260.0 {
+        CardFit::Above
+    } else {
+        card_fit(column)
+    };
+    let card_w = (column - RAIL_INSET).max(0.0);
+    let text_w = match fit {
+        CardFit::Beside => card_w - 2.0 * CARD_PAD - cover_w - layout::SPACE_SM_MD,
+        CardFit::Above | CardFit::Bare => card_w - 2.0 * CARD_PAD,
+    };
+    let behind_below = text_w < 135.0 * rem_size / 16.0;
+    let wrap_extra = if behind_below {
+        (12.0 * rem_size / 16.0).round()
+    } else {
+        0.0
+    };
+    DayLayout {
+        three_day: false,
         column,
         gap,
-        fit: card_fit(column),
+        fit,
         cover_w,
-        group_gap: if wide { 24.0 } else { RAIL_GROUP_GAP },
+        cover_h,
+        pad: CARD_PAD,
+        card_gap: layout::SPACE_SM_MD,
+        bottom_gap: layout::SPACE_XS,
+        compact_button: true,
+        behind_below,
+        group_gap: RAIL_GROUP_GAP,
         beside_h: text.max(cover_h) + 2.0 * CARD_PAD,
-        above_h: cover_h + 6.0 + text + 2.0 * CARD_PAD,
-        bare_h: text + 2.0 * CARD_PAD,
+        inner_h: text.max(cover_h),
+        above_h: cover_h + layout::SPACE_XS_SM + text + wrap_extra + 2.0 * CARD_PAD,
+        bare_h: text + wrap_extra + 2.0 * CARD_PAD,
         time_h,
         now_h,
-        meta_char_w: f32::from(ui_size(META_CHAR_W).to_pixels(px(rem_size))),
-    };
-    // Large text needs the width of the whole card for the episode and its state.
-    if layout.fit == CardFit::Beside && !layout.meta_fits(&["Ep 25"], Some("20"), 0.0) {
-        layout.fit = CardFit::Above;
     }
-    layout
 }
 
 /// What the built days depend on; when it changes they are all built again.
@@ -361,32 +444,41 @@ struct DayRow {
     kind: DayRowKind,
 }
 
-/// Lay out a day's groups and optional "now" line into vertical slots `(rows, total_height)`.
+/// Lay out a day's groups and optional "now" line into `(rows, total_height, now_at_top)`.
+///
+/// When today's "now" line falls before the first time group (or today has no groups), it is
+/// rendered centred in the 32 px gap below the day header (`now_at_top = true`) so the first
+/// time header of today stays level with the other days. Between two groups it is centred with
+/// equal space above and below.
 fn layout_day_rows(
     groups: &[CachedTimeGroup],
     is_today: bool,
     now: i64,
     sizes: DayLayout,
-) -> (Vec<DayRow>, f32) {
+) -> (Vec<DayRow>, f32, bool) {
     let card_h = sizes.card_slot_h();
+    let now_at_top = is_today && groups.first().is_none_or(|g| g.at > now);
     let mut rows = Vec::with_capacity(groups.len() * 3 + 1);
     let mut y = 0.0_f32;
-    let mut now_drawn = !is_today;
+    let mut now_drawn = !is_today || now_at_top;
+    let half_gap = (sizes.group_gap / 2.0).round();
 
     for (gi, group) in groups.iter().enumerate() {
+        let mut after_now = false;
         if !now_drawn && group.at > now {
             if !rows.is_empty() {
-                y += sizes.group_gap;
+                y += half_gap;
             }
             rows.push(DayRow {
                 y,
                 h: sizes.now_h,
                 kind: DayRowKind::NowLine,
             });
-            y += sizes.now_h;
+            y += sizes.now_h + half_gap;
             now_drawn = true;
+            after_now = true;
         }
-        if !rows.is_empty() {
+        if !rows.is_empty() && !after_now {
             y += sizes.group_gap;
         }
         rows.push(DayRow {
@@ -407,7 +499,7 @@ fn layout_day_rows(
     }
     if !now_drawn {
         if !rows.is_empty() {
-            y += sizes.group_gap;
+            y += half_gap;
         }
         rows.push(DayRow {
             y,
@@ -416,7 +508,7 @@ fn layout_day_rows(
         });
         y += sizes.now_h;
     }
-    (rows, y)
+    (rows, y, now_at_top)
 }
 
 /// Indices of `rows` overlapping `[view_top - DAY_OVERDRAW_PX, view_bottom + DAY_OVERDRAW_PX]`.
@@ -636,15 +728,6 @@ fn behind(episode: u32, progress: u32) -> Option<u32> {
     }
 }
 
-/// A card with nothing left to do: a watched episode, or an anime not on the list that aired or
-/// shows in All airing. An aired episode you haven't watched stays bright.
-fn is_quiet(episode: u32, aired: bool, progress: Option<u32>, all: bool) -> bool {
-    match progress {
-        Some(p) => aired && episode <= p,
-        None => aired || all,
-    }
-}
-
 fn local_format(t: i64, format: &str) -> String {
     Local
         .timestamp_opt(t, 0)
@@ -689,42 +772,6 @@ impl<'a> Shown<'a> {
     fn has(&self, row: &Row, past: bool) -> bool {
         let adult_hidden = !self.show_adult && row.anime.is_nsfw();
         status_shown(self.hidden, row.entry.status, past, adult_hidden)
-    }
-}
-
-/// How far the episode of a card is, and what its cover does.
-struct SlotEpisode {
-    of: EpisodeRef,
-    /// `None`: nothing yet, it has to air first.
-    action: Option<EpisodeAction>,
-    /// The ring shows without hovering: it is out and still to be watched, without a file.
-    at_rest: bool,
-    download: Option<EpisodeDownload>,
-    /// It is out, but not in a release that fits: the user has to pick.
-    choose: bool,
-    /// The show is on My list, but its automatic downloads are off.
-    off: bool,
-}
-
-impl SlotEpisode {
-    /// The dot before the episode number: it needs the user.
-    fn dot(&self, theme: &Theme) -> Option<gpui::Hsla> {
-        match self.download {
-            Some(EpisodeDownload::Failed(_)) => Some(theme.danger),
-            _ => self.choose.then_some(theme.warning),
-        }
-    }
-}
-
-fn slot_action(
-    file: bool,
-    download: Option<&EpisodeDownload>,
-    aired: bool,
-) -> Option<EpisodeAction> {
-    match download {
-        _ if file => Some(EpisodeAction::Play),
-        Some(d) => Some(d.action()),
-        None => aired.then_some(EpisodeAction::Download),
     }
 }
 
@@ -779,11 +826,14 @@ pub enum ScheduleEvent {
     OpenDetails(AnimeId),
     /// Open the anime context menu.
     OpenMenu(ContextMenu),
-    /// Open the releases of an episode beside it.
+    /// Open the releases of an episode below its button.
     Releases(EpisodeRef, Bounds<Pixels>),
     /// Empty the global search box and put the caret back in it (the field's x).
     ClearSearchBox,
 }
+
+/// Where the split button of each card was drawn, by anime, episode and last episode.
+type Anchors = HashMap<(AnimeId, u32, Option<u32>), (EpisodeRef, Place)>;
 
 /// The Schedule page as its own view (#299, like Torrents in #126): the days shown, the All
 /// airing rows (AIR-01/02) and the open popovers.
@@ -836,6 +886,11 @@ pub struct SchedulePage {
     /// The days built so far (headers and sorted time groups), and what they were built from.
     days: HashMap<i32, Rc<CachedDay>>,
     days_key: Option<DaysKey>,
+    /// Cached AniZip episode mappings for episode titles, loaded off the UI thread.
+    mappings: HashMap<AnimeId, Option<Arc<AnimeMapping>>>,
+    /// Screen bounds of currently rendered episode split buttons (cleared each render), so
+    /// `ReleaseNotFound` opens the Releases popup at that button only if the card is on screen.
+    anchors: Rc<RefCell<Anchors>>,
     /// Snapshot of `AppState` fields this page depends on, so unrelated notifies skip redraws.
     seen_state: (
         u64,
@@ -907,6 +962,8 @@ impl SchedulePage {
             error: None,
             days: HashMap::new(),
             days_key: None,
+            mappings: HashMap::new(),
+            anchors: Rc::default(),
             seen_state: initial,
         }
     }
@@ -1374,7 +1431,8 @@ impl SchedulePage {
     fn on_press(&mut self, ev: &MouseDownEvent, _: &mut Window, cx: &mut Context<Self>) {
         // A glide of the page wheel would pull against the hand.
         seiton_ui::scroll::stop_glides(cx);
-        let y = -f32::from(self.scroll.offset().y);
+        let y = (-f32::from(self.scroll.offset().y))
+            .clamp(0.0, f32::from(self.scroll.max_offset().y).max(0.0));
         self.strip.press(at(ev.position), y, Instant::now());
         cx.notify();
     }
@@ -1533,6 +1591,10 @@ impl SchedulePage {
                 (day, DayContent::new(built, loaded, !failed && !offline))
             })
             .collect();
+        if !self.strip.is_rushing() {
+            self.load_mappings_for_days(&days, all, cx);
+        }
+        self.anchors.borrow_mut().clear();
         let next = self.next_up(now, cx);
         // All airing reports its own failure, kept with the week it belongs to (#250).
         let error = if all {
@@ -1786,7 +1848,10 @@ impl SchedulePage {
     fn waiting_outside(&self, from: i64, to: i64, cx: &App) -> (bool, bool) {
         let state = self.state.read(cx);
         let failed = state.torrent.failed_episodes();
-        if state.torrent.choices.is_empty() && failed.is_empty() {
+        if state.torrent.choices.is_empty()
+            && state.torrent.no_match.is_empty()
+            && failed.is_empty()
+        {
             return (false, false);
         }
         let my_list = Shown::of(state);
@@ -1794,7 +1859,7 @@ impl SchedulePage {
         for a in state.airing.iter() {
             let key = (a.anime_id, a.episode);
             if (from..to).contains(&a.airing_at)
-                || !(state.torrent.choices.contains(&key) || failed.contains(&key))
+                || !(state.torrent.needs_pick(a.anime_id, a.episode) || failed.contains(&key))
                 || !state
                     .row(a.anime_id)
                     .is_some_and(|r| my_list.has(r, a.airing_at < today))
@@ -2117,11 +2182,11 @@ impl SchedulePage {
         // Down to the bottom of the window, so there is always something to take hold of. It
         // also keeps a shorter day coming into view from pulling the page up under the pointer.
         let scrolled = -f32::from(self.scroll.offset().y);
+        let max_scroll = f32::from(self.scroll.max_offset().y);
         let view = f32::from(self.scroll.bounds().size.height) - self.strip_top.get() - PAGE_BOTTOM;
-        let height = tallest.max((scrolled + view).floor());
-        // At rest the page comes back from below the last card.
-        let last = (tallest - view).max(0.0);
-        if scrolled > last + 1.0 && !self.strip.is_moving() && !self.strip.is_held() {
+        let at_rest = !self.strip.is_moving() && !self.strip.is_held();
+        let (height, back) = strip_height(tallest, view, scrolled, max_scroll, at_rest);
+        if let Some(last) = back {
             seiton_ui::scroll::glide_to(PAGE_SCROLL, &self.scroll, -last, cx);
         }
         let between = !self.strip.is_on(self.strip.day());
@@ -2196,6 +2261,95 @@ impl SchedulePage {
         .inset_0()
     }
 
+    /// Load cached AniZip episode mappings off the UI thread so cards show real episode titles.
+    /// My list shows may fetch if stale; All airing reads the local cache only so scrolling
+    /// through dozens of shows never spams HTTP requests.
+    fn load_mappings_for_days(
+        &mut self,
+        days: &[(i32, DayContent)],
+        all: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let mut missing: Vec<(AnimeId, bool)> = Vec::new();
+        for (_, content) in days {
+            let day = match content {
+                DayContent::Loaded(d) | DayContent::Unknown(d) => d,
+                DayContent::Loading => continue,
+            };
+            for group in day.groups.iter() {
+                for slot in &group.slots {
+                    self.mappings.entry(slot.id).or_insert_with(|| {
+                        missing.push((slot.id, !all || slot.entry.is_some()));
+                        None
+                    });
+                }
+            }
+        }
+        if missing.is_empty() {
+            return;
+        }
+        let sync = self.state.read(cx).services.sync.clone();
+        let task = gpui_tokio::Tokio::spawn(cx, async move {
+            let mut loaded = Vec::with_capacity(missing.len());
+            for (id, may_fetch) in missing {
+                let mapping = if may_fetch {
+                    sync.mapping(id).await.ok().flatten()
+                } else {
+                    sync.cached_mapping(id)
+                };
+                if let Some(m) = mapping {
+                    loaded.push((id, Arc::new(m)));
+                }
+            }
+            loaded
+        });
+        cx.spawn(async move |this, cx| {
+            let Ok(loaded) = task.await else {
+                return;
+            };
+            if loaded.is_empty() {
+                return;
+            }
+            let _ = this.update(cx, |this, cx| {
+                for (id, m) in loaded {
+                    this.mappings.insert(id, Some(m));
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Real episode title from the loaded AniZip mapping, when known (and not a whole-show or
+    /// movie card). Missing titles return `None`, leaving only `"Ep 7"`.
+    fn episode_title(&self, slot: &Slot) -> Option<SharedString> {
+        if slot.last.is_some() || slot.label == "Movie" {
+            return None;
+        }
+        self.mappings
+            .get(&slot.id)?
+            .as_deref()?
+            .episode(slot.episode)?
+            .best_title()
+            .filter(|t| !t.trim().is_empty())
+            .map(|t| SharedString::from(t.to_owned()))
+    }
+
+    /// Anchor for `(id, episode, last)` when its card is currently on screen, so
+    /// `ReleaseNotFound` opens the small Releases popup below that button (or nothing if it
+    /// scrolled off screen).
+    pub(crate) fn visible_episode_anchor(
+        &self,
+        id: AnimeId,
+        episode: u32,
+        last: Option<u32>,
+    ) -> Option<(EpisodeRef, Bounds<Pixels>)> {
+        let anchors = self.anchors.borrow();
+        let (of, place) = anchors.get(&(id, episode, last))?;
+        let at = place.get();
+        in_view(at, self.scroll.bounds()).then(|| (of.clone(), at))
+    }
+
     /// One day: its header and its timeline on a rail, with its height; today carries the accent
     /// and a line at the current time.
     #[allow(clippy::too_many_arguments)]
@@ -2224,13 +2378,15 @@ impl SchedulePage {
         };
         let Some(day) = day else {
             let blocks = 1 + (ix.unsigned_abs() as usize * 5) % 3;
-            let track = rail(theme).children((0..blocks).map(|_| {
-                div()
-                    .h(px(SKELETON_H))
-                    .rounded(px(layout::CONTROL_RADIUS))
-                    .bg(wash(0.05))
-            }));
-            let h = blocks as f32 * (SKELETON_H + RAIL_GROUP_GAP);
+            let track = rail(theme, false)
+                .gap(px(sizes.group_gap))
+                .children((0..blocks).map(|_| {
+                    div()
+                        .h(px(SKELETON_H))
+                        .rounded(px(layout::PANEL_RADIUS))
+                        .bg(wash(wash_level::HOVER))
+                }));
+            let h = blocks as f32 * (SKELETON_H + sizes.group_gap);
             return (
                 column.child(div().flex_none().h(head_h)).child(track),
                 top + h,
@@ -2243,18 +2399,20 @@ impl SchedulePage {
             .flex()
             .flex_row()
             .items_end()
-            .gap(px(6.0))
-            .when(day.end <= now, |el| el.opacity(0.7))
+            .gap(px(layout::SPACE_XS_SM))
+            .when(day.end <= now, |el| el.opacity(0.72))
             .child(
                 div()
                     .text_size(ui_size(layout::TEXT_PAGE_TITLE))
+                    .line_height(ui_size(HEAD_H))
+                    .font_features(tabular())
                     .font_weight(gpui::FontWeight::SEMIBOLD)
                     .when(is_today, |el| el.text_color(theme.accent))
                     .child(day.day_num.clone()),
             )
             .child(
                 div()
-                    .pb(px(2.0))
+                    .pb(px(layout::SPACE_2XS))
                     .text_size(ui_size(layout::TEXT_SMALL))
                     .whitespace_nowrap()
                     .text_color(if is_today {
@@ -2264,11 +2422,20 @@ impl SchedulePage {
                     })
                     .child(day.head_label.clone()),
             );
-        let mut track = rail(theme);
+        let (rows, total_h, now_at_top) = layout_day_rows(&day.groups, is_today, now, sizes);
+        let mut track = rail(theme, now_at_top).when(now_at_top, |el| {
+            el.child(
+                now_line(theme, now, true)
+                    .absolute()
+                    .left_0()
+                    .right_0()
+                    .top(px(-(HEAD_GAP + sizes.now_h) / 2.0)),
+            )
+        });
         let mut height = 0.0;
         if day.groups.is_empty() {
             let line = f32::from(ui_size(20.0).to_pixels(rem));
-            height += line + RAIL_GROUP_GAP;
+            height += line + sizes.group_gap;
             let empty = div()
                 .h(px(line))
                 .flex()
@@ -2281,7 +2448,6 @@ impl SchedulePage {
                 empty.child(icon(Icon::Offline).size(px(14.0)))
             });
         }
-        let (rows, total_h) = layout_day_rows(&day.groups, is_today, now, sizes);
         height += total_h;
         if !rows.is_empty() {
             let theme = theme.clone();
@@ -2291,9 +2457,9 @@ impl SchedulePage {
                 render: Box::new(cx.processor(move |this, kind, window, cx| {
                     match kind {
                         DayRowKind::TimeHeader(gi) => this
-                            .airing_time_header(&theme, now, &day.groups[gi], sizes)
+                            .airing_time_header(&theme, now, &day.groups[gi], all, sizes, cx)
                             .into_any_element(),
-                        DayRowKind::NowLine => now_line(&theme, now).into_any_element(),
+                        DayRowKind::NowLine => now_line(&theme, now, false).into_any_element(),
                         DayRowKind::Card(gi, si) => this
                             .airing_card(
                                 &theme,
@@ -2310,10 +2476,60 @@ impl SchedulePage {
                 built: Vec::new(),
             });
         }
-        (
-            column.child(head).child(track),
-            top + height + 2.0 * CARD_PAD,
-        )
+        let bottom_pad = if sizes.three_day { 0.0 } else { 2.0 * CARD_PAD };
+        (column.child(head).child(track), top + height + bottom_pad)
+    }
+
+    /// Derive the `EpisodeRef` and `CardView` for `slot` from `AppState`.
+    fn slot_card_view(&self, slot: &Slot, now: i64, all: bool, cx: &App) -> (EpisodeRef, CardView) {
+        let state = self.state.read(cx);
+        let id = slot.id;
+        let aired = slot.at <= now;
+        let on_list = slot.entry.is_some();
+        let progress = slot.entry.map(|(p, _)| p);
+        let watched = aired && progress.is_some_and(|p| slot.end() <= p);
+        let my_list = Shown::of(state);
+        let follows = state.row(id).is_some_and(|r| my_list.has(r, false));
+        let library = state.library();
+        let play = slot.play();
+        let file = library.is_some_and(|l| l.episodes(id).contains(&play));
+        let away = library.is_some_and(|l| l.away(id).contains(&play));
+        let resume = file
+            .then(|| state.resume_position(id, play))
+            .flatten()
+            .filter(|p| p.position_secs >= 1.0 && p.fraction() < 0.98)
+            .map(|p| (p.position_secs, p.fraction()));
+        let download = (!file && !away)
+            .then(|| state.episode_download_range(id, slot.episode, slot.end()))
+            .flatten();
+        let needs_pick = !file
+            && !away
+            && !download.as_ref().is_some_and(|d| d.is_download())
+            && state.torrent.needs_pick(id, slot.episode);
+        let off = follows && state.downloads_off(id);
+        let view = card_view(&CardInput {
+            file,
+            away,
+            aired,
+            watched,
+            resume,
+            all,
+            on_list,
+            off,
+            needs_pick,
+            at: slot.at,
+            now,
+            download: download.as_ref(),
+        });
+        let of = EpisodeRef {
+            id,
+            n: slot.episode,
+            last: slot.last,
+            label: slot.label.clone(),
+            aired,
+            follows,
+        };
+        (of, view)
     }
 
     /// The time and countdown header on the rail for one airing group.
@@ -2322,22 +2538,30 @@ impl SchedulePage {
         theme: &Theme,
         now: i64,
         group: &CachedTimeGroup,
+        all: bool,
         sizes: DayLayout,
+        cx: &App,
     ) -> Div {
         let at = group.at;
         let aired = at <= now;
-        let dot = if group.own && !aired {
-            theme.accent
-        } else {
-            theme.text_faint
-        };
+        let dot = group
+            .slots
+            .iter()
+            .map(|slot| self.slot_card_view(slot, now, all, cx).1.rail_dot)
+            .max()
+            .unwrap_or(if group.own && !aired {
+                RailDot::Accent
+            } else {
+                RailDot::Faint
+            });
         div()
             .relative()
+            .h(px(sizes.time_h))
             .flex()
             .flex_row()
             .items_center()
-            .gap(px(8.0))
-            .child(rail_dot(dot))
+            .gap(px(layout::SPACE_SM))
+            .child(rail_dot(dot.color(theme), 5.5))
             .child(
                 div()
                     .text_size(ui_size(layout::TEXT_BODY))
@@ -2349,22 +2573,20 @@ impl SchedulePage {
             )
             // No room beside the time in the narrowest columns.
             .when(!aired && sizes.fit != CardFit::Bare, |el| {
+                let soon = at - now < SOON_SECS;
                 el.child(
                     div()
-                        .text_size(ui_size(layout::TEXT_TINY))
+                        .text_size(ui_size(layout::TEXT_SMALL))
+                        .font_features(tabular())
                         .whitespace_nowrap()
-                        .text_color(if at - now < SOON_SECS {
-                            theme.accent
-                        } else {
-                            theme.text_faint
-                        })
+                        .when(soon, |el| el.font_weight(gpui::FontWeight::MEDIUM))
+                        .text_color(if soon { theme.accent } else { theme.text_faint })
                         .child(relative_airing(at, now)),
                 )
             })
     }
 
-    /// AIR-03/05: cover, title, episode and its state (watched, behind, or on the list when
-    /// every airing anime shows). Shows on the list stand out by a ringed cover in All airing.
+    /// AIR-03/05: 3-day B3 card or 7-day compact card.
     #[allow(clippy::too_many_arguments)]
     fn airing_card(
         &self,
@@ -2376,122 +2598,525 @@ impl SchedulePage {
         window: &Window,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
-        let fit = sizes.fit;
+        let (of, view) = self.slot_card_view(slot, now, all, cx);
+        if sizes.three_day {
+            self.airing_card_b3(theme, now, slot, of, view, all, sizes, window, cx)
+        } else {
+            self.airing_card_week(theme, now, slot, of, view, all, sizes, window, cx)
+        }
+    }
+
+    /// Render the shared split download button for `slot`, recording its bounds in `self.anchors`.
+    #[allow(clippy::too_many_arguments)]
+    fn render_split_button(
+        &self,
+        theme: &Theme,
+        slot: &Slot,
+        of: &EpisodeRef,
+        spec: &ButtonSpec,
+        compact: bool,
+        icon_only: bool,
+        key: &str,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let place = Place::default();
+        self.anchors.borrow_mut().insert(
+            (slot.id, slot.episode, slot.last),
+            (of.clone(), place.clone()),
+        );
+        let label = spec.label.filter(|_| !icon_only).map(SharedString::from);
+        let tooltip = spec.tooltip.or(spec.label.filter(|_| icon_only));
+        let releases = of.has_card(self.state.read(cx));
+        let SplitButtonParts {
+            frame,
+            main,
+            chevron,
+        } = split_button(theme, spec.tone, spec.glyph, label, compact, releases);
+
+        let (id, ep, last) = (slot.id, slot.episode, slot.last);
+        let action = spec.action;
+        let of_pick = of.clone();
+        let place_pick = place.clone();
+        let main = main
+            .id(SharedString::from(format!("{key}-sb-main")))
+            .when_some(tooltip, |el, tip| el.tooltip(text_tooltip(tip)))
+            // Also when disabled: a click on it must not open the anime under it.
+            .on_click(cx.listener(move |this, _, _, cx| {
+                cx.stop_propagation();
+                if this.strip.is_dragging() {
+                    return;
+                }
+                match action {
+                    SplitAction::ClickDownload => {
+                        this.state
+                            .update(cx, |s, cx| s.click_download(id, ep, last, cx));
+                    }
+                    SplitAction::Pick => {
+                        cx.emit(ScheduleEvent::Releases(of_pick.clone(), place_pick.get()));
+                    }
+                    SplitAction::None => {}
+                }
+            }));
+
+        let of_chev = of.clone();
+        let place_chev = place.clone();
+        let chevron = chevron.map(|chevron| {
+            chevron
+                .id(SharedString::from(format!("{key}-sb-chev")))
+                .tooltip(text_tooltip("Releases"))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    cx.stop_propagation();
+                    if this.strip.is_dragging() {
+                        return;
+                    }
+                    cx.emit(ScheduleEvent::Releases(of_chev.clone(), place_chev.get()));
+                }))
+        });
+
+        frame.child(track(&place)).child(main).children(chevron)
+    }
+
+    /// Poster for a Schedule card: plays on disk (ring on it), opens the anime otherwise.
+    #[allow(clippy::too_many_arguments)]
+    fn card_poster(
+        &self,
+        theme: &Theme,
+        slot: &Slot,
+        view: &CardView,
+        all: bool,
+        on_list: bool,
+        width: f32,
+        key: &str,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let height = (width / ASPECT).round();
+        let radius = poster::radius(width);
+        let img_opacity = if view.quiet {
+            0.64
+        } else if view.upcoming_far {
+            0.78
+        } else {
+            1.0
+        };
+        let cover = self
+            .slot_poster(theme, slot, width, cx)
+            .when(img_opacity < 1.0, |p| p.opacity(img_opacity))
+            .when(all && on_list, |p| p.border_2().border_color(theme.accent));
+        let wrap = div()
+            .relative()
+            .flex_none()
+            .w(px(width))
+            .h(px(height))
+            .child(cover);
+
+        if view.poster == PosterMode::OpenAnime {
+            return wrap.into_any_element();
+        }
+
+        let poster_key = SharedString::from(format!("{key}-poster"));
+        let hover = hover_amount(&poster_key, window, cx);
+        let white = grey(255);
+        let ring_size = if width >= 74.0 { 36.0 } else { 30.0 };
+        let glyph_size = if width >= 74.0 { 14.0 } else { 12.0 };
+        let (scrim_alpha, ring_opacity) = match view.poster {
+            PosterMode::PlayVisible => (0.24 + 0.20 * hover, 1.0),
+            PosterMode::PlayHover => (0.44 * hover, hover),
+            PosterMode::OpenAnime => unreachable!(),
+        };
+        let ring = div()
+            .size(px(ring_size))
+            .rounded_full()
+            .border_1()
+            .border_color(blend(white.opacity(0.62), theme.solid, hover))
+            .bg(blend(grey(0).opacity(0.44), theme.solid, hover))
+            .flex()
+            .items_center()
+            .justify_center()
+            .opacity(ring_opacity)
+            .child(icon(Icon::Play).size(px(glyph_size)).text_color(blend(
+                white,
+                theme.on_solid,
+                hover,
+            )));
+
+        let (id, play) = (slot.id, slot.play());
+        wrap.id(poster_key.clone())
+            .cursor_pointer()
+            .on_hover(hover_listener(poster_key, window))
+            .child(
+                clip::layer(radius)
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .bg(grey(0).opacity(scrim_alpha))
+                    .child(ring),
+            )
+            .children(
+                view.resume_bar
+                    .map(|p| foot_bar(theme, width, height, radius, p)),
+            )
+            .on_click(cx.listener(move |this, _, _, cx| {
+                cx.stop_propagation();
+                if this.strip.is_dragging() {
+                    return;
+                }
+                this.state.update(cx, |s, cx| s.play_episode(id, play, cx));
+            }))
+            .into_any_element()
+    }
+
+    /// Design B3 card (3-day view): fixed height, poster left, title + "Ep · name" top,
+    /// reserved download bar slot + status / split button pinned to the poster's bottom edge.
+    #[allow(clippy::too_many_arguments)]
+    fn airing_card_b3(
+        &self,
+        theme: &Theme,
+        now: i64,
+        slot: &Slot,
+        of: EpisodeRef,
+        view: CardView,
+        all: bool,
+        sizes: DayLayout,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
         let aired = slot.at <= now;
         let on_list = slot.entry.is_some();
-        let progress = slot.entry.map(|(progress, _)| progress);
-        let quiet = is_quiet(slot.end(), aired, progress, all);
-        let episode = self.slot_episode(slot, aired, cx);
-        let place = Place::default();
-        let group = SharedString::from(format!("air-{}-{}", slot.id.0, slot.episode));
-        let dot = episode.dot(theme);
-        // What stands on the line apart from text.
-        let mut icons: f32 = [(dot.is_some(), META_DOT), (episode.off, META_ICON)]
-            .into_iter()
-            .filter_map(|(shown, w)| shown.then_some(w + META_GAP))
-            .sum();
-        let number = progress
+        let progress = slot.entry.map(|(p, _)| p);
+        let key = format!("air-{}-{}", slot.id.0, slot.episode);
+        let behind_count = progress
             .filter(|_| aired && slot.last.is_none())
-            .and_then(|p| behind(slot.episode, p))
-            .map(|n| n.to_string());
-        // Without room for the button the context menu has the releases.
-        let button = icons + META_BUTTON + META_GAP;
-        let has_button = episode.of.has_card(self.state.read(cx))
-            && sizes.meta_fits(&[&slot.label], number.as_deref(), button);
-        if has_button {
-            icons = button;
-        }
-        let mut meta = div()
+            .and_then(|p| behind(slot.episode, p));
+        let behind_pill = behind_count.map(|n| {
+            div()
+                .flex_none()
+                .h(px(16.0))
+                .px(px(layout::SPACE_XS_SM))
+                .rounded_full()
+                .bg(theme.accent_strong)
+                .text_color(theme.on_accent)
+                .text_size(ui_size(layout::TEXT_TINY))
+                .font_weight(gpui::FontWeight::SEMIBOLD)
+                .font_features(tabular())
+                .whitespace_nowrap()
+                .flex()
+                .items_center()
+                .child(format!("{n} behind"))
+        });
+        let (pill_beside, pill_below) = if sizes.behind_below {
+            (None, behind_pill)
+        } else {
+            (behind_pill, None)
+        };
+        // Next to the pill on a narrow card there is no room for more than the number.
+        let crowded = pill_below.is_some();
+        let ep_title = self.episode_title(slot).filter(|_| !crowded);
+
+        let mut ep_row = div()
+            .h(px(18.0))
+            .flex_none()
             .flex()
             .flex_row()
             .items_center()
-            .gap(px(META_GAP))
-            // One line: the card has no room for a second.
+            .gap(px(layout::SPACE_XS_SM))
+            .text_size(ui_size(layout::TEXT_SMALL))
             .whitespace_nowrap()
-            .text_size(ui_size(layout::TEXT_TINY))
-            .text_color(theme.text_faint)
-            .children(dot.map(|color| {
+            .overflow_hidden()
+            .child(
                 div()
                     .flex_none()
-                    .size(px(META_DOT))
-                    .rounded_full()
-                    .bg(color)
-            }))
-            .child(div().flex_none().child(slot.label.clone()));
-        if episode.off {
-            meta = meta.child(
-                icon(Icon::DownloadOff)
-                    .flex_none()
-                    .size(px(META_ICON))
-                    .text_color(theme.text_faint),
+                    .font_weight(gpui::FontWeight::MEDIUM)
+                    .font_features(tabular())
+                    .text_color(theme.text_muted)
+                    .child(slot.label.clone()),
             );
+        if all && on_list && !crowded {
+            ep_row = ep_row
+                .child(
+                    div()
+                        .flex_none()
+                        .text_color(theme.text_faint)
+                        .child("\u{b7}"),
+                )
+                .child(
+                    div()
+                        .flex_none()
+                        .font_weight(gpui::FontWeight::MEDIUM)
+                        .text_color(theme.accent)
+                        .child("In list"),
+                );
         }
-        // Without room for it the ring around the cover says it.
-        let mut texts = vec![slot.label.as_ref()];
-        if all && on_list && sizes.meta_fits(&[&slot.label, "In list"], number.as_deref(), icons) {
-            texts.push("In list");
+        if let Some(name) = ep_title {
+            ep_row = ep_row
+                .child(
+                    div()
+                        .flex_none()
+                        .text_color(theme.text_faint)
+                        .child("\u{b7}"),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .text_color(theme.text_faint)
+                        .child(name),
+                );
+        }
+        if let Some(pill) = pill_below {
+            ep_row = ep_row.child(div().flex_1()).child(pill);
+        }
+
+        // Top of the capitals sits level with the poster's top edge (trim half-leading above
+        // the 14px cap height in an 18px line box).
+        let title_row = div()
+            .flex()
+            .flex_row()
+            .items_start()
+            .justify_between()
+            .gap(px(layout::SPACE_SM))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .mt(px(-3.0))
+                    .text_size(ui_size(layout::TEXT_FIELD))
+                    .line_height(ui_size(18.0))
+                    .line_clamp(2)
+                    .text_ellipsis()
+                    .text_color(if view.quiet {
+                        theme.text_muted
+                    } else {
+                        theme.text
+                    })
+                    .when(!view.quiet, |el| el.font_weight(gpui::FontWeight::MEDIUM))
+                    .child(slot.title.clone()),
+            )
+            .children(pill_beside);
+
+        let head_block = div()
+            .flex_1()
+            .min_h_0()
+            .flex()
+            .flex_col()
+            .gap(px(layout::SPACE_XS))
+            .child(title_row)
+            .child(ep_row);
+
+        let dl_row = render_dl_row(
+            theme,
+            ElementId::Name(SharedString::from(format!("{key}-dl"))),
+            view.dl,
+        );
+
+        // A narrow card has no room for words beside a written button, or for speed and time.
+        let narrow = sizes.behind_below;
+        let status = view.status.clone().map(|mut line| {
+            if narrow && let Some(text) = &line.text {
+                let last = text.rsplit(" \u{b7} ").next().unwrap_or(text);
+                line.text = Some(SharedString::from(last.to_owned()));
+            }
+            line
+        });
+        let icon_only = narrow && status.as_ref().is_some_and(|line| line.text.is_some());
+
+        let foot_row = div()
+            .h(ui_size(layout::CONTROL_H))
+            .flex_none()
+            .flex()
+            .flex_row()
+            .items_center()
+            .justify_between()
+            .gap(px(layout::SPACE_SM))
+            .child(render_status(
+                theme,
+                ElementId::Name(SharedString::from(format!("{key}-spin"))),
+                status.as_ref(),
+            ))
+            .children(view.button.as_ref().map(|spec| {
+                self.render_split_button(
+                    theme,
+                    slot,
+                    &of,
+                    spec,
+                    sizes.compact_button,
+                    icon_only,
+                    &key,
+                    cx,
+                )
+            }));
+
+        let bottom_block = div()
+            .flex_none()
+            .flex()
+            .flex_col()
+            .gap(px(sizes.bottom_gap))
+            .child(dl_row)
+            .child(foot_row);
+
+        let right = div()
+            .flex_1()
+            .min_w_0()
+            .h(px(sizes.inner_h))
+            .flex()
+            .flex_col()
+            .justify_between()
+            .child(head_block)
+            .child(bottom_block);
+
+        let (card_bg, card_border) = if view.quiet {
+            (
+                wash(wash_level::SUBTLE).opacity(0.6),
+                theme.border.opacity(0.75),
+            )
+        } else {
+            (wash(wash_level::SUBTLE), theme.border)
+        };
+        let hover_border = theme.border_strong;
+
+        let card = div()
+            .id(ElementId::NamedInteger(
+                "air-card".into(),
+                (u64::from(slot.id.0) << 20) | u64::from(slot.episode),
+            ))
+            .w(px(sizes.card_w()))
+            .h(px(sizes.card_h()))
+            .p(px(sizes.pad))
+            .rounded(px(layout::PANEL_RADIUS))
+            .border_1()
+            .border_color(card_border)
+            .bg(card_bg)
+            .hover(move |s| s.bg(wash(wash_level::HOVER)).border_color(hover_border))
+            .flex()
+            .flex_row()
+            .items_stretch()
+            .gap(px(sizes.card_gap))
+            .when(sizes.cover_w > 0.0, |el| {
+                el.child(self.card_poster(
+                    theme,
+                    slot,
+                    &view,
+                    all,
+                    on_list,
+                    sizes.cover_w,
+                    &key,
+                    window,
+                    cx,
+                ))
+            })
+            .child(right);
+        opens(card, of, self.preview_fn(slot.id, cx), cx)
+    }
+
+    /// Seven-day compact card: keeps its compact layout with the same words, icons and colours
+    /// as Design B3, and no download button on disk or disconnected drives.
+    #[allow(clippy::too_many_arguments)]
+    fn airing_card_week(
+        &self,
+        theme: &Theme,
+        now: i64,
+        slot: &Slot,
+        of: EpisodeRef,
+        view: CardView,
+        all: bool,
+        sizes: DayLayout,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let fit = sizes.fit;
+        let aired = slot.at <= now;
+        let on_list = slot.entry.is_some();
+        let progress = slot.entry.map(|(p, _)| p);
+        let key = format!("air7-{}-{}", slot.id.0, slot.episode);
+        let behind_count = progress
+            .filter(|_| aired && slot.last.is_none())
+            .and_then(|p| behind(slot.episode, p));
+
+        let mut meta = div()
+            .flex()
+            .flex_row()
+            .flex_wrap()
+            .items_center()
+            .gap_x(px(layout::SPACE_XS_SM))
+            .gap_y(px(layout::SPACE_2XS))
+            .text_size(ui_size(layout::TEXT_SMALL))
+            .text_color(theme.text_muted)
+            .child(
+                div()
+                    .flex_none()
+                    .whitespace_nowrap()
+                    .font_features(tabular())
+                    .child(slot.label.clone()),
+            );
+        if all && on_list && fit != CardFit::Bare {
             meta = meta.child(
                 div()
                     .flex_none()
+                    .whitespace_nowrap()
                     .text_color(theme.accent)
                     .font_weight(gpui::FontWeight::MEDIUM)
                     .child("In list"),
             );
         }
-        if let Some(number) = number {
-            let full = format!("{number} behind");
-            // Else the number alone; the hover preview has the progress.
-            let fits = sizes.meta_fits(&texts, Some(&full), icons);
+        if let Some(n) = behind_count {
             meta = meta.child(
                 div()
                     .flex_none()
-                    .px(px(META_GAP))
+                    .px(px(layout::SPACE_XS_SM))
                     .rounded_full()
                     .bg(theme.accent_strong)
                     .text_color(theme.on_accent)
                     .font_weight(gpui::FontWeight::SEMIBOLD)
-                    .child(if fits { full } else { number }),
-            );
-        } else if aired && progress.is_some_and(|p| slot.end() <= p) {
-            meta = meta.child(
-                icon(Icon::Check)
-                    .flex_none()
-                    .size(px(META_ICON))
-                    .text_color(theme.text_faint),
+                    .font_features(tabular())
+                    .whitespace_nowrap()
+                    .child(format!("{n} behind")),
             );
         }
-        if has_button {
-            let (of, place) = (episode.of.clone(), place.clone());
-            meta = meta.child(
-                releases_button(theme, SharedString::from(format!("{group}-releases")))
-                    .flex_none()
-                    .size(px(META_BUTTON))
-                    .opacity(0.0)
-                    .group_hover(group.clone(), |s| s.opacity(1.0))
-                    .on_click(cx.listener(move |_, _, _, cx| {
-                        cx.stop_propagation();
-                        cx.emit(ScheduleEvent::Releases(of.clone(), place.get()));
-                    })),
+
+        let status_row = div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .justify_between()
+            .gap(px(layout::SPACE_XS))
+            .child(render_status(
+                theme,
+                ElementId::Name(SharedString::from(format!("{key}-spin"))),
+                view.status.as_ref(),
+            ))
+            .children(
+                view.button
+                    .as_ref()
+                    .filter(|_| fit == CardFit::Beside)
+                    .map(|spec| {
+                        self.render_split_button(theme, slot, &of, spec, true, true, &key, cx)
+                    }),
             );
-        }
+
         let body = div()
             .flex_1()
-            .min_w(px(0.0))
+            .min_w_0()
             .flex()
             .flex_col()
-            .gap(px(2.0))
+            .gap(px(layout::SPACE_2XS))
             .child(
                 div()
                     .text_size(ui_size(layout::TEXT_BODY))
                     .line_height(ui_size(17.0))
-                    .line_clamp(3)
+                    .line_clamp(2)
                     .text_ellipsis()
-                    .text_color(if quiet { theme.text_muted } else { theme.text })
-                    .when(!quiet, |el| el.font_weight(gpui::FontWeight::MEDIUM))
-                    // Not `cut_text`: the card's hover preview starts with the whole title.
+                    .text_color(if view.quiet {
+                        theme.text_muted
+                    } else {
+                        theme.text
+                    })
+                    .when(!view.quiet, |el| el.font_weight(gpui::FontWeight::MEDIUM))
                     .child(slot.title.clone()),
             )
-            .child(meta);
+            .child(meta)
+            .child(status_row);
+
         let card = div()
             .id(ElementId::NamedInteger(
                 "air-card".into(),
@@ -2499,142 +3124,32 @@ impl SchedulePage {
             ))
             .flex()
             .when(fit == CardFit::Beside, |el| {
-                el.flex_row().items_start().gap(px(sizes.cover_gap()))
+                el.flex_row().items_start().gap(px(sizes.card_gap))
             })
-            .when(fit != CardFit::Beside, |el| el.flex_col().gap(px(6.0)))
+            .when(fit != CardFit::Beside, |el| {
+                el.flex_col().gap(px(layout::SPACE_XS_SM))
+            })
             .w(px(sizes.card_w()))
             .h(px(sizes.card_h()))
             .overflow_hidden()
             .p(px(CARD_PAD))
             .rounded(px(layout::CONTROL_RADIUS))
-            .hover(|s| s.bg(wash(0.06)))
-            .group(group.clone())
-            .when(fit == CardFit::Bare, |el| {
-                el.relative().child(track(&place))
-            })
+            .hover(|s| s.bg(wash(wash_level::HOVER)))
             .when(fit != CardFit::Bare, |el| {
-                let cover = self
-                    .slot_poster(theme, slot, sizes.cover_w, cx)
-                    .when(aired && quiet, |p| p.opacity(0.65))
-                    .when(all && on_list, |p| p.border_2().border_color(theme.accent));
-                el.child(self.slot_cover(
+                el.child(self.card_poster(
                     theme,
-                    cover,
                     slot,
-                    &episode,
+                    &view,
+                    all,
+                    on_list,
                     sizes.cover_w,
-                    group,
-                    &place,
+                    &key,
                     window,
                     cx,
                 ))
             })
             .child(body);
-        opens(card, episode.of, self.preview_fn(slot.id, cx), cx)
-    }
-
-    /// How far the episode of a card is.
-    fn slot_episode(&self, slot: &Slot, aired: bool, cx: &App) -> SlotEpisode {
-        let state = self.state.read(cx);
-        let id = slot.id;
-        let my_list = Shown::of(state);
-        let follows = state.row(id).is_some_and(|r| my_list.has(r, false));
-        let library = state.library();
-        let file = library.is_some_and(|l| l.episodes(id).contains(&slot.play()));
-        let away = library.is_some_and(|l| l.away(id).contains(&slot.play()));
-        let download = (!file)
-            .then(|| state.episode_download(id, slot.episode))
-            .flatten();
-        let choose =
-            !file && download.is_none() && state.torrent.choices.contains(&(id, slot.episode));
-        let to_watch = slot
-            .entry
-            .is_some_and(|(progress, _)| progress < slot.end());
-        SlotEpisode {
-            action: slot_action(file, download.as_ref(), aired),
-            at_rest: !file && !away && aired && to_watch,
-            download,
-            choose,
-            off: follows && state.downloads_off(id),
-            of: EpisodeRef {
-                id,
-                n: slot.episode,
-                last: slot.last,
-                label: slot.label.clone(),
-                aired,
-                follows,
-            },
-        }
-    }
-
-    /// The cover with what a click on it does: play, download, pause or go on (#438). The cover
-    /// of an episode still to come belongs to the card.
-    #[allow(clippy::too_many_arguments)]
-    fn slot_cover(
-        &self,
-        theme: &Theme,
-        cover: Div,
-        slot: &Slot,
-        episode: &SlotEpisode,
-        width: f32,
-        key: SharedString,
-        place: &Place,
-        window: &Window,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let cover = div()
-            .relative()
-            .flex_none()
-            .w(px(width))
-            .child(cover)
-            .child(track(place));
-        let Some(action) = episode.action else {
-            return cover.into_any_element();
-        };
-        let key = SharedString::from(format!("{key}-cover"));
-        let hover = hover_amount(&key, window, cx);
-        let radius = poster::radius(width);
-        let rest = action.dims() || episode.at_rest;
-        let dim = if rest { 0.5 } else { 0.5 * hover };
-        let size = if width > COVER_W { 40.0 } else { 34.0 };
-        let ring = action_ring(theme, key.clone(), action, size, hover);
-        let ring_shown = if rest && action != EpisodeAction::Pause {
-            1.0
-        } else {
-            hover
-        };
-        let bar = episode.download.as_ref().and_then(|d| d.progress());
-        let (id, n, last, play) = (slot.id, slot.episode, slot.last, slot.play());
-        let choose = episode.choose.then(|| (episode.of.clone(), place.clone()));
-        cover
-            .id(key.clone())
-            .cursor_pointer()
-            .on_hover(hover_listener(key, window))
-            .child(
-                clip::layer(radius)
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .bg(grey(0).opacity(dim))
-                    .children(ring.map(|r| r.opacity(ring_shown))),
-            )
-            .children(bar.map(|p| foot_bar(theme, width, width / ASPECT, radius, p)))
-            .on_click(cx.listener(move |this, _, _, cx| {
-                // Not the card under it, which opens the anime.
-                cx.stop_propagation();
-                if let Some((of, place)) = &choose {
-                    cx.emit(ScheduleEvent::Releases(of.clone(), place.get()));
-                    return;
-                }
-                this.state.update(cx, |s, cx| {
-                    if action == EpisodeAction::Play {
-                        s.play_episode(id, play, cx);
-                    } else {
-                        s.click_download(id, n, last, cx);
-                    }
-                });
-            }))
-            .into_any_element()
+        opens(card, of, self.preview_fn(slot.id, cx), cx)
     }
 }
 
@@ -2707,12 +3222,33 @@ impl Shell {
             .into_any_element()
     }
 
-    /// An arrow key: the Schedule moves its days, the other pages the focused anime.
+    /// Whether a shell-level menu, dialog, popover or drawer is open over the page.
+    fn has_overlay_open(&self, cx: &App) -> bool {
+        self.menu.is_some()
+            || self.releases.is_some()
+            || self.confirm.is_some()
+            || self.palette.is_some()
+            || self.setup.open
+            || self.select_open.is_some()
+            || self.dates.is_open()
+            || self.pages.list.batch.is_some()
+            || self.pages.browser.matching.is_some()
+            || self.torrents.read(cx).is_find_open()
+    }
+
+    /// An arrow key: the Schedule moves its days, the anime page flips episode pages on Left
+    /// and Right, and the other pages move the focused anime.
     pub(crate) fn arrow_key(&mut self, step: Step, cx: &mut Context<Self>) {
-        if self.state.read(cx).page() == crate::nav::Page::Schedule {
-            self.schedule.update(cx, |p, cx| p.key(step, cx));
-        } else {
-            self.step_focus(step, false, cx);
+        if self.has_overlay_open(cx) {
+            return;
+        }
+        match self.state.read(cx).page() {
+            crate::nav::Page::Schedule => self.schedule.update(cx, |p, cx| p.key(step, cx)),
+            crate::nav::Page::Anime(_) if matches!(step, Step::Left | Step::Right) => {
+                self.anime.update(cx, |p, cx| p.episode_key(step, cx));
+            }
+            crate::nav::Page::NowPlaying => self.now_playing.update(cx, |p, cx| p.key(step, cx)),
+            _ => self.step_focus(step, false, cx),
         }
     }
 
@@ -2735,48 +3271,86 @@ impl Shell {
     }
 }
 
-/// A day's timeline: the vertical line its times hang on.
-fn rail(theme: &Theme) -> Div {
-    div()
-        .flex()
-        .flex_col()
-        .gap(px(18.0))
-        .pl(px(RAIL_INSET))
-        .border_l_1()
-        .border_color(theme.border_strong)
+/// A day's timeline: the 1 px vertical rail line centred behind the 7 px dots.
+fn rail(theme: &Theme, now_at_top: bool) -> Div {
+    let top = if now_at_top { -20.0 } else { 5.0 };
+    div().relative().flex().flex_col().pl(px(RAIL_INSET)).child(
+        div()
+            .absolute()
+            .left(px(3.0))
+            .top(px(top))
+            .bottom_0()
+            .w(px(1.0))
+            .bg(theme.border_strong),
+    )
 }
 
-/// The dot on the rail for the row it sits in (which must be `relative`).
-fn rail_dot(color: gpui::Hsla) -> Div {
+/// The 7 px dot on the rail for the row it sits in (which must be `relative`).
+/// Positioned so its center (3.5 px) lands squarely on the 1 px vertical rail at `left: 3 px`.
+fn rail_dot(color: gpui::Hsla, top: f32) -> Div {
     div()
         .absolute()
-        .left(px(-(RAIL_INSET + 4.0)))
-        .top(px(6.0))
+        .left(px(-RAIL_INSET))
+        .top(px(top))
         .size(px(7.0))
         .rounded_full()
         .bg(color)
 }
 
 /// The current time on today's rail, between what aired and what is coming.
-fn now_line(theme: &Theme, now: i64) -> Div {
+/// When `at_top` is true, it spans from the rail's left edge (`pl = RAIL_INSET`) so its dot sits
+/// at `left: 0`.
+fn now_line(theme: &Theme, now: i64, at_top: bool) -> Div {
+    let dot = div()
+        .absolute()
+        .left(px(if at_top { 0.0 } else { -RAIL_INSET }))
+        .top(px(4.5))
+        .size(px(7.0))
+        .rounded_full()
+        .bg(theme.accent);
     div()
         .relative()
+        .h(px(16.0))
+        .when(at_top, |el| el.pl(px(RAIL_INSET)))
         .flex()
         .flex_row()
         .items_center()
-        .gap(px(6.0))
-        .text_size(ui_size(layout::TEXT_TINY))
+        .gap(px(layout::SPACE_SM))
+        .text_size(ui_size(layout::TEXT_SMALL))
         .font_features(tabular())
         .font_weight(gpui::FontWeight::SEMIBOLD)
         .text_color(theme.accent)
-        .child(rail_dot(theme.accent))
+        .child(dot)
         .child(local_format(now, "%H:%M"))
-        .child(div().flex_1().h(px(1.5)).rounded_full().bg(theme.accent))
+        .child(div().flex_1().h(px(1.0)).bg(theme.accent))
 }
 
 /// A pointer position for [`Strip`].
 fn at(p: gpui::Point<Pixels>) -> (f32, f32) {
     (f32::from(p.x), f32::from(p.y))
+}
+
+/// Height of the day strip, and the scroll target when the page should glide back up to the
+/// last card. Only scroll room that existed in the previous layout (`max_scroll`) is kept, so a
+/// wheel notch or touchpad delta past the end cannot grow the strip.
+fn strip_height(
+    tallest: f32,
+    view: f32,
+    raw_scrolled: f32,
+    max_scroll: f32,
+    at_rest: bool,
+) -> (f32, Option<f32>) {
+    let view = view.max(0.0);
+    let scrolled = raw_scrolled.clamp(0.0, max_scroll.max(0.0));
+    let keep = if scrolled > 0.0 {
+        scrolled + view
+    } else {
+        view.floor()
+    };
+    let height = tallest.max(keep);
+    let last = (tallest - view).max(0.0);
+    let back = (at_rest && scrolled > last + 1.0).then_some(last);
+    (height, back)
 }
 
 /// The airings in `[from, to)` of a schedule sorted by time: one slice, no scan.
@@ -2793,11 +3367,11 @@ fn airing_between(
 #[cfg(test)]
 mod tests {
     use super::{
-        ALL_DAYS, COLUMN_GAP, COLUMN_GAP_WIDE, CachedDay, CachedTimeGroup, CardFit, DayContent,
-        DayRowKind, LIST_DAYS, Slot, airing_anime, airing_between, all_airing_due, behind,
-        card_fit, day_layout, day_offset, day_start, days_title, drawn_days, is_quiet,
-        join_whole_shows, layout_day_rows, local_date, local_midnight, relative_airing,
-        slot_action, status_shown, visible_day_rows, week_of,
+        ALL_DAYS, COLUMN_GAP, COLUMN_GAP_NARROW, COLUMN_GAP_WIDE, CachedDay, CachedTimeGroup,
+        CardFit, DayContent, DayRowKind, LIST_DAYS, Slot, airing_anime, airing_between,
+        all_airing_due, behind, card_fit, day_layout, day_offset, day_start, days_title,
+        drawn_days, join_whole_shows, layout_day_rows, local_date, local_midnight, relative_airing,
+        status_shown, strip_height, visible_day_rows, week_of,
     };
 
     use std::rc::Rc;
@@ -2844,13 +3418,19 @@ mod tests {
                 }],
             })
             .collect();
-        let (rows, total_h) = layout_day_rows(&groups, true, 5000, sizes);
+        let (rows, total_h, now_at_top) = layout_day_rows(&groups, true, 5000, sizes);
+        assert!(!now_at_top);
         assert!(total_h > 1800.0);
         assert!(rows.iter().any(|r| r.kind == DayRowKind::NowLine));
         let top_slice = visible_day_rows(&rows, 100.0, 0.0, 700.0);
         assert!(top_slice.start == 0 && top_slice.end < rows.len());
         let off_bottom = visible_day_rows(&rows, 2000.0, 0.0, 700.0);
         assert!(off_bottom.is_empty());
+
+        // When now is before the first episode of today, the now line sits in the 32 px top gap.
+        let (rows_top, _, top_flag) = layout_day_rows(&groups, true, 500, sizes);
+        assert!(top_flag);
+        assert!(!rows_top.iter().any(|r| r.kind == DayRowKind::NowLine));
     }
     use chrono::Datelike as _;
     use seiton_core::FuzzyDate;
@@ -2954,43 +3534,45 @@ mod tests {
     }
 
     #[test]
-    fn day_sizes_fit_the_content_and_follow_the_text_size() {
+    fn day_sizes_fit_the_content_and_follow_b3_steps() {
         let week = day_layout(1600.0, 16.0, 7);
         assert_eq!(7.0 * week.column + 6.0 * COLUMN_GAP, 1600.0);
         assert_eq!(week.fit, CardFit::Beside);
-        // The cover decides at the default size, the text at a large one.
         assert_eq!(week.beside_h, 104.0);
         assert_eq!(day_layout(1600.0, 24.0, 7).beside_h, 135.5);
         assert_eq!(day_layout(0.0, 16.0, 7).column, 0.0);
-        let three = day_layout(1024.0, 16.0, 3);
-        assert_eq!(3.0 * three.column + 2.0 * COLUMN_GAP_WIDE, 1024.0);
-        assert!(three.cover_w > week.cover_w);
-        assert!(day_layout(760.0, 16.0, 3).cover_w < three.cover_w);
-    }
+        // At 1320px window width (~1004px content), 7-day cards wrap "N behind" below "Ep N".
+        let week_mid = day_layout(1004.0, 16.0, 7);
+        assert_eq!(week_mid.fit, CardFit::Above);
+        assert!(week_mid.behind_below);
+        assert!(week_mid.above_h > day_layout(1300.0, 16.0, 7).above_h);
 
-    /// A card has one line for the episode and its state: a second one would be cut in half.
-    #[test]
-    fn a_cards_state_fits_on_its_line() {
-        // The column widths of a week at a few window widths, with the sidebar narrow and wide.
-        for content in [700.0, 860.0, 1003.0, 1052.0, 1320.0, 1600.0, 2200.0] {
-            for rem in [16.0, 24.0] {
-                let sizes = day_layout(content, rem, 7);
-                if sizes.fit != CardFit::Bare {
-                    assert!(
-                        sizes.meta_fits(&["Ep 25"], Some("20"), 0.0),
-                        "{content} {rem}"
-                    );
-                }
-            }
-        }
-        let full =
-            |content| day_layout(content, 16.0, 7).meta_fits(&["Ep 25"], Some("20 behind"), 0.0);
-        assert_eq!(day_layout(1003.0, 16.0, 7).fit, CardFit::Above);
-        assert!(!full(1003.0), "only the number");
-        assert_eq!(day_layout(1320.0, 16.0, 7).fit, CardFit::Beside);
-        assert!(!full(1320.0));
-        assert!(full(1650.0));
-        assert!(day_layout(1003.0, 16.0, 3).meta_fits(&["Ep 25"], Some("20 behind"), 0.0));
+        // B3 3-day steps: wide (2000px) -> 146 px card, 80x120 poster;
+        // 1320px -> 136 px card, 76x114 poster; compact (900px) -> 123 px card, 70x105 poster.
+        let wide = day_layout(1680.0, 16.0, 3);
+        assert_eq!(3.0 * wide.column + 2.0 * COLUMN_GAP_WIDE, 1680.0);
+        assert_eq!(
+            (wide.beside_h, wide.cover_w, wide.cover_h),
+            (146.0, 80.0, 120.0)
+        );
+        assert!(!wide.compact_button);
+
+        let mid = day_layout(1004.0, 16.0, 3);
+        assert_eq!(3.0 * mid.column + 2.0 * COLUMN_GAP_NARROW, 1004.0);
+        assert_eq!(
+            (mid.beside_h, mid.cover_w, mid.cover_h),
+            (136.0, 76.0, 114.0)
+        );
+        assert!(mid.compact_button);
+
+        let small = day_layout(768.0, 16.0, 3);
+        assert_eq!(
+            (small.beside_h, small.cover_w, small.cover_h),
+            (123.0, 70.0, 105.0)
+        );
+        assert!(small.compact_button);
+        // Only there is the title too narrow to share its line with "N behind".
+        assert!(small.behind_below && !mid.behind_below && !wide.behind_below);
     }
 
     #[test]
@@ -3000,16 +3582,6 @@ mod tests {
         assert_eq!(card_fit(144.0), CardFit::Above);
         assert_eq!(card_fit(110.0), CardFit::Above);
         assert_eq!(card_fit(96.0), CardFit::Bare);
-    }
-
-    #[test]
-    fn only_watched_or_unlisted_episodes_are_quiet() {
-        assert!(is_quiet(5, true, Some(5), false));
-        assert!(!is_quiet(6, true, Some(5), false));
-        assert!(!is_quiet(6, true, Some(5), true));
-        assert!(!is_quiet(6, false, Some(5), true));
-        assert!(is_quiet(6, true, None, true));
-        assert!(is_quiet(6, false, None, true));
     }
 
     #[test]
@@ -3062,19 +3634,28 @@ mod tests {
     }
 
     #[test]
-    fn a_cover_plays_downloads_or_waits() {
-        use super::{EpisodeAction, EpisodeDownload};
-        assert_eq!(slot_action(false, None, false), None);
+    fn strip_height_never_grows_past_last_layout_and_returns_at_rest() {
+        // Fits the window and a wheel notch pushes the unclamped offset down: no growth.
+        assert_eq!(strip_height(300.0, 700.6, 0.0, 0.0, true), (700.0, None));
+        assert_eq!(strip_height(300.0, 700.6, 60.0, 0.0, true), (700.0, None));
+        // Touchpad overscroll past the end of a page that does scroll: no growth.
         assert_eq!(
-            slot_action(false, None, true),
-            Some(EpisodeAction::Download)
+            strip_height(1500.0, 700.0, 840.0, 800.0, true),
+            (1500.0, None)
         );
-        assert_eq!(slot_action(true, None, true), Some(EpisodeAction::Play));
-        // Also of an episode that was out before its air time.
-        let failed = EpisodeDownload::Failed(1);
+        // Scrolled down on a tall day while a shorter day slides in: holds height without jumping.
         assert_eq!(
-            slot_action(false, Some(&failed), false),
-            Some(EpisodeAction::Retry)
+            strip_height(400.0, 700.6, 500.0, 800.0, false),
+            (1200.6, None)
+        );
+        // At rest on that shorter day: glides back to the last card (top when it fits, or its end).
+        assert_eq!(
+            strip_height(400.0, 700.6, 500.0, 500.0, true),
+            (1200.6, Some(0.0))
+        );
+        assert_eq!(
+            strip_height(900.0, 700.0, 500.0, 500.0, true),
+            (1200.0, Some(200.0))
         );
     }
 

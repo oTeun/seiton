@@ -16,7 +16,7 @@ use crate::settings::{ClientKind, ClientSecrets, TorrentSettings};
 use seiton_core::TitleLanguage;
 use seiton_store::Store;
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -29,6 +29,8 @@ mod hints;
 mod search;
 mod sources;
 mod views;
+
+pub use search::{INSPECT_CONCURRENCY, INSPECT_PAUSE, InspectOutcome};
 
 // ---- clock --------------------------------------------------------------------------------
 
@@ -72,6 +74,26 @@ impl Clock for TokioClock {
 
 // ---- events -------------------------------------------------------------------------------
 
+/// Files that the built-in client just finished downloading and verified as videos.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CompletedFiles {
+    pub hash: String,
+    pub media_id: Option<MediaId>,
+    pub files: Vec<PathBuf>,
+}
+
+/// Outcome of a user-initiated download request (Releases card or Find torrents).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum DownloadResult {
+    /// One or more downloads were added (or an on-hold release was started).
+    Queued(usize),
+    /// Already downloading/waiting; nothing changed.
+    AlreadyActive,
+    /// Would replace existing unfinished download(s), but the caller did not allow replacement
+    /// (e.g. a download started between opening the list and clicking "Download").
+    NeedsConfirmReplace,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum TorrentEvent {
     /// Show an OS notification (`seiton_platform::shell::notify`).
@@ -86,17 +108,20 @@ pub enum TorrentEvent {
         add_to_list: Option<MediaId>,
     },
     SettingsChanged,
-    /// What downloads by itself changed (#438): read `shows()` and `needs_choice()`.
+    /// What downloads by itself changed (#438): read `shows()`, `needs_choice()`,
+    /// `followed_episodes()` and `searching_now()`.
     AutomaticChanged,
     /// Downloads started or stopped waiting for the API client, or it is being started
-    /// (#285), or the built-in client stopped or started running; read `client_wait()` and
-    /// `builtin_error()`.
+    /// (#285), or the built-in client stopped or started running; read `client_wait()`,
+    /// `client_waits()` and `builtin_error()`.
     ClientWaitChanged,
     /// The built-in client's torrents changed (#361): at most once a second, and only while one
     /// is active.
     Transfers(Vec<ClientTorrent>),
     /// The built-in client has files completely: they are ready for the library.
-    FilesCompleted,
+    FilesCompleted(CompletedFiles),
+    /// A download saved a new folder for this anime (D-37); re-read its user settings.
+    AnimeFolderSet(MediaId),
     Error(String),
 }
 
@@ -202,9 +227,18 @@ struct State {
     followed_at: Option<i64>,
     /// Episodes the user has to choose a release for (#438).
     choices: Vec<(MediaId, u32)>,
+    /// Episodes Seiton is currently following by itself (window open, no pick needed, online).
+    followed_now: Vec<(MediaId, u32, u32)>,
+    /// Automatic search request currently in flight.
+    searching_now: Option<(MediaId, u32, u32)>,
     mapping_fetch: Option<MappingFetch>,
     /// The API clients that did not answer the last download that asked them (#256, #285).
     client_down: HashMap<ClientKind, ClientDown>,
+    /// Last transfer list seen per API client (for checking whether a `HandedOff` job finished).
+    last_transfers: HashMap<ClientKind, Vec<ClientTorrent>>,
+    /// Unnumbered torrents whose file list was already inspected this session (so extras-only
+    /// or strangely named torrents are not re-fetched or re-parsed on every poll).
+    checked_unknown_episodes: HashSet<(ClientKind, String)>,
     /// Until when each job in `AwaitingFiles` waits for its file list (#256). Memory only: after
     /// a restart the wait starts over.
     files_deadline: HashMap<i64, i64>,
@@ -221,6 +255,8 @@ struct Inner {
     wake: Notify,
     /// Interrupts a search for the Schedule's episodes: the app closes.
     closing: Notify,
+    /// Serializes check-and-insert across concurrent searches and user picks.
+    enqueue_lock: Mutex<()>,
     state: Mutex<State>,
     clients: ClientCache,
     #[cfg(feature = "builtin-client")]
@@ -274,6 +310,7 @@ impl TorrentService {
                 events: tx,
                 wake: Notify::new(),
                 closing: Notify::new(),
+                enqueue_lock: Mutex::new(()),
                 state: Mutex::new(State {
                     settings,
                     secrets: ClientSecrets::default(),
@@ -284,8 +321,12 @@ impl TorrentService {
                     identifier: None,
                     followed_at: None,
                     choices: Vec::new(),
+                    followed_now: Vec::new(),
+                    searching_now: None,
                     mapping_fetch: None,
                     client_down: HashMap::new(),
+                    last_transfers: HashMap::new(),
+                    checked_unknown_episodes: HashSet::new(),
                     files_deadline: HashMap::new(),
                     search_cache: HashMap::new(),
                 }),
@@ -356,8 +397,18 @@ impl TorrentService {
         }
         #[cfg(feature = "builtin-client")]
         self.inner.builtin.set_settings(s.clients.builtin);
+        let moved = self
+            .report(
+                self.inner
+                    .db
+                    .move_waiting_downloads(s.download.client, self.now()),
+            )
+            .unwrap_or(0);
         // A path typed while downloads wait makes "Start" possible at once (#285).
         self.refresh_can_start();
+        if moved > 0 {
+            self.emit(TorrentEvent::DownloadsChanged);
+        }
         self.emit(TorrentEvent::SettingsChanged);
         self.wake();
     }
@@ -383,7 +434,22 @@ impl TorrentService {
     /// Connectivity from the app (`SyncEvent::Connectivity`); what became due offline is looked
     /// for once back online (19).
     pub fn set_online(&self, online: bool) {
-        self.state().online = online;
+        let mut changed = false;
+        {
+            let mut st = self.state();
+            if st.online != online {
+                st.online = online;
+                if online {
+                    st.followed_at = Some(0);
+                } else if !st.followed_now.is_empty() {
+                    st.followed_now.clear();
+                    changed = true;
+                }
+            }
+        }
+        if changed {
+            self.emit(TorrentEvent::AutomaticChanged);
+        }
         self.wake();
     }
 
@@ -451,6 +517,14 @@ impl TorrentService {
         }
         if !s.automatic.filters_migrated {
             self.carry_filters(s);
+        }
+        let client = self.settings_snapshot().download.client;
+        if self
+            .report(self.inner.db.move_waiting_downloads(client, self.now()))
+            .unwrap_or(0)
+            > 0
+        {
+            self.emit(TorrentEvent::DownloadsChanged);
         }
         self.report(self.inner.db.prune_tracked(self.now()));
         self.report(self.inner.db.prune_downloads(self.now()));

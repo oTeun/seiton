@@ -40,6 +40,8 @@ const ROW_H: f32 = 60.0;
 /// The checkbox stands on the page's left edge.
 const ROW_PL: f32 = PAGE_X - (CHECK_W - 15.0) / 2.0;
 const ACTION_W: f32 = 28.0;
+const ACTION_GAP: f32 = layout::SPACE_XS;
+const ACTIONS_W: f32 = ACTION_W * 2.0 + ACTION_GAP;
 const FILTER_W: f32 = 220.0;
 const BAR_W: f32 = 104.0;
 /// Below this width of the page, Size and Seeds go.
@@ -59,14 +61,18 @@ const COLUMNS: [(Column, &str, f32); 5] = [
 pub(super) struct View {
     pub row: Row,
     pub title: SharedString,
+    episode: SharedString,
     subline: SharedString,
 }
 
 impl View {
-    /// "Frieren Ep 5".
+    /// "Frieren Ep 5", or just the title when the row has no episode.
     pub fn name(&self) -> String {
-        let episode = self.subline.split(" \u{b7} ").next().unwrap_or_default();
-        format!("{} {episode}", self.title).trim().to_string()
+        if self.episode.is_empty() {
+            self.title.to_string()
+        } else {
+            format!("{} {}", self.title, self.episode)
+        }
     }
 }
 
@@ -132,18 +138,21 @@ impl TorrentsPage {
                     (Some(id), Some(_)) => (state.display_title(id), row.episodes),
                     _ => (row.release.clone(), None),
                 };
-                let episode =
-                    episode.map(|(a, b)| episode_label(anime, a, (b > a).then_some(b)).to_string());
-                let words = [
-                    episode.unwrap_or_default(),
-                    release.release_group,
-                    release.video_resolution,
-                ];
-                let words: Vec<String> = words.into_iter().filter(|w| !w.is_empty()).collect();
+                let episode = episode
+                    .map(|(a, b)| episode_label(anime, a, (b > a).then_some(b)).to_string())
+                    .unwrap_or_default();
+                let subline = row_subline(
+                    row.group,
+                    row.error.as_deref(),
+                    &episode,
+                    &release.release_group,
+                    &release.video_resolution,
+                );
                 View {
                     row,
                     title: title.into(),
-                    subline: words.join(" \u{b7} ").into(),
+                    episode: episode.into(),
+                    subline: subline.into(),
                 }
             })
             .collect();
@@ -559,7 +568,7 @@ impl TorrentsPage {
             .child(check)
             .child(title)
             .children(columns)
-            .child(div().w(px(ACTION_W)).flex_none())
+            .child(div().w(px(ACTIONS_W)).flex_none())
     }
 
     fn group_heading(
@@ -574,14 +583,20 @@ impl TorrentsPage {
             Group::OnHold => Some(theme.warning),
             _ => None,
         };
-        let action = group.action();
         let ids: Vec<i64> = views.iter().map(|v| v.row.id).collect();
         let every = (ids.len() > 1).then(|| {
-            icon_button(theme, action.icon(), true)
-                .id(SharedString::from(format!("tor-all-{}", group.label())))
-                .size(px(ACTION_W))
-                .tooltip(text_tooltip(format!("{} all", action.label())))
-                .on_click(cx.listener(move |this, _, _, cx| this.act(&ids, action, cx)))
+            let buttons = group.actions().iter().copied().map(|action| {
+                let ids = ids.clone();
+                icon_button(theme, action.icon(), true)
+                    .id(SharedString::from(format!(
+                        "tor-all-{}-{action:?}",
+                        group.label()
+                    )))
+                    .size(px(ACTION_W))
+                    .tooltip(text_tooltip(format!("{} all", action.label())))
+                    .on_click(cx.listener(move |this, _, _, cx| this.act(&ids, action, cx)))
+            });
+            action_slot().children(buttons)
         });
         div()
             .h(px(56.0))
@@ -695,19 +710,24 @@ impl TorrentsPage {
                     .children(cell(theme, r, *column))
             })
             .collect();
-        let action = r.group.action();
-        let button = r.takes(action).then(|| {
-            icon_button(theme, action.icon(), !stale)
-                .id(row_id("act", id))
-                .size(px(ACTION_W))
-                .when(!stale, |el| {
-                    el.tooltip(text_tooltip(action.label()))
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            cx.stop_propagation();
-                            this.act(&[id], action, cx);
-                        }))
-                })
-        });
+        let buttons = r
+            .group
+            .actions()
+            .iter()
+            .copied()
+            .filter(|a| r.takes(*a))
+            .map(|action| {
+                icon_button(theme, action.icon(), !stale)
+                    .id(SharedString::from(format!("tor-act-{id}-{action:?}")))
+                    .size(px(ACTION_W))
+                    .when(!stale, |el| {
+                        el.tooltip(text_tooltip(action.label()))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                cx.stop_propagation();
+                                this.act(&[id], action, cx);
+                            }))
+                    })
+            });
         table_line(px(ROW_H))
             .id(row_id("row", id))
             .border_b_1()
@@ -737,7 +757,7 @@ impl TorrentsPage {
                     .into_iter()
                     .map(|c| if stale { c.opacity(0.45) } else { c }),
             )
-            .child(div().w(px(ACTION_W)).flex_none().children(button))
+            .child(action_slot().children(buttons))
             .on_click(cx.listener(move |this, ev: &gpui::ClickEvent, _, cx| {
                 this.press(id, &on_row, ev.modifiers(), false);
                 cx.notify();
@@ -789,7 +809,7 @@ impl TorrentsPage {
             summary.push_str(&format!(" \u{b7} {}", format_size(size)));
         }
         let ids: Vec<i64> = of.iter().map(|r| r.id).collect();
-        let action = first.group.action();
+        let action = first.group.actions()[0];
         // One button that means the same for all of them.
         let shared =
             (action != Action::Remove && of.iter().all(|r| r.takes(action))).then_some(action);
@@ -872,6 +892,19 @@ fn columns(wide: bool) -> impl Iterator<Item = &'static (Column, &'static str, f
     COLUMNS.iter().filter(shown)
 }
 
+/// The action buttons slot at the right edge of a row or group heading, keeping all rows and
+/// headings aligned.
+fn action_slot() -> Div {
+    div()
+        .w(px(ACTIONS_W))
+        .flex_none()
+        .flex()
+        .flex_row()
+        .items_center()
+        .justify_end()
+        .gap(px(ACTION_GAP))
+}
+
 /// A line of the table: its heading or a row.
 fn table_line(height: gpui::Pixels) -> Div {
     div()
@@ -917,13 +950,9 @@ fn cell(theme: &Theme, r: &Row, column: Column) -> Option<AnyElement> {
             )
         }
         Column::Speed => match (&r.error, r.group) {
+            (_, Group::Failed) => None,
             (Some(e), _) => {
-                let color = if r.group == Group::Failed {
-                    theme.danger
-                } else {
-                    theme.warning
-                };
-                let mark = icon(Icon::Warning).size(px(14.0)).text_color(color);
+                let mark = icon(Icon::Warning).size(px(14.0)).text_color(theme.warning);
                 Some(
                     div()
                         .id(row_id("error", r.id))
@@ -943,9 +972,36 @@ fn cell(theme: &Theme, r: &Row, column: Column) -> Option<AnyElement> {
     }
 }
 
+/// The line under a row's title: keeps the episode and replaces the group and resolution with
+/// the short error while failed (when a reason is known).
+fn row_subline(
+    group: Group,
+    error: Option<&str>,
+    episode: &str,
+    release_group: &str,
+    resolution: &str,
+) -> String {
+    if group == Group::Failed
+        && let Some(reason) = error.and_then(seiton_torrent::download::short_error)
+    {
+        return if episode.is_empty() {
+            reason
+        } else {
+            format!("{episode} \u{b7} {reason}")
+        };
+    }
+    [episode, release_group, resolution]
+        .into_iter()
+        .filter(|w| !w.is_empty())
+        .collect::<Vec<_>>()
+        .join(" \u{b7} ")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use seiton_torrent::clients::{ClientTorrent, TorrentStatus};
+    use seiton_torrent::download::{DownloadRequest, DownloadState};
 
     #[test]
     fn time_left_is_rounded_up() {
@@ -954,5 +1010,142 @@ mod tests {
             text,
             ["1 min", "1 min", "2 min", "1 h", "2 h 10 min", "1 d", "2 d"]
         );
+    }
+
+    #[test]
+    fn short_error_maps_known_errors_and_takes_first_line() {
+        use seiton_torrent::download::short_error;
+        assert_eq!(
+            short_error("The disk is full.").as_deref(),
+            Some("Disk full")
+        );
+        assert_eq!(
+            short_error("No space left on device (os error 28)").as_deref(),
+            Some("Disk full")
+        );
+        assert_eq!(
+            short_error("Invalid destination: C:\\Windows\\System32").as_deref(),
+            Some("Invalid destination")
+        );
+        assert_eq!(
+            short_error("Invalid torrent file: unexpected EOF").as_deref(),
+            Some("Invalid torrent file")
+        );
+        assert_eq!(
+            short_error("The files were moved or deleted.").as_deref(),
+            Some("Files missing")
+        );
+        assert_eq!(
+            short_error("The torrent file could not be read: 404 Not Found").as_deref(),
+            Some("Torrent file not found")
+        );
+        assert_eq!(
+            short_error("Server returned HTTP 404.").as_deref(),
+            Some("Torrent file not found")
+        );
+        // Bare "404" in a hash or size must not be mistaken for HTTP 404.
+        assert_eq!(
+            short_error("Hash 4041234 rejected (4040 bytes)").as_deref(),
+            Some("Hash 4041234 rejected (4040 bytes)")
+        );
+        assert_eq!(
+            short_error("Permission denied (os error 13)").as_deref(),
+            Some("Permission denied")
+        );
+        assert_eq!(
+            short_error("Tracker offline.\nMore details here").as_deref(),
+            Some("Tracker offline")
+        );
+        assert_eq!(short_error("Error"), None);
+        assert_eq!(short_error("   "), None);
+    }
+
+    #[test]
+    fn failed_row_subline_keeps_episode_and_returns_after_retry() {
+        let normal = "Ep 2 \u{b7} Erai-raws \u{b7} 1080p";
+        let line = |d: &DownloadRequest, t: Option<&ClientTorrent>, ep: &str| {
+            let list: Vec<ClientTorrent> = t.cloned().into_iter().collect();
+            let row = rows(std::slice::from_ref(d), |_| Some(&list), 1_000_000).remove(0);
+            row_subline(row.group, row.error.as_deref(), ep, "Erai-raws", "1080p")
+        };
+
+        // Failed job with a known error keeps its episode and replaces group/resolution.
+        let mut job = DownloadRequest {
+            id: 1,
+            state: DownloadState::Failed,
+            client: ClientKind::Builtin,
+            info_hash: Some("a".repeat(40)),
+            last_error: Some("The disk is full.".into()),
+            ..Default::default()
+        };
+        assert_eq!(line(&job, None, "Ep 2"), "Ep 2 \u{b7} Disk full");
+        assert_eq!(line(&job, None, ""), "Disk full");
+
+        // Failed job without a reason keeps the normal line.
+        job.last_error = None;
+        assert_eq!(line(&job, None, "Ep 2"), normal);
+
+        // Errored transfer with a client reason keeps its episode; generic "Error" keeps normal.
+        let handed = DownloadRequest {
+            state: DownloadState::HandedOff,
+            ..job.clone()
+        };
+        let mut transfer = ClientTorrent {
+            name: String::new(),
+            hash: "a".repeat(40),
+            size: 10,
+            progress: 0.4,
+            download_speed: 0,
+            upload_speed: 0,
+            eta: 0,
+            seeds: 0,
+            status: TorrentStatus::Downloading,
+            error: Some("Files missing".into()),
+            content_path: String::new(),
+        };
+        assert_eq!(
+            line(&handed, Some(&transfer), "Ep 10"),
+            "Ep 10 \u{b7} Files missing"
+        );
+        transfer.error = Some("Error".into());
+        assert_eq!(line(&handed, Some(&transfer), "Ep 2"), normal);
+
+        // After a retry (queued or downloading again), the normal line returns.
+        job.state = DownloadState::Queued;
+        job.last_error = Some("The disk is full.".into());
+        assert_eq!(line(&job, None, "Ep 2"), normal);
+        transfer.error = None;
+        assert_eq!(line(&handed, Some(&transfer), "Ep 2"), normal);
+    }
+
+    #[test]
+    fn view_name_appends_only_the_episode() {
+        let row = rows(
+            &[DownloadRequest {
+                id: 1,
+                state: DownloadState::Failed,
+                client: ClientKind::Builtin,
+                last_error: Some("The disk is full.".into()),
+                ..Default::default()
+            }],
+            |_| None,
+            1_000_000,
+        )
+        .remove(0);
+        let view = |title: &str, episode: &str, subline: &str| View {
+            row: row.clone(),
+            title: title.to_owned().into(),
+            episode: episode.to_owned().into(),
+            subline: subline.to_owned().into(),
+        };
+        assert_eq!(
+            view("Frieren", "Ep 5", "Ep 5 \u{b7} Erai-raws \u{b7} 1080p").name(),
+            "Frieren Ep 5"
+        );
+        assert_eq!(
+            view("Some release", "", "Erai-raws \u{b7} 1080p").name(),
+            "Some release"
+        );
+        assert_eq!(view("Some release", "", "Disk full").name(), "Some release");
     }
 }

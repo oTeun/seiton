@@ -8,7 +8,7 @@
 use crate::clients::{ClientCache, ClientTorrent};
 use crate::examine::ReleaseIdentifier;
 use crate::model::{LibraryInfo, MediaId};
-use crate::net::{Http, Launcher};
+use crate::net::{BoxFuture, Http, Launcher};
 use crate::notify::Notification;
 use crate::repo::TorrentDb;
 use crate::search::{SmartSearchOptions, TorrentPreview};
@@ -129,6 +129,10 @@ impl Default for ServiceConfig {
     }
 }
 
+/// Brings the stored episode mapping of an anime up to date, over the network when needed. A
+/// failure leaves what is stored.
+pub type MappingFetch = Arc<dyn Fn(MediaId) -> BoxFuture<'static, ()> + Send + Sync>;
+
 /// Smart/simple search request from the "Find torrents" drawer (9.7, 12.3).
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SearchRequest {
@@ -198,6 +202,7 @@ struct State {
     followed_at: Option<i64>,
     /// Episodes the user has to choose a release for (#438).
     choices: Vec<(MediaId, u32)>,
+    mapping_fetch: Option<MappingFetch>,
     /// The API clients that did not answer the last download that asked them (#256, #285).
     client_down: HashMap<ClientKind, ClientDown>,
     /// Until when each job in `AwaitingFiles` waits for its file list (#256). Memory only: after
@@ -279,6 +284,7 @@ impl TorrentService {
                     identifier: None,
                     followed_at: None,
                     choices: Vec::new(),
+                    mapping_fetch: None,
                     client_down: HashMap::new(),
                     files_deadline: HashMap::new(),
                     search_cache: HashMap::new(),
@@ -359,6 +365,11 @@ impl TorrentService {
     /// Client passwords from the keyring.
     pub fn set_client_secrets(&self, s: ClientSecrets) {
         self.state().secrets = s;
+    }
+
+    /// How a search gets a missing episode mapping. Without it, only what is stored counts.
+    pub fn set_mapping_fetch(&self, fetch: MappingFetch) {
+        self.state().mapping_fetch = Some(fetch);
     }
 
     pub fn set_config(&self, c: ServiceConfig) {

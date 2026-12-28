@@ -247,6 +247,15 @@ pub fn prepare(dirs: DataDirs, settings: &Settings) -> Result<Prepared, String> 
     )
     .map_err(|e| e.to_string())?;
     torrents.set_client_secrets(crate::torrent_service::load_secrets());
+    let mappings = sync.clone();
+    torrents.set_mapping_fetch(Arc::new(move |id| {
+        let sync = mappings.clone();
+        Box::pin(async move {
+            if let Err(e) = sync.mapping(id).await {
+                tracing::debug!("torrent search: episode mapping: {e}");
+            }
+        })
+    }));
 
     let list = crate::state::ListSnapshot::read(&store);
     Ok(Prepared {

@@ -7,7 +7,7 @@ use crate::util::{format_rfc3339, format_size, levenshtein_ci, url_encode};
 use seiton_core::{AiringStatus, FuzzyDate, ListStatus, MediaFormat};
 use seiton_matching::{extract_part_number, extract_season_number, normalize_title};
 use serde::{Deserialize, Serialize};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 /// Replace `%title%` in a search template with the URL-encoded query (6.3). Templates
 /// without `%title%` are returned unchanged.
@@ -380,9 +380,30 @@ pub fn animetosho_url(query: &str) -> String {
     )
 }
 
+/// The releases AnimeTosho files under an AniDB episode, whatever number their names use.
+pub fn animetosho_episode_url(anidb_episode: u32) -> String {
+    format!(
+        "{}?magnet_only=1&eid={anidb_episode}",
+        crate::feed::ANIMETOSHO_FEED
+    )
+}
+
 pub fn nekobt_url(query: &str) -> String {
     format!("{}&q={}", crate::feed::NEKOBT_FEED, url_encode(query))
 }
+
+/// The releases NekoBT files under a TVDB series, named after one episode. The site ignores
+/// Torznab's `season` and `ep`, so the episode is a search word.
+pub fn nekobt_episode_url((series, season, episode): (u32, u32, u32)) -> String {
+    format!(
+        "{}&tvdbid={series}&q=S{season:02}E{episode:02}",
+        crate::feed::NEKOBT_FEED.replace("t=search", "t=tvsearch")
+    )
+}
+
+/// Item `extra` key of a result the site files under the episode asked for; the value is its
+/// number. Seiton sets it, never a feed.
+pub const FOUND_BY_EPISODE_ID: &str = "seiton:episode";
 
 /// A search result (Seanime `AnimeTorrent`).
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -466,9 +487,24 @@ pub fn merge_results(
             .min()
             .unwrap_or(1000);
     }
+    // The copy that stays can be from a source that does not know the episode.
+    let by_id: HashMap<String, String> = all
+        .iter()
+        .filter_map(|t| {
+            let episode = t.item.extra.get(FOUND_BY_EPISODE_ID)?;
+            Some((t.info_hash.to_ascii_lowercase(), episode.clone()))
+        })
+        .collect();
     all.sort_by_key(|t| !t.is_best_release);
     let mut seen = HashSet::new();
     all.retain(|t| seen.insert(t.info_hash.to_ascii_lowercase()));
+    for t in &mut all {
+        if let Some(episode) = by_id.get(&t.info_hash.to_ascii_lowercase()) {
+            t.item
+                .extra
+                .insert(FOUND_BY_EPISODE_ID.into(), episode.clone());
+        }
+    }
     sort_results(&mut all);
     all
 }
@@ -692,6 +728,30 @@ pub fn filter_latest(items: &[TorrentItem], query: &str) -> Vec<TorrentItem> {
 mod tests {
     use super::*;
     use seiton_core::AnimeId;
+
+    // The same torrent on two sites: the kept copy still knows its episode (#460).
+    #[test]
+    fn merging_keeps_the_episode_a_site_knows() {
+        let copy = |source: &str, episode: Option<&str>| {
+            let mut t = ProviderTorrent {
+                provider: source.into(),
+                info_hash: "ab".into(),
+                ..Default::default()
+            };
+            if let Some(e) = episode {
+                t.item.extra.insert(FOUND_BY_EPISODE_ID.into(), e.into());
+            }
+            t
+        };
+        let lists = vec![
+            vec![copy("nyaa", None)],
+            vec![copy("animetosho", Some("5"))],
+        ];
+        let merged = merge_results(lists, &SearchMedia::default());
+        assert_eq!(merged.len(), 1);
+        assert_eq!(merged[0].provider, "nyaa");
+        assert_eq!(merged[0].item.extra[FOUND_BY_EPISODE_ID], "5");
+    }
 
     #[test]
     fn query_builders() {

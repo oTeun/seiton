@@ -196,6 +196,33 @@ pub fn mapping_offset(store: &Store, id: MediaId) -> u32 {
     cached_mapping(store, id).map_or(0, |m| seiton_library::episode_mapping(&m).offset())
 }
 
+/// Where the torrent sites file one episode, from the cached AniZip document.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct EpisodeIds {
+    /// AniDB episode id.
+    pub anidb: Option<u32>,
+    /// TVDB series id, season and episode in that season.
+    pub tvdb: Option<(u32, u32, u32)>,
+}
+
+/// The ids of main episode `n` of a media; what the mapping does not know is `None`.
+pub fn episode_ids(store: &Store, id: MediaId, n: u32) -> EpisodeIds {
+    let Some(mapping) = cached_mapping(store, id) else {
+        return EpisodeIds::default();
+    };
+    let Some(e) = mapping.episode(n) else {
+        return EpisodeIds::default();
+    };
+    EpisodeIds {
+        anidb: Some(e.anidb_eid).filter(|id| *id > 0),
+        tvdb: mapping
+            .mappings
+            .thetvdb_id
+            .filter(|_| e.season_number > 0 && e.episode_number > 0)
+            .map(|series| (series, e.season_number, e.episode_number)),
+    }
+}
+
 /// Episode data for the smart-select analyzer: the target media's mapping only (the forced
 /// hydrator never walks relation trees).
 pub struct AnalyzerData {

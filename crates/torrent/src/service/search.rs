@@ -1,20 +1,26 @@
 //! Smart search for the "Find torrents" drawer (12.3).
 
 use super::{SearchRequest, SearchResponse, TorrentService};
+use crate::examine::is_invalid_anime_type;
 use crate::feed::{FeedError, extract_all, parse_rss};
-use crate::lookup::mapping_offset;
-use crate::model::{FeedSource, TorrentItem};
+use crate::lookup::{EpisodeIds, episode_ids, mapping_offset};
+use crate::model::{FeedSource, MediaId, TorrentItem};
 use crate::net::{FeedFetch, fetch_feed};
 use crate::repo::Snapshot;
 use crate::search::{
-    ProviderTorrent, QuerySyntax, SearchMedia, TorrentPreview, animetosho_url, merge_results,
-    nekobt_english_query, nekobt_url, nyaa_url, preview, provider_settings, search_cache_ttl,
+    FOUND_BY_EPISODE_ID, ProviderTorrent, QuerySyntax, SearchMedia, TorrentPreview,
+    animetosho_episode_url, animetosho_url, merge_results, nekobt_english_query,
+    nekobt_episode_url, nekobt_url, nyaa_url, preview, provider_settings, search_cache_ttl,
     search_url, simple_cache_key, smart_cache_key, smart_query,
 };
 use crate::util::{sha1_hex, url_host};
 use futures_util::future::join_all;
 use seiton_core::AiringStatus;
 use std::collections::HashSet;
+use std::time::Duration;
+
+/// How long a search waits for the episode mapping before it goes on without.
+const MAPPING_TIMEOUT: Duration = Duration::from_secs(8);
 
 /// The query provider `p` is searched with; [`TorrentService::provider_search`] builds its
 /// URLs from the same text. A smart search's absolute-number fallback is not included.
@@ -46,6 +52,7 @@ impl TorrentService {
     /// Search torrents for an anime (the "Find torrents" drawer).
     pub async fn search_torrents(&self, req: SearchRequest) -> Result<SearchResponse, String> {
         let anime = self.anime_view(req.media_id).ok_or("Unknown anime")?;
+        self.refresh_mapping(req.media_id).await;
         let offset = mapping_offset(self.inner.db.store(), req.media_id);
         let media = SearchMedia::from_view(&anime, offset);
         let sources = self.sources();
@@ -191,6 +198,20 @@ impl TorrentService {
         Ok(response)
     }
 
+    /// Have the app fetch the episode mapping when it is missing or old: the episode ids, and
+    /// names that number the episodes of all seasons through, cannot be placed without it.
+    async fn refresh_mapping(&self, id: MediaId) {
+        let Some(fetch) = self.state().mapping_fetch.clone() else {
+            return;
+        };
+        if tokio::time::timeout(MAPPING_TIMEOUT, fetch(id))
+            .await
+            .is_err()
+        {
+            tracing::debug!("torrent search: no episode mapping in time");
+        }
+    }
+
     pub(super) fn previews(
         &self,
         torrents: Vec<ProviderTorrent>,
@@ -205,8 +226,19 @@ impl TorrentService {
             .into_iter()
             .map(|mut t| {
                 let parsed = crate::model::ParsedRelease::parse(&t.name);
+                let found = ident.identify(&parsed, &t.name);
+                // The site's own episode decides only when the name does not say which it is: a
+                // name that is clearly another episode or anime was filed wrongly.
+                let by_id = wanted > 0
+                    && t.item.extra.get(FOUND_BY_EPISODE_ID) == Some(&wanted.to_string())
+                    && found
+                        .as_ref()
+                        .is_none_or(|i| i.media_id == anime.id && i.episode.is_none())
+                    && !parsed.anime_type.iter().any(|t| is_invalid_anime_type(t));
                 let mut range = None;
-                if let Some(i) = ident.identify(&parsed, &t.name)
+                if by_id {
+                    t.confirmed = true;
+                } else if let Some(i) = found
                     && i.media_id == anime.id
                 {
                     t.confirmed = wanted == 0
@@ -214,7 +246,7 @@ impl TorrentService {
                             .is_some_and(|e| e.1 == wanted || crate::search::is_episode(e, wanted));
                     range = i.episode;
                 }
-                let p = if req.smart {
+                let mut p = if req.smart {
                     preview(t, media, wanted, media.absolute_season_offset > 0)
                 } else {
                     TorrentPreview {
@@ -223,6 +255,15 @@ impl TorrentService {
                         range: None,
                     }
                 };
+                if by_id {
+                    // Several numbers or none: more than the one episode can be inside.
+                    if p.torrent.is_batch {
+                        p.torrent.confirmed = false;
+                    } else {
+                        p.episode = Some(wanted);
+                        range = Some((wanted, wanted));
+                    }
+                }
                 TorrentPreview { range, ..p }
             })
             .collect()
@@ -238,6 +279,7 @@ impl TorrentService {
         let mut urls = Vec::new();
         // The absolute-number fallback only runs when the searches before it found little.
         let mut fallback = None;
+        let mut ids = EpisodeIds::default();
         if req.smart && settings.can_smart_search {
             let (q, abs) = smart_query(media, &req.options, QuerySyntax::for_provider(&p.id));
             let mk = |q: &str| match p.id.as_str() {
@@ -250,6 +292,11 @@ impl TorrentService {
                 urls.extend(nekobt_english_query(media, &req.options).map(|q| mk(&q)));
             }
             fallback = abs.map(|q| mk(&q));
+            // A typed title is the user's own search.
+            let o = &req.options;
+            if !o.batch && o.episode_number > 0 && o.query.trim().is_empty() {
+                ids = episode_ids(self.inner.db.store(), req.media_id, o.episode_number);
+            }
         } else if let Some(t) = p.search_url.as_ref().filter(|t| t.contains("%title%")) {
             urls.push(search_url(t, &provider_query(p, media, req)));
         } else {
@@ -258,15 +305,47 @@ impl TorrentService {
             return Ok(crate::search::filter_latest(&latest, &q));
         }
         let mut out: Vec<TorrentItem> = Vec::new();
+        match p.id.as_str() {
+            "animetosho" => {
+                if let Some(id) = ids.anidb {
+                    out = self.fetch_by_id(p, &animetosho_episode_url(id)).await;
+                    let episode = req.options.episode_number.to_string();
+                    for t in &mut out {
+                        t.extra.insert(FOUND_BY_EPISODE_ID.into(), episode.clone());
+                    }
+                }
+                // Every release of the episode, and nothing else: no need to look by title.
+                if !out.is_empty() {
+                    return Ok(out);
+                }
+            }
+            "nekobt" => {
+                if let Some(id) = ids.tvdb {
+                    out = self.fetch_by_id(p, &nekobt_episode_url(id)).await;
+                }
+            }
+            _ => {}
+        }
         for url in &urls {
             out.extend(self.fetch_items(p, url).await?);
         }
-        if let Some(url) = fallback.filter(|_| out.len() < 3) {
-            out.extend(self.fetch_items(p, &url).await?);
-        }
         let mut seen = HashSet::new();
         out.retain(|t| seen.insert(t.key.clone()));
+        if let Some(url) = fallback.filter(|_| out.len() < 3) {
+            out.extend(self.fetch_items(p, &url).await?);
+            let mut seen = HashSet::new();
+            out.retain(|t| seen.insert(t.key.clone()));
+        }
         Ok(out)
+    }
+
+    /// A search by episode id. A failure finds nothing: the search by title follows, and it
+    /// reports a site that is down.
+    async fn fetch_by_id(&self, p: &FeedSource, url: &str) -> Vec<TorrentItem> {
+        self.fetch_items(p, url).await.unwrap_or_else(|e| {
+            tracing::debug!("search by episode id: {e}");
+            Vec::new()
+        })
     }
 
     pub(super) async fn fetch_items(

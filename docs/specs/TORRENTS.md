@@ -773,8 +773,8 @@ pub struct ProviderTorrent {                        // = hibiketorrent.AnimeTorr
 | Provider | can_smart_search | smart filters | search |
 |---|---|---|---|
 | nyaa | yes | Query, EpisodeNumber, Batch | `q=` |
-| nekobt | yes | Query, EpisodeNumber, Batch | `q=`, every word required and no OR: one search with the romaji title and one with the English title |
-| animetosho | yes | Query, EpisodeNumber, Batch (+ AniDB ids P2) | `q=` (+ `aid=`/`eid=`) |
+| nekobt | yes | Query, EpisodeNumber, Batch | `q=`, every word required and no OR: one search with the romaji title and one with the English title. Episodes also by TVDB series, 12.4 |
+| animetosho | yes | Query, EpisodeNumber, Batch | `q=`; episodes by AniDB episode first (`eid=`), 12.4 |
 | tokyotosho | no | - | `terms=` simple |
 | anidex | no | - | `q=` simple |
 | subsplease | no | - | none: "search" filters the cached latest feed client-side (case-insensitive substring of the query in the title) |
@@ -787,7 +787,7 @@ providers = ids from options.provider (comma list), first = MAIN; unknown ids sk
 if type==Smart and MAIN cannot smart search -> error "provider {id} does not support smart search" (fatal)
 secondary providers that cannot smart search fall back to simple search
 simple search with empty query: query = clean_media_title(media.romaji)         // 12.4
-animeMetadata = mapping.metadata(media.id)  (cached; may be None offline)
+animeMetadata = mapping.metadata(media.id)  (cached; fetched first when missing or old, for at most 8 s (`set_mapping_fetch`, #460); may be None offline)
 queryMedia.absolute_season_offset = animeMetadata.offset() (0 if none); anidb_aid = mappings.anidb_id; anidb_eid = episodes[str(episode)].anidb_eid
 run all providers concurrently; ONLY an error from the main provider fails the search; secondary errors are ignored
 torrents = concat(provider results), each with provider id filled
@@ -844,9 +844,15 @@ and both the quoted-title group and "(04|05)" match nothing. Plain term lists in
    english = the same with the English title, always as a second search
    absolute pass = base title + "{abs_nn}"
 ```
+
+**Search by episode id (Seiton, #460).** For one episode (no batch, no title typed by the user), with the ids of the AniZip mapping:
+
+- AnimeTosho: `https://feed.animetosho.net/rss2?magnet_only=1&eid={anidb_eid}`, the releases filed under that AniDB episode, whatever number their names use (`Spy x Family - 42` is season 3 episode 5). Nothing found, no id, or an error: the smart query above.
+- NekoBT: `t=tvsearch&tvdbid={thetvdb_id}&q=S{season}E{episode}`, next to the title searches. The site ignores Torznab's `season`, `ep` and `anilistid`, and files few releases under a series, so it does not replace them.
+
 URL: Nyaa `https://nyaa.si/?page=rss&c=1_2&f=0&q={pct(query)}`; AnimeTosho `https://feed.animetosho.net/rss2?magnet_only=1&q={pct(query)}`. Result count is capped by the source (Nyaa ~75 per page: paging unsupported by RSS; the query must be selective).
 
-After fetching, results that cannot plausibly be the target are demoted client-side: `confirmed = true` when `identifier` maps the parsed name to `media.id` (and, for episode search, the parsed/redirected episode equals the requested one); others are kept but sorted after confirmed ones when smart search is on (`Show only matching` toggle default on; filter = confirmed OR distance <= 3).
+After fetching, results that cannot plausibly be the target are demoted client-side: a result found by AniDB episode id (`FOUND_BY_EPISODE_ID`) is the requested episode unless its name is identified as another episode or anime, or can hold more than one episode. For the rest, `confirmed = true` when `identifier` maps the parsed name to `media.id` (and, for episode search, the parsed/redirected episode equals the requested one); others are kept but sorted after confirmed ones when smart search is on (`Show only matching` toggle default on; filter = confirmed OR distance <= 3).
 
 ### 12.5 Preview and batch detection (`createAnimeTorrentPreview`)
 

@@ -429,6 +429,7 @@ impl AppState {
         self.titles_version += 1;
         self.recognition_cache = None;
         self.redecide_playing();
+        self.library_list_changed();
         self.list_changed();
     }
 

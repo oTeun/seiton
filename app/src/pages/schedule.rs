@@ -2541,6 +2541,7 @@ impl SchedulePage {
         let follows = state.row(id).is_some_and(|r| my_list.has(r, false));
         let library = state.library();
         let file = library.is_some_and(|l| l.episodes(id).contains(&slot.play()));
+        let away = library.is_some_and(|l| l.away(id).contains(&slot.play()));
         let download = (!file)
             .then(|| state.episode_download(id, slot.episode))
             .flatten();
@@ -2551,7 +2552,7 @@ impl SchedulePage {
             .is_some_and(|(progress, _)| progress < slot.end());
         SlotEpisode {
             action: slot_action(file, download.as_ref(), aired),
-            at_rest: !file && aired && to_watch,
+            at_rest: !file && !away && aired && to_watch,
             download,
             choose,
             off: follows && state.downloads_off(id),

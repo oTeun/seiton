@@ -168,8 +168,8 @@ impl TorrentService {
             req.add_to_list = add_to_list && media_id.is_some();
             req.client = s.download.client;
             self.enqueue(req, now);
-            if let (Some(id), Some((first, _))) = (media_id, t.range) {
-                self.taken(id, first);
+            if let (Some(id), Some(range)) = (media_id, t.range) {
+                self.taken(id, range);
             }
         }
         self.emit(TorrentEvent::DownloadsChanged);
@@ -360,9 +360,11 @@ impl TorrentService {
     }
 
     pub(super) fn on_handed_off(&self, job: &DownloadRequest) {
-        // D-37: the created subfolder becomes the anime's folder only now.
+        // D-37: the created subfolder becomes the anime's folder only now. Another application
+        // may not have made it, or saved the files elsewhere.
         if job.assign_folder
             && let (Some(id), Some(dest)) = (job.media_id, &job.destination)
+            && dest.is_dir()
         {
             let store = self.inner.db.store();
             let mut u = store.get_anime_user(id).ok().flatten().unwrap_or_default();

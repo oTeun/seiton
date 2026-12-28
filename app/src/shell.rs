@@ -166,7 +166,7 @@ impl Shell {
                 s.window_active = active;
                 // A drive may have been plugged in or out meanwhile.
                 if active {
-                    s.recheck_shown_folders(cx);
+                    s.check_library_folders(cx);
                 }
             });
             crate::desktop::after_activation_change(&this.state, window, cx);

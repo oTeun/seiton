@@ -1079,15 +1079,23 @@ impl TorrentDb {
         })
     }
 
-    pub fn track(&self, id: MediaId, episode: u32, t: Tracked, now: i64) -> Result<()> {
+    pub fn track(
+        &self,
+        id: MediaId,
+        (first, last): (u32, u32),
+        t: Tracked,
+        now: i64,
+    ) -> Result<()> {
         self.store.write(|tx| {
-            tx.execute(
+            let mut insert = tx.prepare(
                 "INSERT INTO torrent_episode(media_id, episode, state, next_at, updated_at)
                  VALUES (?1,?2,?3,?4,?5)
                  ON CONFLICT(media_id, episode) DO UPDATE SET state=excluded.state,
                    next_at=excluded.next_at, updated_at=excluded.updated_at",
-                params![id.0, episode, t.state.as_str(), t.next_at, now],
             )?;
+            for episode in first..=last {
+                insert.execute(params![id.0, episode, t.state.as_str(), t.next_at, now])?;
+            }
             Ok(())
         })
     }
@@ -1194,10 +1202,11 @@ mod tests {
         assert_eq!((&shows[&a], &shows[&b]), (&show, &Show::default()));
 
         let track = |state| Tracked { state, next_at: 7 };
-        db.track(a, 3, track(EpisodeState::Searching), 1).unwrap();
-        db.track(a, 3, track(EpisodeState::Choose), 2).unwrap();
-        db.track(b, 1, track(EpisodeState::Choose), 2).unwrap();
-        db.track(b, 2, track(EpisodeState::Taken), 2).unwrap();
+        db.track(a, (3, 3), track(EpisodeState::Searching), 1)
+            .unwrap();
+        db.track(a, (3, 3), track(EpisodeState::Choose), 2).unwrap();
+        db.track(b, (1, 1), track(EpisodeState::Choose), 2).unwrap();
+        db.track(b, (2, 2), track(EpisodeState::Taken), 2).unwrap();
         assert_eq!(db.tracked().unwrap()[&(a, 3)], track(EpisodeState::Choose));
         // What did not fit is looked for again; what was taken stays taken for longer than
         // anything is looked for.

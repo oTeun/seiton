@@ -387,7 +387,10 @@ impl Shell {
         // Episode stills and thumbnails not started yet are for a page no longer shown.
         self.state.update(cx, |s, cx| {
             s.cancel_episode_images();
-            s.recheck_shown_folders(cx);
+            // These say which folders are connected.
+            if matches!(page, Page::Library | Page::Settings) {
+                s.check_library_folders(cx);
+            }
         });
         match page {
             // Posters load lazily as cards are drawn; retry the ones that failed before.

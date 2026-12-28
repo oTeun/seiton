@@ -270,21 +270,31 @@ fn same_folder(a: &Path, b: &Path) -> bool {
 /// (`GetTorrentDownloadPath`, 14.3). Returns the path and whether it should become the anime's
 /// folder after success (D-37); `None` leaves it to the client's default folder.
 ///
-/// Order: the anime's folder (set by hand, else found by the library scan), then the folder
-/// picked in "Download to" ([`DownloadTarget`]).
+/// Order: the anime's folder (set by hand, else found by the library scan), then `found`, where
+/// the library has its files when that folder was moved or renamed, then the folder picked in
+/// "Download to" ([`DownloadTarget`]).
 pub fn download_path(
     media: Option<&AnimeView>,
     parsed_title: &str,
     s: &DownloadSettings,
     library_roots: &[PathBuf],
+    found: Option<&Path>,
 ) -> Option<(PathBuf, bool)> {
     if !s.use_anime_folder {
         return None;
     }
-    if let Some(f) = media.and_then(|m| m.folder.as_ref())
-        && (f.is_dir() || missing_root(f, s, library_roots).is_some())
-    {
-        return Some((strip_trailing_separator(f), false));
+    if let Some(f) = media.and_then(|m| m.folder.as_deref()) {
+        let found = found.filter(|p| p.is_dir());
+        let folder = match missing_root(f, s, library_roots) {
+            _ if f.is_dir() => Some(f),
+            // Waits for the drive, except for one that is no part of the library any more.
+            Some(root) if library_roots.contains(&root) => Some(f),
+            Some(_) => found.or(Some(f)),
+            None => found,
+        };
+        if let Some(folder) = folder {
+            return Some((strip_trailing_separator(folder), false));
+        }
     }
     let (root, subfolder) = match DownloadTarget::of(s, library_roots) {
         DownloadTarget::Library(root) => (root, true),
@@ -298,18 +308,20 @@ pub fn download_path(
     Some((strip_trailing_separator(&p), media.is_some()))
 }
 
-/// The library folder (or "Download to" folder) that holds `p`, when it is not there: its drive
-/// is disconnected. Downloads wait for it instead of filling another disk.
+/// The library folder ("Download to" folder, drive) that holds `p`, when it is not there: its
+/// drive is disconnected. Downloads wait for it instead of filling another disk.
 pub fn missing_root(p: &Path, s: &DownloadSettings, library_roots: &[PathBuf]) -> Option<PathBuf> {
     let picked = PathBuf::from(s.fallback_folder.trim());
     library_roots
         .iter()
-        .chain([&picked])
+        .map(PathBuf::as_path)
+        .chain([picked.as_path()])
+        .chain(p.ancestors().last())
         .filter(|root| !root.as_os_str().is_empty() && p.starts_with(root))
         // The innermost: a library folder can be in another one.
         .max_by_key(|root| root.components().count())
         .filter(|root| !root.is_dir())
-        .cloned()
+        .map(Path::to_path_buf)
 }
 
 fn strip_trailing_separator(p: &Path) -> PathBuf {
@@ -578,7 +590,7 @@ mod tests {
             ..Default::default()
         };
         let lib = [PathBuf::from("E:/Anime")];
-        let (p, assign) = download_path(Some(&m), "x", &s, &lib).unwrap();
+        let (p, assign) = download_path(Some(&m), "x", &s, &lib, None).unwrap();
         assert_eq!(p, PathBuf::from("D:/Downloads/").join("ReZero"));
         assert!(assign);
         let flat = DownloadSettings {
@@ -586,26 +598,26 @@ mod tests {
             ..s.clone()
         };
         assert_eq!(
-            download_path(Some(&m), "x", &flat, &lib),
+            download_path(Some(&m), "x", &flat, &lib, None),
             Some((PathBuf::from("D:/Downloads"), false))
         );
         // No download folder: a subfolder of the first library folder, whatever the switch.
         let none = DownloadSettings::default();
         assert_eq!(
-            download_path(Some(&m), "x", &none, &lib),
+            download_path(Some(&m), "x", &none, &lib, None),
             Some((PathBuf::from("E:/Anime").join("ReZero"), true))
         );
         assert_eq!(
-            download_path(None, "Show", &none, &lib),
+            download_path(None, "Show", &none, &lib, None),
             Some((PathBuf::from("E:/Anime").join("Show"), false))
         );
-        assert!(download_path(Some(&m), "x", &none, &[]).is_none());
+        assert!(download_path(Some(&m), "x", &none, &[], None).is_none());
         // Any library folder can be picked, and always gets a subfolder.
         let two = [PathBuf::from("E:/Anime"), PathBuf::from("F:/More")];
         let mut second = flat.clone();
         DownloadTarget::Library(two[1].clone()).save(&mut second);
         assert_eq!(
-            download_path(Some(&m), "x", &second, &two),
+            download_path(Some(&m), "x", &second, &two, None),
             Some((PathBuf::from("F:/More").join("ReZero"), true))
         );
         // The anime's own folder wins when it exists.
@@ -615,19 +627,23 @@ mod tests {
             ..m.clone()
         };
         assert_eq!(
-            download_path(Some(&own), "x", &s, &lib),
+            download_path(Some(&own), "x", &s, &lib, None),
             Some((strip_trailing_separator(&dir), false))
         );
         let gone = AnimeView {
             folder: Some(dir.join("seiton-no-such-folder")),
             ..m.clone()
         };
-        assert!(download_path(Some(&gone), "x", &none, &lib).unwrap().1);
+        assert!(
+            download_path(Some(&gone), "x", &none, &lib, None)
+                .unwrap()
+                .1
+        );
         let off = DownloadSettings {
             use_anime_folder: false,
             ..Default::default()
         };
-        assert!(download_path(Some(&m), "x", &off, &lib).is_none());
+        assert!(download_path(Some(&m), "x", &off, &lib, None).is_none());
     }
 
     #[test]

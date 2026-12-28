@@ -600,7 +600,7 @@ A show that comes on the Schedule is noted with the time (`torrent_show.since`);
 
 #### 8.11.2 Which episodes, and when
 
-`follow::wanted` takes the cached air times. An episode is searched for from its **air time plus the show's offset** (-128 to 128 hours, 0 by default) until 7 days later (a film: a year), unless it is watched, in the library, or has a download (a failed one too: that is for the user to retry). An episode goes to the queue by itself once (`torrent_episode`, state `taken`), whatever happens to it later.
+`follow::wanted` takes the cached air times. An episode is searched for from its **air time plus the show's offset** (-128 to 128 hours, 0 by default) until 7 days later (a film: a year), unless it is watched, in the library (on a disconnected drive too), or has a download (a failed one too: that is for the user to retry). An episode goes to the queue by itself once (`torrent_episode`, state `taken`), whatever happens to it later.
 
 A search that finds nothing is repeated every 15 minutes for 6 hours, every hour for the first day, then every 6 hours; before the air time every hour. A film comes out for home months after its air time, so its wait doubles: the searches are at the start and 1, 3, 7, 15, ... 8191 hours after it (`Wanted::again`), 14 in all. After Seiton was closed it is searched for once, then at the next of those points. A failed search is repeated within 6 hours. What did not fit is searched for again at once when the wishes change. The service loop sleeps until the next one is due (`next_wake`); nothing polls. Work of the user goes first.
 
@@ -608,7 +608,7 @@ When all episodes of a show air at one moment, they are one thing to search for 
 
 #### 8.11.3 Which release
 
-`pick::pick`, for automatic downloads and for a click on an episode (8.11.5) alike. A release counts only when it is certainly the episode (`TorrentPreview.confirmed`, and exactly its number) and has seeders. A film recorded in a cinema (CAM, telesync) does not count as out. **Groups** (in order; empty = any), **quality** (empty = the highest there is) and **never** (whole words; HEVC, x265 and H.265 are one word) come from Settings > Torrents; a show can have its own group, quality and words, which win. Then: group order, resolution, version, seeders.
+`pick::pick`, for automatic downloads and for a click on an episode (8.11.5) alike. A release counts only when it is certainly the episode (`TorrentPreview.confirmed`, and exactly its number, or a double episode with it: "01-02") and has seeders. A film recorded in a cinema (CAM, telesync) does not count as out. **Groups** (in order; empty = any), **quality** (empty = the highest there is) and **never** (whole words; HEVC, x265 and H.265 are one word) come from Settings > Torrents; a show can have its own group, quality and words, which win. Then: group order, resolution, version, a single episode before a double one, seeders. A download counts for every episode inside.
 
 Out but nothing fits, 6 hours after the search started: the user has to choose (`needs_choice`). The Schedule marks the episode and its sidebar entry counts them. The search goes on: the wanted group may be slower. A film stops asking after 7 days, though it is still looked for.
 
@@ -656,7 +656,7 @@ The sidebar badge counts the downloads that failed or are on hold.
 
 ### 9.7 Find torrents (P1, Seanime smart search)
 
-Reachable from the anime page, the context menus ("Find torrents...") and a click on an episode without a release that fits (8.11.5). A right-side drawer (Zeron dialog style, 720 px) with: provider select (built-in sources that support search, default = `discovery.search_source_id`), **Smart search** switch (disabled with tooltip "This provider does not support smart search." when unsupported), query box (debounced 500 ms, empty in smart mode = provider default), episode number input (debounced 500 ms; default = first missing episode or `watched+1`), resolution select (`Any`, `1080`, `720`, `540`, `480`), **Batch** switch (default per `should_look_for_batches`, 12.5), **Best releases** switch (Nyaa: trusted only), "Search across providers" switch with extra provider multi-select (primary provider errors are fatal, secondary provider errors are ignored, 12.3). Warnings shown inline: no provider, provider lacks smart search / best release / batch support. Results table: columns Name, Size, Seeders (badge coloured: >= 20 green, >= 5 amber, else red), Date, Resolution badge, Release group, Batch badge, Best-release badge, Confirmed badge; row click toggles selection (multi-select for download). Footer: "Download N torrents" opens the download dialog (14.6: destination picker with library-path suggestions, "Smart select" for one batch torrent when the anime is finished and episodes are missing, file-selection view). Cache/refresh semantics in 12.3.
+Reachable from the anime page, the context menus ("Find torrents...") and a click on an episode without a release that fits (8.11.5). A right-side drawer (Zeron dialog style, 720 px) with: provider select (built-in sources that support search, default = `discovery.search_source_id`), **Smart search** switch (disabled with tooltip "This provider does not support smart search." when unsupported), query box (debounced 500 ms, empty in smart mode = provider default), episode number input (debounced 500 ms; default = first episode without a file or a download under way, or `watched+1`), resolution select (`Any`, `1080`, `720`, `540`, `480`), **Batch** switch (default per `should_look_for_batches`, 12.5), **Best releases** switch (Nyaa: trusted only), "Search across providers" switch with extra provider multi-select (primary provider errors are fatal, secondary provider errors are ignored, 12.3). Warnings shown inline: no provider, provider lacks smart search / best release / batch support. Results table: columns Name, Size, Seeders (badge coloured: >= 20 green, >= 5 amber, else red), Date, Resolution badge, Release group, Batch badge, Best-release badge, Confirmed badge; row click toggles selection (multi-select for download). Footer: "Download N torrents" opens the download dialog (14.6: destination picker with library-path suggestions, "Smart select" for one batch torrent when the anime is finished and episodes are missing, file-selection view). Cache/refresh semantics in 12.3.
 
 ---
 
@@ -957,10 +957,11 @@ One function, `download::download_path`, for automatic downloads and the Find to
 
 ```rust
 fn download_path(media: Option<&AnimeView>, parsed_title: &str, s: &DownloadSettings,
-                 library_roots: &[PathBuf]) -> Option<(PathBuf, bool)> {
+                 library_roots: &[PathBuf], found: Option<&Path>) -> Option<(PathBuf, bool)> {
     if !s.use_anime_folder { return None }                          // client default
-    // 1. anime folder: set by hand, else the folder the library scan found (LibraryInfo)
-    if let Some(f) = media.and_then(|m| m.folder.as_ref()).filter(|f| f.is_dir()) { return Some((f, false)) }
+    // 1. anime folder: set by hand, else the folder the library scan found (LibraryInfo).
+    //    A saved folder that is gone: the one the library found (moved, renamed), unless its
+    //    drive is disconnected (missing_root): the download waits for that (#432).
     // 2. "Download to" (11.2)
     let (root, subfolder) = match DownloadTarget::of(s, library_roots) {
         Library(root) => (root, true),                               // the picked one, else the first
@@ -973,7 +974,7 @@ fn download_path(media: Option<&AnimeView>, parsed_title: &str, s: &DownloadSett
 ```
 - The whole computation is skipped when `use_anime_folder` is false (Taiga only computed it inside `if (GetTorrentDownloadUseAnimeFolder())` in `HandleFeedDownloadOpen`; so with the option off no destination is passed to the client at all). Without a path Seiton omits `savepath` so the client's own default applies.
 - The app hands the service a `LibraryInfo` (availability, each anime's folder from `LibraryIndex::folders`, the library folders) after every index and whenever the library folders change.
-- Side effect on folders: creating the subfolder and assigning it as the anime's folder MUST happen only after the user-visible download succeeded, not at enqueue time (D-37; Taiga assigned at computation time).
+- Side effect on folders: creating the subfolder and assigning it as the anime's folder MUST happen only after the user-visible download succeeded, not at enqueue time (D-37; Taiga assigned at computation time), and only when the folder is there.
 - `strip_trailing_separator`: remove a trailing `\` or `/` (Taiga: "gets mixed up as an escape character" in command lines). With Rust argv arrays this is defensive only.
 
 **14.3.1 Subfolder name (P2 template):** `settings.download.subfolder_template` (default `%romaji%`, equals Taiga's `anime_item->GetTitle()`; fallback `parsed_title` when the anime is unidentified). Variables: section 20 plus folder-only `%romaji%`, `%english%`, `%native%` (fall back to romaji), `%year%` (start year), `%season%` (`Spring 2024` style). The evaluated string is sanitized by `sanitize_file_name` (`T1:base/file.cpp:ValidateFileName`): remove `<>:"/\|?*`, trim leading whitespace and dots (a hidden folder never reaches the library, #389), trim trailing spaces and dots, then collapse runs of spaces to one. Windows reserved names (`CON`, `PRN`, `AUX`, `NUL`, `COM1..9`, `LPT1..9`) get a `_` after that name, before any extension (Seiton addition).

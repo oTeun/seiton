@@ -380,6 +380,9 @@ jobs:
           # the built-in torrent client, #361). "s" cuts it by ~28% for ~8% on the first frame (measured on aarch64 with 1000 entries); "z" was
           # ~39% smaller but pushed the first frame past the 400 ms budget. Windows stays at 3.
           CARGO_PROFILE_RELEASE_OPT_LEVEL: s
+          # ThinLTO (#439) made this binary 4 MB bigger (30.4 to 34.7 MB). Fat LTO takes about two
+          # minutes more, and the Windows job is still the last to finish.
+          CARGO_PROFILE_RELEASE_LTO: fat
       - name: Split debug symbols
         run: |
           objcopy --only-keep-debug target/release/seiton seiton.debug

@@ -160,7 +160,7 @@ impl Data {
             candidate_ids(coll)
                 .into_iter()
                 .filter_map(|id| self.anime.get(&id))
-                .map(|a| MatchMedia::from_anime(a, None)),
+                .map(|a| MatchMedia::from_anime(a, None, 0)),
         )
     }
 

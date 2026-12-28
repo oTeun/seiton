@@ -50,7 +50,8 @@ pub use hydrator::{
     EpisodeData, Hydration, Hydrator, NoEpisodeData, needs_episode_data, progress_number,
 };
 pub use identify::{
-    Identified, NotIdentified, VIDEO_EXTENSIONS, identify, identify_pinned, is_video_file,
+    Identified, NotIdentified, VIDEO_EXTENSIONS, episodes_of, identify, identify_as,
+    identify_known, is_video_file,
 };
 pub use local_file::{
     FileKind, FileMetadata, FormatHint, LocalFile, ParsedData, SeparatedPath, normalize_path,

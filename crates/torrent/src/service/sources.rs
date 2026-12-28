@@ -1,10 +1,7 @@
-//! Per-anime prefs, feed sources and the cache (11.1, 11.6).
+//! Per-anime prefs, sources and the cache (11.1, 11.6).
 
-use super::check::feed_error_text;
-use super::{FeedTest, TorrentService};
-use crate::feed::parse_rss;
+use super::TorrentService;
 use crate::model::{FeedSource, MediaId};
-use crate::net::{FeedFetch, fetch_feed};
 use crate::repo::AnimePrefs;
 use std::path::PathBuf;
 
@@ -23,6 +20,17 @@ impl TorrentService {
         self.inner.db.sources().unwrap_or_default()
     }
 
+    /// Where releases are searched for. None until the user chooses: no preset is contacted on
+    /// its own (Decisions 21).
+    pub(super) fn search_source(&self) -> Option<FeedSource> {
+        let id = self.state().settings.discovery.search_source_id.clone();
+        self.sources().into_iter().find(|s| s.id == id)
+    }
+
+    pub(super) fn trackers(&self) -> Vec<String> {
+        self.state().settings.download.trackers.clone()
+    }
+
     pub fn save_source(&self, s: FeedSource) {
         self.report(self.inner.db.save_source(&s));
     }
@@ -39,37 +47,14 @@ impl TorrentService {
             .join(crate::util::sanitize_file_name(source_id))
     }
 
-    /// Bytes of the cached feeds and searches (11.6).
+    /// Bytes of the cached searches (11.6).
     pub fn cache_bytes(&self) -> u64 {
         self.inner.db.snapshot_bytes().unwrap_or_default()
     }
 
-    /// Forget the cached feeds and searches. The archive, the queue and the `.torrent` files a
-    /// retry reads stay.
+    /// Forget the cached searches. The queue and the `.torrent` files a retry reads stay.
     pub fn clear_cache(&self) {
         self.report(self.inner.db.clear_snapshots());
         self.state().search_cache.clear();
-    }
-
-    /// Test a feed URL (Discovery "Test" button).
-    pub async fn test_feed(&self, url: &str) -> Result<FeedTest, String> {
-        let body = match fetch_feed(self.inner.http.as_ref(), url, None, None)
-            .await
-            .map_err(|e| e.message)?
-        {
-            FeedFetch::Body { body, .. } => body,
-            FeedFetch::NotModified => String::new(),
-        };
-        let feed = parse_rss(&body).map_err(|e| feed_error_text(&e, url))?;
-        let kind = crate::feed::detect_source(if feed.link.is_empty() {
-            url
-        } else {
-            &feed.link
-        });
-        Ok(FeedTest {
-            item_count: feed.items.len(),
-            first_title: feed.items.first().map(|i| i.title.clone()),
-            kind,
-        })
     }
 }

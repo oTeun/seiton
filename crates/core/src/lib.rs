@@ -20,6 +20,7 @@ pub mod ids;
 pub mod links;
 pub mod preview;
 pub mod query;
+pub mod schedule;
 pub mod score;
 pub mod season;
 pub mod season_review;

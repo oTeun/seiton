@@ -567,6 +567,7 @@ pub fn finish_scan(
             }
             if f.media_id.is_some() {
                 f.metadata.episode = hit.episode;
+                f.metadata.first_episode = hit.episode;
                 f.metadata.kind = Some(hit.kind);
             }
         }
@@ -574,13 +575,16 @@ pub fn finish_scan(
         if ruled.contains(&i) && f.metadata.kind.is_none() {
             f.metadata.kind = Some(FileKind::Main);
             f.metadata.episode = f.parsed_episode().unwrap_or(1).max(0);
+            f.metadata.first_episode = (f.metadata.episode - f.range_len()).max(0);
         }
         let matched = f.media_id.is_some() && f.metadata.kind.is_some();
+        let double = matched && (1..f.metadata.episode).contains(&f.metadata.first_episode);
         new_rows.push(LocalFileRow {
             path: src.path.to_string_lossy().into_owned(),
             parsed: parsed_json(&f),
             media_id: if matched { f.media_id } else { None },
             episode: (matched && f.metadata.episode >= 0).then_some(f.metadata.episode as u32),
+            first_episode: double.then_some(f.metadata.first_episode as u32),
             kind: if matched {
                 f.metadata.kind.map_or("", FileKind::as_str).to_string()
             } else {
@@ -656,6 +660,15 @@ mod tests {
                 String::new()
             },
             ..Default::default()
+        }
+    }
+
+    fn episode(id: u32, n: u32) -> crate::Known {
+        crate::Known::File {
+            anime_id: AnimeId(id),
+            first: n,
+            episode: n,
+            kind: FileKind::Main,
         }
     }
 
@@ -1017,7 +1030,7 @@ mod tests {
         }
         std::fs::remove_dir_all(&root).unwrap();
         std::fs::rename(&away, &root).unwrap();
-        assert_eq!(scan().index.pinned(&kept), Some((AnimeId(99), 7)));
+        assert_eq!(scan().index.known(&kept), episode(99, 7));
 
         // A folder with something left in it was really cleaned up.
         std::fs::remove_file(&deleted).unwrap();
@@ -1032,12 +1045,12 @@ mod tests {
             let target = dir.path().join("target");
             std::fs::rename(folder, &target).unwrap();
             std::os::unix::fs::symlink(&target, folder).unwrap();
-            assert_eq!(scan().index.pinned(&kept), Some((AnimeId(99), 7)));
+            assert_eq!(scan().index.known(&kept), episode(99, 7));
             std::fs::rename(&target, dir.path().join("gone")).unwrap();
             let out = scan();
             assert_eq!((out.summary.shelved, out.summary.removed), (1, 0));
             std::fs::rename(dir.path().join("gone"), &target).unwrap();
-            assert_eq!(scan().index.pinned(&kept), Some((AnimeId(99), 7)));
+            assert_eq!(scan().index.known(&kept), episode(99, 7));
 
             // The error for a linked folder without read permission does not say where it was.
             // Only what is in there is kept. (Root reads everything.)
@@ -1054,7 +1067,7 @@ mod tests {
                 assert_eq!((out.summary.shelved, out.summary.removed), (1, 1));
             }
             mode(0o755);
-            assert_eq!(scan().index.pinned(&kept), Some((AnimeId(99), 7)));
+            assert_eq!(scan().index.known(&kept), episode(99, 7));
         }
     }
 
@@ -1128,7 +1141,7 @@ mod tests {
             restarted.find_episode(AnimeId(99), 7),
             Some(unknown.as_path())
         );
-        assert_eq!(restarted.pinned(&frieren), Some((AnimeId(99), 2)));
+        assert_eq!(restarted.known(&frieren), episode(99, 2));
 
         // Renaming the folder, then the file, as the Library page does.
         let folder = root.join("Renamed");
@@ -1144,7 +1157,7 @@ mod tests {
                 &text(&renamed),
             )
             .unwrap();
-        assert_eq!(scan(true).pinned(&renamed), Some((AnimeId(99), 7)));
+        assert_eq!(scan(true).known(&renamed), episode(99, 7));
 
         // Renamed and moved outside Seiton: the size and mtime still tell which file it is.
         // Every test file has the same size, so give this one its own mtime first.
@@ -1156,7 +1169,7 @@ mod tests {
         let moved = root.join("Sousou no Frieren - 06.mkv");
         std::fs::rename(&renamed, &moved).unwrap();
         for force in [false, true] {
-            assert_eq!(scan(force).pinned(&moved), Some((AnimeId(99), 7)));
+            assert_eq!(scan(force).known(&moved), episode(99, 7));
         }
         assert!(store.local_file_get(&text(&renamed)).unwrap().is_none());
         std::fs::rename(&moved, &renamed).unwrap();

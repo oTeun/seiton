@@ -1,7 +1,8 @@
 //! Released-episode hints (7.6) and library availability.
 
 use super::TorrentService;
-use crate::model::{AnimeLookup, LibraryInfo, MediaId};
+use crate::model::{AnimeView, LibraryInfo, MediaId};
+use crate::search::TorrentPreview;
 use std::collections::HashMap;
 
 /// `kv` key of the released-episode hints (7.6): JSON `{media id: episode}`.
@@ -15,36 +16,30 @@ impl TorrentService {
             return;
         }
         st.library = library;
-        st.pending.reexamine = true;
+        st.followed_at = Some(0);
         drop(st);
         self.wake();
     }
 
-    /// 7.6: raise the persisted "released up to episode N" hint of identified items.
-    pub(super) fn note_released_episodes(
-        &self,
-        items: &[crate::model::ExaminedItem],
-        lookup: &dyn AnimeLookup,
-    ) {
+    /// 7.6: raise the persisted "released up to episode N" hint of an anime to the highest
+    /// episode a search found of it.
+    pub(super) fn note_released(&self, anime: &AnimeView, found: &[TorrentPreview]) {
+        let ranges = found.iter().filter_map(|t| t.range);
+        let count = anime.episode_count.filter(|c| *c > 0);
+        let high = ranges
+            .map(|(_, high)| high)
+            .filter(|n| count.is_none_or(|c| *n <= c))
+            .max();
+        let Some(high) = high.filter(|n| *n > 0) else {
+            return;
+        };
         let mut hints = self.released_episodes();
-        let mut changed = false;
-        for it in items {
-            let Some(id) = it.media_id else { continue };
-            let high = it.episode_range().1;
-            let count = lookup
-                .anime(id)
-                .and_then(|a| a.episode_count)
-                .filter(|c| *c > 0);
-            if high == 0 || count.is_some_and(|c| high > c) {
-                continue;
-            }
-            let e = hints.entry(id.0).or_insert(0);
-            if high > *e {
-                *e = high;
-                changed = true;
-            }
+        let known = hints.entry(anime.id.0).or_insert(0);
+        if high <= *known {
+            return;
         }
-        if changed && let Ok(json) = serde_json::to_string(&hints) {
+        *known = high;
+        if let Ok(json) = serde_json::to_string(&hints) {
             let _ = self.inner.db.store().kv_set(RELEASED_KEY, &json);
         }
     }
@@ -60,7 +55,7 @@ impl TorrentService {
             .unwrap_or_default()
     }
 
-    /// Highest episode of `id` seen released in a torrent feed (7.6, P2 hint).
+    /// Highest episode of `id` seen released (7.6, P2 hint).
     pub fn released_episode(&self, id: MediaId) -> Option<u32> {
         self.released_episodes().get(&id.0).copied()
     }

@@ -99,6 +99,7 @@ impl Shell {
             .or_else(|| self.collections.read(cx).page_anime(id))
             .or_else(|| self.schedule.read(cx).anime(id))
             .or_else(|| self.anime.read(cx).anime(id))
+            .or_else(|| self.state.read(cx).anime(id).cloned())
     }
 }
 

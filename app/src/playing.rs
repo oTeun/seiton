@@ -1,21 +1,22 @@
 //! Now playing (M4): mpv events -> recognition -> update session -> list edits, plus the
 //! library index (play next, open folder). Methods on `AppState`; the bar is in `nowbar.rs`.
 
+use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
 use gpui::{Context, SharedString};
 use seiton_core::AnimeId;
-use seiton_library::StoreEpisodeData;
+use seiton_library::{Known, StoreEpisodeData};
 use seiton_matching::{
-    FileKind, MatchMedia, MediaContainer, NotIdentified, candidate_ids, identify, identify_pinned,
-    normalize_path,
+    FileKind, MatchMedia, MediaContainer, NotIdentified, candidate_ids, identify, identify_as,
+    identify_known, normalize_path,
 };
 use seiton_player::resume::{ResumeTracker, Save};
 use seiton_player::{
     AheadPolicy, Decision, NowPlayingSession, Output, Phase, PlayerEvent, PlayingEpisode,
-    SessionConfig, WatchConfig, decide,
+    SessionConfig, WatchConfig, decide, goes_back,
 };
 use seiton_store::settings::EpisodeAhead;
 
@@ -49,6 +50,10 @@ pub struct NowPlaying {
     pub unrecognized: Option<SharedString>,
     /// Raw media of the current playback (for manual match); `None` once mpv closed it.
     pub media: Option<(Option<String>, Option<String>)>,
+    /// What mpv has open, also while detection is off and `media` is empty (#431).
+    open: Option<(Option<String>, Option<String>)>,
+    /// Whether the open file is a main episode: an opening or special updates nothing.
+    main_episode: bool,
     /// Playback position and duration in seconds, once mpv reports both.
     pub position: Option<(f64, f64)>,
     pub paused: bool,
@@ -79,6 +84,8 @@ impl Default for NowPlaying {
             recognized: None,
             unrecognized: None,
             media: None,
+            open: None,
+            main_episode: false,
             position: None,
             paused: false,
             connected: false,
@@ -232,15 +239,21 @@ impl AppState {
             || StoreEpisodeData::load(store),
             |data| {
                 let mut ids = candidate_ids(self.rows.iter().map(|r| &r.anime));
-                // NP-12: anime chosen for unrecognized media that are not on the list.
-                for id in &self.lib.extra_candidates {
-                    if !ids.contains(id) {
-                        ids.push(*id);
-                    }
+                // Not on the list: anime the user gave a title for (NP-12), and those the
+                // library has files of, so removing one from the list keeps its files.
+                let mut seen: HashSet<AnimeId> = ids.iter().copied().collect();
+                let titled = self.user.iter().filter(|(_, u)| !u.synonyms.is_empty());
+                let mut more: Vec<AnimeId> = titled.map(|(id, _)| *id).collect();
+                if let Some(library) = self.library() {
+                    more.extend(library.rows().iter().filter_map(|r| r.media_id));
                 }
+                more.retain(|id| seen.insert(*id));
+                more.sort_unstable();
+                ids.extend(more);
+                let now = Self::now();
                 ids.into_iter()
                     .filter_map(|id| data.anime(id).or_else(|| self.row(id).map(|r| &r.anime)))
-                    .map(|a| MatchMedia::from_anime(a, self.user.get(&a.id)))
+                    .map(|a| MatchMedia::from_anime(a, self.user.get(&a.id), now))
                     .collect()
             },
         );
@@ -265,6 +278,7 @@ impl AppState {
             PlayerEvent::Connected => self.now.connected = true,
             PlayerEvent::Disconnected => {
                 self.now.connected = false;
+                self.now.open = None;
                 self.save_position(true);
                 self.media_closed(cx);
             }
@@ -273,6 +287,7 @@ impl AppState {
                 self.now.resume = None;
                 self.now.position = None;
                 self.now.paused = false;
+                self.now.open = Some((path.clone(), title.clone()));
                 if self.settings.recognition.detection_enabled {
                     let started = self.now.take_started(path.as_deref());
                     self.now.media = Some((path.clone(), title.clone()));
@@ -306,6 +321,7 @@ impl AppState {
                 self.now.paused = p;
             }
             PlayerEvent::Stopped => {
+                self.now.open = None;
                 self.save_position(true);
                 self.media_closed(cx);
             }
@@ -362,6 +378,49 @@ impl AppState {
         self.positions.clear();
     }
 
+    /// The detection switch changed (#431): off ends the running session without an update, on
+    /// recognizes the file that is open.
+    pub(crate) fn detection_changed(&mut self, cx: &mut Context<Self>) {
+        if !self.settings.recognition.detection_enabled {
+            if self.now.media.take().is_some() {
+                self.save_position(true);
+                self.now.clear_finished();
+                self.leave_empty_now_playing(cx);
+            }
+        } else if self.now.media.is_none()
+            && let Some((path, title)) = self.now.open.clone()
+        {
+            self.now.media = Some((path.clone(), title.clone()));
+            self.recognize(path, title, cx);
+        }
+        self.update_tray();
+        cx.notify();
+    }
+
+    /// NP-03: what the list says about updating to `ep`.
+    fn decide_update(&self, ep: &PlayingEpisode) -> Decision {
+        if !self.now.main_episode {
+            // OP/ED/specials never update the list (DET-06).
+            return Decision::Deny(seiton_player::DenyReason::InvalidEpisode);
+        }
+        let r = &self.settings.recognition;
+        let ahead = match r.episode_ahead {
+            EpisodeAhead::Allow => AheadPolicy::Allow,
+            EpisodeAhead::Confirm => AheadPolicy::Confirm,
+            EpisodeAhead::Ignore => AheadPolicy::Ignore,
+        };
+        let entry = self.row(ep.anime_id).map(|r| &r.entry);
+        decide(ep, entry, r.ignore_outside_library, ahead)
+    }
+
+    /// The list changed: decide again about the episode that is playing (#431).
+    pub(crate) fn redecide_playing(&mut self) {
+        if let Some(ep) = self.now.session.episode() {
+            let decision = self.decide_update(ep);
+            self.now.session.redecide(decision);
+        }
+    }
+
     fn media_closed(&mut self, cx: &mut Context<Self>) {
         let out = self.now.close();
         self.handle_outputs(out, cx);
@@ -396,15 +455,24 @@ impl AppState {
     ) {
         let rec = self.recognition();
         let roots = self.roots();
-        // MATCH-11/16 (#241): a file matched by hand or locked in the library is what the user
-        // said it is. The matcher only runs for the others.
-        let pinned = path.as_deref().and_then(|p| {
-            let (media, episode) = self.library()?.pinned(std::path::Path::new(p))?;
-            Some(identify_pinned(p, &roots, media, episode))
-        });
-        let found = match pinned {
-            Some(id) => Ok(id),
-            None => identify(
+        // #430: a file in the library is what the library says it is. The matcher only runs for
+        // files it does not know.
+        let known = match (path.as_deref(), self.library()) {
+            (Some(p), Some(library)) => (p, library.known(std::path::Path::new(p))),
+            _ => ("", Known::No),
+        };
+        let found = match known {
+            (_, Known::Ignored) => Err(NotIdentified::NotAnEpisode),
+            (
+                p,
+                Known::File {
+                    anime_id,
+                    first,
+                    episode,
+                    kind,
+                },
+            ) => Ok(identify_known(p, &roots, anime_id, (first, episode), kind)),
+            (_, Known::No) => identify(
                 path.as_deref(),
                 title.as_deref(),
                 &roots,
@@ -424,21 +492,11 @@ impl AppState {
                     .as_ref()
                     .map(|a| self.title_of(a))
                     .unwrap_or_else(|| format!("#{}", id.media_id).into());
-                // Batch files carry a range; single files their hydrated episode.
-                let numbers: Vec<u32> = if id.kind == FileKind::Main
-                    && !id.file.parsed.episode_range.is_empty()
-                    && id.hydration == seiton_matching::Hydration::Main
-                {
-                    id.file
-                        .parsed
-                        .episode_range
-                        .iter()
-                        .filter_map(|n| seiton_matching::string_to_int(n))
-                        .filter(|n| *n > 0)
+                // Usually one; a double episode or batch file holds several.
+                let numbers: Vec<u32> = if id.kind == FileKind::Main && id.episode > 0 {
+                    (id.file.metadata.first_episode.max(1)..=id.episode)
                         .map(|n| n as u32)
                         .collect()
-                } else if id.kind == FileKind::Main && id.episode > 0 {
-                    vec![id.episode as u32]
                 } else {
                     Vec::new()
                 };
@@ -452,19 +510,8 @@ impl AppState {
                     total,
                     outside_library: outside,
                 };
-                let r = &self.settings.recognition;
-                let ahead = match r.episode_ahead {
-                    EpisodeAhead::Allow => AheadPolicy::Allow,
-                    EpisodeAhead::Confirm => AheadPolicy::Confirm,
-                    EpisodeAhead::Ignore => AheadPolicy::Ignore,
-                };
-                let entry = self.row(id.media_id).map(|r| r.entry.clone());
-                let decision = if id.kind != FileKind::Main {
-                    // OP/ED/specials never update the list (DET-06).
-                    Decision::Deny(seiton_player::DenyReason::InvalidEpisode)
-                } else {
-                    decide(&ep, entry.as_ref(), r.ignore_outside_library, ahead)
-                };
+                self.now.main_episode = id.kind == FileKind::Main;
+                let decision = self.decide_update(&ep);
                 self.now.recognized = Some(Recognized {
                     anime_id: id.media_id,
                     title,
@@ -474,7 +521,7 @@ impl AppState {
                 // #146: only a file holding one episode has a position worth resuming, and
                 // only while it is not watched yet (a rewatch leaves no row behind). The size
                 // comes from the library index, never from the disk on the UI thread.
-                let progress = entry.as_ref().map_or(0, |e| e.progress);
+                let progress = self.row(id.media_id).map_or(0, |r| r.entry.progress);
                 self.now.resume = match ep.numbers.as_slice() {
                     [n] if *n > progress => Some(ResumeTrack {
                         anime_id: id.media_id,
@@ -568,6 +615,11 @@ impl AppState {
             return;
         };
         let before = self.entry_before(anime_id);
+        // The list moved on in the meantime (#431).
+        if goes_back(before.as_ref(), number) {
+            self.now.session.uncommit();
+            return;
+        }
         if before.is_none() {
             let saved = self.services.store.upsert_anime(&anime, Self::now());
             if self
@@ -632,7 +684,8 @@ impl AppState {
         cx.notify();
     }
 
-    /// MEDIA-04 / MATCH-11: the unrecognized media is `anime`; its title becomes a user synonym.
+    /// MEDIA-04 / MATCH-11: the unrecognized media is `anime`; its title becomes a user synonym,
+    /// and a library file is matched to it like "Match..." does (#430).
     pub fn set_now_playing(&mut self, anime: AnimeId, cx: &mut Context<Self>) {
         let Some((path, title)) = self.now.media.clone() else {
             return;
@@ -647,9 +700,6 @@ impl AppState {
                     .map(|t| seiton_matching::ParsedData::parse(t).title)
             })
             .filter(|t| !t.is_empty());
-        if self.row(anime).is_none() && !self.lib.extra_candidates.contains(&anime) {
-            self.lib.extra_candidates.push(anime);
-        }
         if let Some(t) = parsed {
             let mut u = self.user.get(&anime).cloned().unwrap_or_default();
             if !u.synonyms.iter().any(|s| s.eq_ignore_ascii_case(&t)) {
@@ -659,6 +709,18 @@ impl AppState {
             }
         }
         self.reload_rows(&[anime]);
+        let row = path.as_deref().and_then(|p| {
+            let library = self.library()?;
+            Some(library.row(std::path::Path::new(p))?.path.clone())
+        });
+        if let Some(file) = row {
+            let rec = self.recognition();
+            let episodes = identify_as(&file, &self.roots(), anime, &rec.container, &*rec.data);
+            if let Some(episodes) = episodes {
+                let saved = self.store_match(&file, anime, episodes);
+                self.report(saved, "match the file", cx);
+            }
+        }
         self.recognize(path, title, cx);
         cx.notify();
     }
@@ -824,8 +886,10 @@ pub fn watch_config(settings: &seiton_store::Settings) -> WatchConfig {
 pub fn start_player(state: &gpui::Entity<AppState>, cx: &mut gpui::App) {
     let (config, config_rx) = tokio::sync::watch::channel(watch_config(&state.read(cx).settings));
     state.update(cx, |s, _| s.player_watch = Some(config));
+    let (loads, loads_rx) = async_channel::unbounded();
+    state.update(cx, |s, _| s.player_loads = Some(loads));
     let (tx, rx) = async_channel::unbounded();
-    gpui_tokio::Tokio::handle(cx).spawn(seiton_player::mpv::watch(config_rx, tx));
+    gpui_tokio::Tokio::handle(cx).spawn(seiton_player::mpv::watch(config_rx, loads_rx, tx));
     let weak = state.downgrade();
     cx.spawn(async move |cx| {
         while let Ok(ev) = rx.recv().await {
@@ -864,7 +928,7 @@ mod tests {
                 |data| {
                     ids.iter()
                         .filter_map(|id| data.anime(AnimeId(*id)))
-                        .map(|a| MatchMedia::from_anime(a, None))
+                        .map(|a| MatchMedia::from_anime(a, None, 0))
                         .collect()
                 },
             )

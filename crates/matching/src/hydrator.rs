@@ -57,7 +57,7 @@ pub enum Hydration {
 /// the media's current episode count). Lets the caller prefetch AniZip data and relation
 /// trees only where needed.
 pub fn needs_episode_data(lf: &LocalFile, media: &MatchMedia) -> bool {
-    if lf.is_probably_nc() || lf.is_probably_special() || media.is_movie() {
+    if lf.is_probably_nc() || is_special(lf, media) || media.is_movie() {
         return false;
     }
     match lf.parsed_episode() {
@@ -66,6 +66,12 @@ pub fn needs_episode_data(lf: &LocalFile, media: &MatchMedia) -> bool {
         }
         _ => false,
     }
+}
+
+/// Whether a matched file is an extra of its entry. "Show OVA 2" is one of a series, but a main
+/// episode of the entry "Show OVA".
+fn is_special(lf: &LocalFile, media: &MatchMedia) -> bool {
+    lf.is_probably_special() && !media.is_ova_or_special()
 }
 
 /// Assigns episode numbers and kinds to matched files.
@@ -109,6 +115,23 @@ impl<'a> Hydrator<'a> {
         lf: &mut LocalFile,
         trees: &mut HashMap<AnimeId, Option<MediaTreeAnalysis>>,
     ) -> Hydration {
+        let h = self.assign(lf, trees);
+        // The first episode of a double one moves along with the last.
+        let last = lf.metadata.episode;
+        let first = last - lf.range_len();
+        lf.metadata.first_episode = if lf.is_main() && first >= 1 {
+            first
+        } else {
+            last
+        };
+        h
+    }
+
+    fn assign(
+        &self,
+        lf: &mut LocalFile,
+        trees: &mut HashMap<AnimeId, Option<MediaTreeAnalysis>>,
+    ) -> Hydration {
         let Some(media_id) = lf.media_id else {
             return Hydration::Skipped;
         };
@@ -137,7 +160,7 @@ impl<'a> Hydrator<'a> {
             return Hydration::Nc;
         }
 
-        if lf.is_probably_special() {
+        if is_special(lf, media) {
             // Movies are rarely given specials on AniDB: a "special" file of a movie is the movie.
             if media.is_movie() {
                 set(lf, 1, "1".into(), FileKind::Main);
@@ -321,18 +344,39 @@ mod tests {
             (f.metadata.episode, f.metadata.anidb_episode.as_str()),
             (2, "2")
         );
-        // The range stays for the progress update.
-        assert_eq!(f.parsed.episode_range, ["01", "02"]);
+        assert_eq!(f.metadata.first_episode, 1);
         assert!(!needs_episode_data(&f, c.get(AnimeId(1)).unwrap()));
 
         // One file holding the whole season is the season's last episode (DET-05).
         let mut f = file("E:/Anime/Show/Show - 01-12.mkv", 1);
         assert_eq!(hydrate(&c, &mut f), Hydration::Main);
-        assert_eq!(f.metadata.episode, 12);
+        assert_eq!((f.metadata.first_episode, f.metadata.episode), (1, 12));
 
         // A range past the episode count, with no mapping data, is not a main episode.
         let mut f = file("E:/Anime/Show/Show - 11-13.mkv", 1);
         assert_ne!(hydrate(&c, &mut f), Hydration::Main);
+    }
+
+    /// #430: the files of an OVA, ONA or Special entry are its episodes.
+    #[test]
+    fn files_of_an_ova_entry_are_main() {
+        let c = MediaContainer::new([
+            media(1, "Show OVA", Some(2), MediaFormat::Ova),
+            media(2, "Show Special", Some(1), MediaFormat::Special),
+            media(3, "Show ONA", None, MediaFormat::Ona),
+        ]);
+        for (path, id, episode) in [
+            ("E:/Anime/Show/Show OVA 2.mkv", 1, 2),
+            ("E:/Anime/Show/Show Special.mkv", 2, 1),
+            ("E:/Anime/Show/Show ONA - 03.mkv", 3, 3),
+        ] {
+            let mut f = file(path, id);
+            assert_eq!(hydrate(&c, &mut f), Hydration::Main, "{path}");
+            assert_eq!(f.metadata.kind, Some(FileKind::Main));
+            assert_eq!(f.metadata.episode, episode, "{path}");
+        }
+        let mut op = file("E:/Anime/Show/Show OVA NCOP1.mkv", 1);
+        assert_eq!(hydrate(&c, &mut op), Hydration::Nc);
     }
 
     #[test]

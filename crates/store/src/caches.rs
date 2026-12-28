@@ -5,6 +5,8 @@ use crate::db::{Store, opt};
 use crate::error::Result;
 use rusqlite::{Row, params};
 use seiton_core::AnimeId;
+use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, BTreeSet};
 
 // ---- search -----------------------------------------------------------------------------
 
@@ -22,6 +24,44 @@ pub struct AiringRow {
     pub episode: u32,
     /// Unix seconds.
     pub airing_at: i64,
+}
+
+/// What was asked of one stretch of the past (`Store::airing_past`).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PastAiring {
+    /// Fetched up to here (unix seconds).
+    pub until: i64,
+    /// The anime it was fetched for.
+    pub ids: BTreeSet<u32>,
+}
+
+/// kv key: when the schedule was last refreshed.
+pub(crate) const AIRING_FETCHED_KEY: &str = "schedule.fetched_at";
+/// kv key: the stretches of the past that were fetched, as JSON.
+pub(crate) const AIRING_PAST_KEY: &str = "schedule.past";
+
+const KV_PUT: &str = "INSERT INTO kv(key, value) VALUES (?1, ?2)
+     ON CONFLICT(key) DO UPDATE SET value = excluded.value";
+
+fn put_airing(tx: &rusqlite::Transaction, rows: &[AiringRow], now: i64) -> Result<()> {
+    let mut st = tx.prepare(
+        "INSERT OR REPLACE INTO airing(anime_id, episode, airing_at, fetched_at)
+         VALUES (?1,?2,?3,?4)",
+    )?;
+    for r in rows {
+        st.execute(params![r.anime_id.0, r.episode, r.airing_at, now])?;
+    }
+    Ok(())
+}
+
+/// Forget what is cached of `ids` in `[from, to)`: the rows that replace it follow.
+fn drop_airing(tx: &rusqlite::Transaction, ids: &[AnimeId], from: i64, to: i64) -> Result<()> {
+    let mut st = tx
+        .prepare("DELETE FROM airing WHERE anime_id = ?1 AND airing_at >= ?2 AND airing_at < ?3")?;
+    for id in ids {
+        st.execute(params![id.0, from, to])?;
+    }
+    Ok(())
 }
 
 // ---- mapping ----------------------------------------------------------------------------
@@ -67,6 +107,8 @@ pub struct LocalFileRow {
     pub parsed: serde_json::Value,
     pub media_id: Option<AnimeId>,
     pub episode: Option<u32>,
+    /// First episode of a file that holds several, `episode` being the last (#430).
+    pub first_episode: Option<u32>,
     /// Hydrated kind (main/special/nc/...).
     pub kind: String,
     /// Match pinned by the user: scans keep it as is (MATCH-16).
@@ -95,18 +137,29 @@ fn file_row(r: &Row<'_>) -> rusqlite::Result<LocalFileRow> {
         size: r.get(8)?,
         root: r.get(9)?,
         shelved: r.get::<_, i64>(10)? != 0,
+        first_episode: r.get(11)?,
     })
 }
 
 const FILE_COLS: &str =
-    "path, parsed, media_id, episode, kind, locked, ignored, mtime, size, root, shelved";
+    "path, parsed, media_id, episode, kind, locked, ignored, mtime, size, root, shelved,
+     first_episode";
 
 /// How a scan's row replaces the stored one. A scan never locks or ignores a file itself: it
 /// hands back the rows it read when it started. So where either side is locked or ignored, the
 /// stored match is at least as new (the user may have matched, unlocked or unmatched the file
 /// while the scan ran, #241) and only the facts from the disk are updated.
 fn scan_upsert() -> String {
-    let matched = ["parsed", "media_id", "episode", "kind", "locked", "ignored"].map(|c| {
+    let matched = [
+        "parsed",
+        "media_id",
+        "episode",
+        "first_episode",
+        "kind",
+        "locked",
+        "ignored",
+    ]
+    .map(|c| {
         format!(
             "{c} = CASE WHEN local_file.locked OR local_file.ignored OR excluded.locked
              OR excluded.ignored THEN local_file.{c} ELSE excluded.{c} END"
@@ -128,7 +181,7 @@ fn put_file(
 ) -> Result<()> {
     tx.prepare_cached(&format!(
         "{verb} INTO local_file({FILE_COLS})
-         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11) {on_conflict}"
+         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12) {on_conflict}"
     ))?
     .execute(params![
         f.path,
@@ -142,6 +195,7 @@ fn put_file(
         f.size,
         f.root,
         f.shelved,
+        f.first_episode,
     ])?;
     Ok(())
 }
@@ -197,19 +251,59 @@ impl Store {
     }
 
     // airing
-    /// Replace the whole cached schedule.
-    pub fn airing_replace(&self, rows: &[AiringRow], now: i64) -> Result<()> {
+    /// A refresh of the schedule from `from` on, for the anime `ids`: it replaces what is ahead,
+    /// and what `ids` had since `from`. Older rows stay: past air times hardly change.
+    pub fn airing_refresh(
+        &self,
+        rows: &[AiringRow],
+        ids: &[AnimeId],
+        from: i64,
+        now: i64,
+    ) -> Result<()> {
         self.write(|tx| {
-            tx.execute("DELETE FROM airing", [])?;
-            let mut st = tx.prepare(
-                "INSERT OR REPLACE INTO airing(anime_id, episode, airing_at, fetched_at)
-                 VALUES (?1,?2,?3,?4)",
-            )?;
-            for r in rows {
-                st.execute(params![r.anime_id.0, r.episode, r.airing_at, now])?;
-            }
+            tx.execute("DELETE FROM airing WHERE airing_at >= ?1", [now])?;
+            drop_airing(tx, ids, from, now)?;
+            put_airing(tx, rows, now)?;
+            tx.execute(KV_PUT, (AIRING_FETCHED_KEY, now.to_string()))?;
             Ok(())
         })
+    }
+
+    /// Older rows of `ids`, fetched for `[from, until)`: the start of stretch `block` of the past.
+    pub fn airing_add_past(
+        &self,
+        rows: &[AiringRow],
+        ids: &[AnimeId],
+        block: i64,
+        from: i64,
+        until: i64,
+    ) -> Result<()> {
+        let mut past = self.airing_past()?;
+        let had = past.entry(block).or_default();
+        let asked: BTreeSet<u32> = ids.iter().map(|id| id.0).collect();
+        *had = if had.ids.is_subset(&asked) {
+            PastAiring { until, ids: asked }
+        } else {
+            PastAiring {
+                until: had.until.min(until),
+                ids: &had.ids | &asked,
+            }
+        };
+        let past = serde_json::to_string(&past)?;
+        self.write(|tx| {
+            drop_airing(tx, ids, from, until)?;
+            put_airing(tx, rows, until)?;
+            tx.execute(KV_PUT, (AIRING_PAST_KEY, past))?;
+            Ok(())
+        })
+    }
+
+    /// The stretches of the past that were fetched, by number.
+    pub fn airing_past(&self) -> Result<BTreeMap<i64, PastAiring>> {
+        Ok(self
+            .kv_get(AIRING_PAST_KEY)?
+            .and_then(|v| serde_json::from_str(&v).ok())
+            .unwrap_or_default())
     }
 
     /// Rows with `from <= airing_at < to`, soonest first.
@@ -230,8 +324,12 @@ impl Store {
         })
     }
 
-    /// When the schedule was last refreshed (None if never).
+    /// When the schedule was last refreshed (None if never). Loading older days does not count.
     pub fn airing_fetched_at(&self) -> Result<Option<i64>> {
+        if let Some(at) = self.kv_get(AIRING_FETCHED_KEY)? {
+            return Ok(at.parse().ok());
+        }
+        // Cached by a version without the key.
         self.read(|c| Ok(c.query_row("SELECT MAX(fetched_at) FROM airing", [], |r| r.get(0))?))
     }
 
@@ -398,12 +496,23 @@ impl Store {
         media: Option<AnimeId>,
         episode: Option<u32>,
     ) -> Result<bool> {
+        self.local_file_set_episodes(path, media, None, episode)
+    }
+
+    /// [`Self::local_file_set_match`] for a file that may hold several episodes, from `first`.
+    pub fn local_file_set_episodes(
+        &self,
+        path: &str,
+        media: Option<AnimeId>,
+        first: Option<u32>,
+        episode: Option<u32>,
+    ) -> Result<bool> {
         self.write(|tx| {
             Ok(tx.execute(
                 "UPDATE local_file SET media_id = ?2, episode = ?3, locked = ?4, ignored = 0,
-                 kind = CASE WHEN ?2 IS NULL THEN '' ELSE 'main' END
+                 kind = CASE WHEN ?2 IS NULL THEN '' ELSE 'main' END, first_episode = ?5
                  WHERE path = ?1",
-                params![path, media.map(|m| m.0), episode, media.is_some()],
+                params![path, media.map(|m| m.0), episode, media.is_some(), first],
             )? > 0)
         })
     }
@@ -418,15 +527,15 @@ impl Store {
             FileAction::Unlock => "UPDATE local_file SET locked = 0 WHERE path = ?1",
             FileAction::Ignore => {
                 "UPDATE local_file SET ignored = 1, locked = 0, media_id = NULL, episode = NULL,
-                 kind = '' WHERE path = ?1"
+                 first_episode = NULL, kind = '' WHERE path = ?1"
             }
             // mtime 0 makes the next incremental scan parse the file again.
             FileAction::Unignore => {
                 "UPDATE local_file SET ignored = 0, locked = 0, mtime = 0 WHERE path = ?1"
             }
             FileAction::Unmatch => {
-                "UPDATE local_file SET media_id = NULL, episode = NULL, kind = '', locked = 0,
-                 ignored = 0 WHERE path = ?1"
+                "UPDATE local_file SET media_id = NULL, episode = NULL, first_episode = NULL,
+                 kind = '', locked = 0, ignored = 0 WHERE path = ?1"
             }
         };
         self.write(|tx| Ok(tx.execute(sql, [path])? > 0))

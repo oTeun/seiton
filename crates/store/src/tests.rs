@@ -474,7 +474,7 @@ fn caches_and_clear_per_kind() {
         s.search_cache_get("naruto").unwrap().unwrap().ids,
         [AnimeId(2), AnimeId(1)]
     );
-    s.airing_replace(
+    s.airing_refresh(
         &[
             AiringRow {
                 anime_id: A,
@@ -487,6 +487,8 @@ fn caches_and_clear_per_kind() {
                 airing_at: 100,
             },
         ],
+        &[A, AnimeId(2)],
+        0,
         60,
     )
     .unwrap();
@@ -527,6 +529,7 @@ fn caches_and_clear_per_kind() {
     s.clear_cache(CacheKind::Mapping).unwrap();
     assert!(s.search_cache_get("naruto").unwrap().is_none());
     assert!(s.mapping_get(A).unwrap().is_none());
+    assert_eq!(s.airing_fetched_at().unwrap(), None);
     // Queued anime metadata survives a metadata clear; entries and queue untouched.
     s.clear_cache(CacheKind::Metadata).unwrap();
     assert!(s.get_anime(A).unwrap().is_some());
@@ -534,6 +537,49 @@ fn caches_and_clear_per_kind() {
     assert_eq!(s.history_list(5).unwrap().len(), 1);
     assert_eq!(s.queue_len().unwrap(), 1);
     assert!(s.get_entry(A).unwrap().is_some());
+}
+
+/// #435: a refresh replaces the days it fetched and what is ahead. Older days stay, and loading
+/// them does not make the schedule look refreshed.
+#[test]
+fn a_schedule_refresh_keeps_older_days() {
+    const B: AnimeId = AnimeId(2);
+    let s = store();
+    let row = |anime_id, episode, airing_at| AiringRow {
+        anime_id,
+        episode,
+        airing_at,
+    };
+    let cached = |s: &Store| -> Vec<(u32, u32)> {
+        let rows = s.airing_between(i64::MIN, i64::MAX).unwrap();
+        rows.iter().map(|r| (r.anime_id.0, r.episode)).collect()
+    };
+    let rows = [
+        row(B, 1, 900),
+        row(A, 2, 950),
+        row(A, 3, 1500),
+        row(B, 2, 1600),
+    ];
+    s.airing_refresh(&rows, &[A, B], 800, 1000).unwrap();
+    s.airing_add_past(&[row(A, 1, 100)], &[A], 0, 0, 500)
+        .unwrap();
+    assert_eq!(s.airing_fetched_at().unwrap(), Some(1000));
+    assert_eq!(cached(&s), [(1, 1), (2, 1), (1, 2), (1, 3), (2, 2)]);
+
+    // B was finished: not asked for again. What it had ahead goes, what aired stays. A's
+    // episode moved.
+    let rows = [row(A, 2, 1100), row(A, 3, 1800)];
+    s.airing_refresh(&rows, &[A], 900, 1050).unwrap();
+    assert_eq!(cached(&s), [(1, 1), (2, 1), (1, 2), (1, 3)]);
+
+    // What was asked of the past: one more anime, later, does not make the rest newer.
+    s.airing_add_past(&[], &[B], 0, 0, 700).unwrap();
+    let past = &s.airing_past().unwrap()[&0];
+    assert_eq!((past.until, past.ids.len()), (500, 2));
+    s.airing_add_past(&[], &[A, B], 0, 0, 800).unwrap();
+    assert_eq!(s.airing_past().unwrap()[&0].until, 800);
+    s.clear_cache(CacheKind::Schedule).unwrap();
+    assert!(s.airing_past().unwrap().is_empty() && cached(&s).is_empty());
 }
 
 /// Clear cache drops only anime that neither the list, the history nor a queued edit names:
@@ -617,6 +663,19 @@ fn local_files() {
         !s.local_file_set_match("/a/none.mkv", Some(A), Some(1))
             .unwrap()
     );
+    // #430: a double episode keeps its first one until the match is changed.
+    let first = || {
+        s.local_file_get("/a/op.mkv")
+            .unwrap()
+            .unwrap()
+            .first_episode
+    };
+    s.local_file_set_episodes("/a/op.mkv", Some(A), Some(1), Some(2))
+        .unwrap();
+    assert_eq!(first(), Some(1));
+    s.local_file_action("/a/op.mkv", FileAction::Unmatch)
+        .unwrap();
+    assert_eq!(first(), None);
     s.local_file_set_match("/a/op.mkv", None, None).unwrap();
     let op = s.local_file_get("/a/op.mkv").unwrap().unwrap();
     assert!(op.media_id.is_none() && op.kind.is_empty() && !op.locked);
@@ -1590,7 +1649,7 @@ fn migration_6_scopes_existing_rows_and_isolates_sets() {
 
     // Apply store migration 6; existing rows become scope = 'store'.
     assert_eq!(
-        migrations::run(&mut conn, migrations::MIGRATIONS).unwrap(),
+        migrations::run(&mut conn, &migrations::MIGRATIONS[..6]).unwrap(),
         6
     );
     let store_versions: Vec<(String, u32)> = conn
@@ -1823,4 +1882,50 @@ fn test_build_seeds_when_other_scope_has_higher_version_than_store() {
     let copy = Store::open(test.db_path()).unwrap();
     assert_eq!(copy.schema_version().unwrap(), migrations::latest_version());
     assert_eq!(copy.schema_version_for("plugin").unwrap(), 99);
+}
+
+/// #429: an anime added here before the first login, that is further along on AniList.
+#[test]
+fn an_add_does_not_undo_what_the_server_has_seen() {
+    let entry = |id: u32, status, progress| {
+        let mut e = ListEntry::new(AnimeId(id));
+        e.status = status;
+        e.progress = progress;
+        e
+    };
+    let s = Store::open_in_memory().unwrap();
+    use ListStatus::{Completed, Current, Planning, Repeating};
+    // Local add, what AniList has, what stays.
+    let cases = [
+        ((Current, 5), (Completed, 28), (Completed, 28)),
+        ((Current, 5), (Repeating, 2), (Repeating, 2)),
+        ((Planning, 0), (Current, 3), (Current, 3)),
+        ((Current, 5), (Current, 3), (Current, 5)),
+        ((Completed, 12), (Current, 3), (Completed, 12)),
+        ((Current, 3), (Current, 3), (Current, 3)),
+    ];
+    let mut server = Vec::new();
+    for (id, (local, remote, _)) in (1u32..).zip(cases) {
+        s.upsert_anime(&Anime::new(AnimeId(id)), 1).unwrap();
+        s.apply_edit(AnimeId(id), &entry(id, local.0, local.1), 1)
+            .unwrap();
+        let mut e = entry(id, remote.0, remote.1);
+        e.remote_id = Some(seiton_core::EntryId(100 + u64::from(id)));
+        server.push(e);
+    }
+    s.replace_list_from_server(&server).unwrap();
+    for (id, (_, _, after)) in (1u32..).zip(cases) {
+        let e = s.get_entry(AnimeId(id)).unwrap().unwrap();
+        assert_eq!((e.status, e.progress), after, "anime {id}");
+        assert_eq!(e.remote_id, Some(seiton_core::EntryId(100 + u64::from(id))));
+    }
+    // What the server won is not sent any more.
+    assert_eq!(s.queue_len().unwrap(), 3);
+
+    // An edit of an entry that was synced before is not an add: it stays.
+    let mut e = s.get_entry(AnimeId(1)).unwrap().unwrap();
+    (e.status, e.progress) = (Current, 4);
+    s.apply_edit(AnimeId(1), &e, 1).unwrap();
+    s.replace_list_from_server(&server).unwrap();
+    assert_eq!(s.get_entry(AnimeId(1)).unwrap().unwrap().progress, 4);
 }

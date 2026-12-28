@@ -44,6 +44,19 @@ pub struct NextAiring {
     pub airing_at: i64,
 }
 
+impl NextAiring {
+    /// The episode that airs next at `now`. This is a cached answer: once its time has passed
+    /// that episode is out, and one more for every week since.
+    pub fn episode_at(&self, now: i64) -> u32 {
+        const WEEK: i64 = 7 * 24 * 60 * 60;
+        if self.airing_at <= 0 || now < self.airing_at {
+            return self.episode;
+        }
+        let weeks = u32::try_from((now - self.airing_at) / WEEK).unwrap_or(u32::MAX);
+        self.episode.saturating_add(weeks).saturating_add(1)
+    }
+}
+
 /// Edge to a related media node (enough for tree walks without fetching the node).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Relation {
@@ -666,6 +679,24 @@ mod tests {
             s.estimate_last_aired_episode(&FuzzyDate::new(2024, 2, 1)),
             0
         );
+    }
+
+    #[test]
+    fn a_passed_airing_time_counts_as_aired() {
+        const DAY: i64 = 24 * 60 * 60;
+        let next = NextAiring {
+            episode: 5,
+            airing_at: 100 * DAY,
+        };
+        assert_eq!(next.episode_at(100 * DAY - 1), 5);
+        assert_eq!(next.episode_at(100 * DAY), 6);
+        assert_eq!(next.episode_at(106 * DAY), 6);
+        assert_eq!(next.episode_at(107 * DAY), 7);
+        let unknown = NextAiring {
+            airing_at: 0,
+            ..next
+        };
+        assert_eq!(unknown.episode_at(100 * DAY), 5);
     }
 
     #[test]

@@ -669,6 +669,7 @@ impl HomePage {
                 cx.listener(move |_, ev: &MouseDownEvent, _, cx| {
                     cx.emit(HomeEvent::OpenMenu(ContextMenu {
                         anime: id,
+                        episode: None,
                         position: ev.position,
                     }))
                 }),

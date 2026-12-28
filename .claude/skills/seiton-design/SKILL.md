@@ -19,6 +19,9 @@ selection and save behaviour is in `docs/FEATURES.md`, "Decisions".
 - **Status nobody acts on.** Remove a widget that only reports that things are normal or idle.
   Don't shrink it or fold it away.
 - **The same thing twice.** One place per action and per fact on a screen.
+- **A reason behind a hover.** `avoid/reason-in-tooltip.png`: the notice said "not running" and hid
+  the port that was in use in a tooltip, which floated over the notice itself. Put the reason in
+  the line.
 - **A setting instead of a decision.** Pick the good default. Existing settings only go when the
   product owner says so.
 - **Seams.** Glow, gradients and dividers must not leave a line or a cut where the sidebar, the

@@ -25,6 +25,7 @@ mod connectivity;
 mod engine;
 mod events;
 mod images;
+mod past;
 mod seasons;
 mod update;
 
@@ -45,6 +46,7 @@ pub use images::{
     HttpImages, ImageCache, ImageRequest, ImageResponse, ImageTransport, RETRY_COOLDOWN_SECS,
     file_name_for,
 };
+pub use past::{past_block, past_missing, past_until};
 pub use seasons::{
     SEASON_MAX_MISSING, SeasonOutcome, in_season, review_season, season_key, season_needs_refresh,
 };

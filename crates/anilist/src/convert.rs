@@ -436,7 +436,8 @@ pub struct ListChunk {
     pub has_next_chunk: bool,
 }
 
-/// `data` of `MediaListCollection`: skips custom lists (they repeat entries) and dedupes by media id.
+/// `data` of `MediaListCollection`, one item per anime. Custom lists come last: they repeat
+/// entries, but one "hidden from status lists" is only there (#429).
 pub fn parse_list_collection(data: &Value, now_unix: i64) -> Result<ListChunk> {
     let coll = data
         .get("MediaListCollection")
@@ -444,19 +445,14 @@ pub fn parse_list_collection(data: &Value, now_unix: i64) -> Result<ListChunk> {
         .ok_or_else(|| Error::Parse("missing MediaListCollection".into()))?;
     let mut items: Vec<ListItem> = Vec::new();
     let mut seen = std::collections::HashSet::new();
-    for list in coll
-        .get("lists")
-        .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
-    {
-        if list
-            .get("isCustomList")
-            .and_then(Value::as_bool)
-            .unwrap_or(false)
-        {
-            continue;
-        }
+    let is_custom = |list: &&Value| {
+        let custom = list.get("isCustomList").and_then(Value::as_bool);
+        custom.unwrap_or(false)
+    };
+    let lists = coll.get("lists").and_then(Value::as_array);
+    let (custom, status): (Vec<&Value>, Vec<&Value>) =
+        lists.into_iter().flatten().partition(is_custom);
+    for list in status.into_iter().chain(custom) {
         for e in list
             .get("entries")
             .and_then(Value::as_array)
@@ -724,7 +720,7 @@ mod tests {
     }
 
     #[test]
-    fn collection_skips_custom_lists_and_dupes() {
+    fn collection_reads_custom_lists_last_and_skips_dupes() {
         let entry = |id: u64, media: u32| {
             json!({"id": id, "status": "CURRENT", "score": 0, "progress": 1, "repeat": 0, "private": false,
                 "notes": "", "startedAt": {}, "completedAt": {}, "updatedAt": 5,
@@ -732,12 +728,12 @@ mod tests {
         };
         let data = json!({"MediaListCollection": {"hasNextChunk": true, "lists": [
             {"isCustomList": false, "entries": [entry(1, 10), entry(2, 11)]},
-            {"isCustomList": true, "entries": [entry(3, 12)]},
-            {"isCustomList": false, "entries": [entry(4, 10)]}]}});
+            {"isCustomList": true, "entries": [entry(3, 12), entry(5, 13)]},
+            {"isCustomList": false, "entries": [entry(4, 10), entry(5, 13)]}]}});
         let c = parse_list_collection(&data, NOW).unwrap();
         assert!(c.has_next_chunk);
         let ids: Vec<u32> = c.items.iter().map(|i| i.entry.anime_id.0).collect();
-        assert_eq!(ids, vec![10, 11]);
+        assert_eq!(ids, vec![10, 11, 13, 12]);
         assert_eq!(c.items[1].anime.titles.romaji, "T11");
     }
 

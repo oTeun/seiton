@@ -3,6 +3,7 @@
 //! play commands (random anime, next of last watched) and file actions. Methods on
 //! `AppState`; the pages call them.
 
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
@@ -14,6 +15,7 @@ use seiton_library::rules::CompiledRules;
 use seiton_library::scan::{self, ScanStage};
 use seiton_library::watch::FolderWatcher;
 use seiton_library::{LibraryIndex, ScanOptions, StoreEpisodeData};
+use seiton_matching::MatchMedia;
 use seiton_store::FileAction;
 
 use crate::state::{AppState, OrLog};
@@ -21,6 +23,10 @@ use crate::state::{AppState, OrLog};
 /// How long the folders must be quiet before a watcher rescan, and the longest wait.
 const WATCH_QUIET: Duration = Duration::from_secs(5);
 const WATCH_MAX_WAIT: Duration = Duration::from_secs(60);
+/// How long the list must be quiet before files are matched against it again (#430).
+const LIST_QUIET: Duration = Duration::from_secs(5);
+/// kv: the candidates the stored matches were made with.
+const CANDIDATES_KEY: &str = "library.candidates";
 /// Time between periodic rescans (LIBR-05).
 const RESCAN_EVERY: Duration = Duration::from_secs(30 * 60);
 
@@ -39,8 +45,10 @@ pub struct LibraryRuntime {
     manual_pending: bool,
     watcher: Option<FolderWatcher>,
     periodic: bool,
-    /// Anime picked for unrecognized media that are not on the list (NP-12).
-    pub extra_candidates: Vec<AnimeId>,
+    /// [`AppState::candidate_key`] of the last scan.
+    scanned_for: u64,
+    /// Wakes the task that matches files again when the list changes (#430).
+    list_changed: Option<async_channel::Sender<()>>,
     /// Media a recognition notification was shown for (once per file, NP-13).
     pub notified: Option<String>,
 }
@@ -67,6 +75,7 @@ impl AppState {
             .await
             .unwrap_or_default()
         });
+        self.match_again_on_list_changes(cx);
         cx.spawn(async move |this, cx| {
             let index = load.await.unwrap_or_default();
             let _ = this.update(cx, |s, cx| {
@@ -80,6 +89,64 @@ impl AppState {
             });
         })
         .detach();
+    }
+
+    /// #430: match the files again when anime, titles or synonyms on the list changed. Quick
+    /// changes (a first sync, a bulk edit) end in one scan.
+    fn match_again_on_list_changes(&mut self, cx: &mut Context<Self>) {
+        let (tx, rx) = async_channel::bounded::<()>(1);
+        self.lib.list_changed = Some(tx);
+        cx.spawn(async move |this, cx| {
+            while rx.recv().await.is_ok() {
+                loop {
+                    cx.background_executor().timer(LIST_QUIET).await;
+                    if rx.try_recv().is_err() {
+                        break;
+                    }
+                }
+                let ok = this.update(cx, |s, cx| {
+                    if s.library().is_some() && s.lib.scanned_for != s.candidate_key() {
+                        s.scan_library(false, false, cx);
+                    }
+                });
+                if ok.is_err() {
+                    break;
+                }
+            }
+        })
+        .detach();
+    }
+
+    /// `rows` changed; see [`Self::match_again_on_list_changes`].
+    pub(crate) fn library_list_changed(&self) {
+        if let Some(tx) = &self.lib.list_changed {
+            let _ = tx.try_send(());
+        }
+    }
+
+    /// What the list says about recognition, as one number: cheap enough to compare after every
+    /// edit, where building the candidates is not. The scan itself decides with their
+    /// fingerprint.
+    fn candidate_key(&self) -> u64 {
+        let one = |id: AnimeId, f: &dyn Fn(&mut DefaultHasher)| {
+            let mut h = DefaultHasher::new();
+            id.hash(&mut h);
+            f(&mut h);
+            h.finish()
+        };
+        let list = self.rows.iter().map(|r| {
+            let a = &r.anime;
+            one(a.id, &|h| {
+                let t = &a.titles;
+                (&t.romaji, &t.english, &t.native, &t.user_preferred).hash(h);
+                (&a.synonyms, a.episodes, a.start_date.year).hash(h);
+                a.format.map(|f| f as u8).hash(h);
+                a.relations.iter().for_each(|r| r.id.hash(h));
+            })
+        });
+        let titled = self.user.iter().filter(|(_, u)| !u.synonyms.is_empty());
+        let user = titled.map(|(id, u)| one(*id, &|h| u.synonyms.hash(h)));
+        list.chain(user).fold(0, u64::wrapping_add)
     }
 
     /// Re-read the index from the store (after a file action).
@@ -113,6 +180,7 @@ impl AppState {
             return;
         }
         self.library_busy = true;
+        self.lib.scanned_for = self.candidate_key();
         self.lib.progress = Some(ScanStage::Discovering);
         let (rules, errors) = CompiledRules::compile(
             &self.settings.library.match_rules,
@@ -123,6 +191,8 @@ impl AppState {
         let mut opts = self.scan_options();
         let torrents = self.services.torrents.clone();
         let rec = self.recognition();
+        // Nothing to match against (logged out, or the list is not read yet): keep the matches.
+        let has_list = !self.rows.is_empty();
         let store = self.services.store.clone();
         let sync = self.services.sync.clone();
         let online = self.connectivity != seiton_sync::Connectivity::Offline;
@@ -166,6 +236,12 @@ impl AppState {
                         let _ = ptx.try_send(s);
                     };
                     opts.unfinished = torrents.unfinished_files();
+                    // #430: other candidates than the stored matches were made with.
+                    let candidates = MatchMedia::fingerprint_all(container.media()).to_string();
+                    let stored = store
+                        .kv_get(CANDIDATES_KEY)
+                        .or_log("the scanned candidates");
+                    let full = full || (has_list && stored.as_ref() != Some(&candidates));
                     Ok::<_, String>(scan::prepare_scan(
                         existing,
                         &folders,
@@ -204,6 +280,12 @@ impl AppState {
                 store
                     .local_files_apply(&out.put, &out.remove)
                     .map_err(|e| format!("Could not save library scan: {e}"))?;
+                if has_list {
+                    let candidates = MatchMedia::fingerprint_all(container.media()).to_string();
+                    store
+                        .kv_set(CANDIDATES_KEY, &candidates)
+                        .or_log("the scanned candidates");
+                }
                 // The files are saved: keep the new index even if the cleanup below fails.
                 let saved = store
                     .local_dirs_replace(&out.scanned_roots, &out.dirs)
@@ -331,43 +413,81 @@ impl AppState {
                 } else {
                     None
                 };
-                let m = &self.settings.mpv;
-                let cfg = seiton_player::LaunchConfig {
-                    executable: m.path.clone(),
-                    ipc_name: m.ipc_name.clone(),
-                    extra_args: m.extra_args.clone(),
-                };
-                let title = self.display_title(id);
-                match seiton_player::launch::play(&cfg, path, start) {
-                    Ok(()) => {
-                        self.now.started = Some(path.to_path_buf());
-                        match start {
-                            Some(at) => self.flash(
-                                format!(
-                                    "Resuming {title} \u{b7} Ep {n} at {}",
-                                    seiton_player::resume::clock(at)
-                                ),
-                                false,
-                            ),
-                            None => self.flash(format!("Playing {title} \u{b7} Ep {n}"), false),
-                        }
-                    }
-                    // #291: point at the setup helper, which finds or installs mpv.
-                    Err(e) => self.flash_with_action(
-                        if e.kind() == std::io::ErrorKind::NotFound {
-                            "Seiton could not find mpv, which it needs to play episodes."
-                                .to_string()
-                        } else {
-                            format!("Could not start mpv: {e}")
-                        },
-                        "Set up mpv",
-                        crate::state::ToastActionKind::SetupHelper(crate::setup_helper::Tool::Mpv),
-                    ),
-                }
+                let path = path.to_path_buf();
+                self.open_in_mpv(
+                    path,
+                    start,
+                    format!("{} \u{b7} Ep {n}", self.display_title(id)),
+                    cx,
+                );
             }
             None => self.flash(format!("Episode {n} not found"), true),
         }
         cx.notify();
+    }
+
+    /// Open the file `path` (`name`, for the message) in the mpv that is running, else in a new
+    /// one (#431): Seiton follows a single mpv.
+    fn open_in_mpv(
+        &mut self,
+        path: PathBuf,
+        start: Option<f64>,
+        name: String,
+        cx: &mut Context<Self>,
+    ) {
+        let m = &self.settings.mpv;
+        let cfg = seiton_player::LaunchConfig {
+            executable: m.path.clone(),
+            ipc_name: m.ipc_name.clone(),
+            extra_args: m.extra_args.clone(),
+        };
+        let (done, taken) = tokio::sync::oneshot::channel();
+        if let Some(loads) = &self.player_loads {
+            let _ = loads.try_send(seiton_player::Load {
+                path: path.to_string_lossy().into_owned(),
+                start: seiton_player::launch::start_position(&cfg, start),
+                done,
+            });
+        }
+        self.now.started = Some(path.clone());
+        cx.spawn(async move |this, cx| {
+            let opened = if taken.await == Ok(true) {
+                Ok(())
+            } else {
+                seiton_player::launch::play(&cfg, &path, start)
+            };
+            let _ = this.update(cx, |s, cx| {
+                match opened {
+                    Ok(()) => {
+                        let text = match start {
+                            Some(at) => {
+                                format!("Resuming {name} at {}", seiton_player::resume::clock(at))
+                            }
+                            None => format!("Playing {name}"),
+                        };
+                        s.flash(text, false);
+                    }
+                    Err(e) => {
+                        s.now.started = None;
+                        // #291: point at the setup helper, which finds or installs mpv.
+                        s.flash_with_action(
+                            if e.kind() == std::io::ErrorKind::NotFound {
+                                "Seiton could not find mpv, which it needs to play episodes."
+                                    .to_string()
+                            } else {
+                                format!("Could not start mpv: {e}")
+                            },
+                            "Set up mpv",
+                            crate::state::ToastActionKind::SetupHelper(
+                                crate::setup_helper::Tool::Mpv,
+                            ),
+                        );
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     /// The saved position of episode `n` (#146), while it is not watched yet.
@@ -421,6 +541,12 @@ impl AppState {
     /// Episodes of `id` in the library.
     pub fn available_episodes(&self, id: AnimeId) -> Vec<u32> {
         self.library().map_or_else(Vec::new, |l| l.available(id))
+    }
+
+    /// Episodes of `id` in the library, those on a disconnected drive too (#432).
+    pub fn owned_episodes(&self, id: AnimeId) -> Vec<u32> {
+        let away = self.library().map_or_else(Vec::new, |l| l.away(id));
+        [self.available_episodes(id), away].concat()
     }
 
     /// "Play random anime" (Ctrl+R): its next episode.
@@ -477,6 +603,10 @@ impl AppState {
                 if matches!(action, FileAction::Unmatch | FileAction::Unignore) {
                     self.scan_library(false, false, cx);
                 }
+                // What is playing goes by the library (MATCH-12).
+                if matches!(action, FileAction::Ignore) {
+                    self.recognize_again(&p, cx);
+                }
             }
             Ok(false) => self.flash("Action unavailable for this file", false),
             Err(e) => self.flash(format!("Could not update file: {e}"), true),
@@ -496,13 +626,9 @@ impl AppState {
         cx: &mut Context<Self>,
     ) {
         let p = path.to_string_lossy();
-        let saved = self
-            .services
-            .store
-            .local_file_set_match(&p, Some(id), Some(episode));
-        match saved {
+        let name = path.file_name().unwrap_or_default().to_string_lossy();
+        match self.store_match(&p, id, seiton_matching::episodes_of(&name, episode)) {
             Ok(true) => {
-                self.library_rows_changed();
                 self.flash(format!("Matched to {title} \u{b7} Ep {episode}"), false);
                 self.recognize_again(&p, cx);
             }
@@ -512,11 +638,29 @@ impl AppState {
         cx.notify();
     }
 
+    /// The file at `path` is episodes `first..=episode` of `id`, because the user said so. False
+    /// when the library no longer has it.
+    pub(crate) fn store_match(
+        &mut self,
+        path: &str,
+        id: AnimeId,
+        (first, episode): (u32, u32),
+    ) -> seiton_store::Result<bool> {
+        let first = (first < episode).then_some(first);
+        let store = &self.services.store;
+        let saved = store.local_file_set_episodes(path, Some(id), first, Some(episode))?;
+        if saved {
+            self.library_rows_changed();
+        }
+        Ok(saved)
+    }
+
     /// The user changed stored files: show them now. A scan that is running read the files
     /// before the change (the store keeps it, but the scan's index will not have it), so it is
     /// followed by another one.
     fn library_rows_changed(&mut self) {
         self.reload_library_index();
+        self.recognition_cache = None;
         if self.library_busy {
             self.library_rescan = true;
         }

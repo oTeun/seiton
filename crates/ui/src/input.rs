@@ -69,8 +69,8 @@ pub fn text_input(theme: &Theme, state: &Entity<InputState>) -> Div {
         // The shared control height (#348): a field and its Browse… or Add button line up.
         .h(ui_size(layout::CONTROL_H))
         .flex()
-        .flex_col()
-        .justify_center()
+        .flex_row()
+        .items_center()
         .px(px(12.0))
         .rounded(px(layout::CONTROL_RADIUS))
         .border_1()
@@ -78,7 +78,8 @@ pub fn text_input(theme: &Theme, state: &Entity<InputState>) -> Div {
         .bg(ink(0.04))
         .text_size(ui_size(layout::TEXT_FIELD))
         .text_color(theme.text)
-        .child(Input::new(state))
+        // In a box of its own: the input itself fills its parent, with the text at the top.
+        .child(div().flex_1().min_w_0().child(Input::new(state)))
 }
 
 /// A compact search field: magnifier glyph plus [`Input`], the height of the filter pills

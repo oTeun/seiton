@@ -1,8 +1,7 @@
 //! Settings > Torrents (SET-TOR-01..03, SET-ADV-02 torrent part, DATA-07 torrent part): one
-//! page with the usual settings and an Advanced fold for the rest (11). Its Filters row opens
-//! the filter list (11.3, `torrents/filters.rs`) in place of the page. The torrent caches
-//! (11.6) are cleared under Network & Storage. Everything saves as it changes; text fields
-//! when Enter is pressed or they lose focus (#36).
+//! page with the usual settings and a block for the chosen client (#437), each with an Advanced
+//! fold for the rest (11). The torrent caches (11.6) are cleared under Network & Storage.
+//! Everything saves as it changes; text fields when Enter is pressed or they lose focus (#36).
 
 use std::cell::Cell;
 use std::path::Path;
@@ -18,7 +17,7 @@ use seiton_torrent::TorrentSettings;
 use seiton_torrent::download::DownloadTarget;
 use seiton_torrent::model::FeedSource;
 use seiton_torrent::settings::{BuiltinSettings, ClientKind, ExternalMode, QueueStart};
-use seiton_ui::button::btn_ghost;
+use seiton_ui::button::{btn_ghost, icon_button};
 use seiton_ui::dialog::text_tooltip;
 use seiton_ui::icons::{Icon, icon};
 use seiton_ui::theme::{Theme, ink, layout};
@@ -33,10 +32,11 @@ use crate::pages::text_field;
 use crate::pages::torrents::{caption, read_input, select_box, set_input};
 use crate::torrent_service::{QBT_SECRET, TRANSMISSION_SECRET};
 
-/// Horizontal padding of settings rows (matches `settings::kit::ROW_PAD_X`, #348).
-const SETTINGS_ROW_PAD_X: f32 = 20.0;
-/// The page's Advanced fold (see `SettingsView::fold_trigger`).
-const ADVANCED: &str = "tor-advanced";
+/// The Advanced folds of the page's blocks, in page order (see `SettingsView::fold_trigger`):
+/// the general settings, then the client's own.
+pub(super) const ADVANCED: [&str; 2] = [GENERAL_ADVANCED, CLIENT_ADVANCED];
+const GENERAL_ADVANCED: &str = "tor-advanced";
+const CLIENT_ADVANCED: &str = "tor-client-advanced";
 
 #[derive(Clone)]
 pub struct TorSettingsForm {
@@ -50,8 +50,9 @@ pub struct TorSettingsForm {
     qbt_user: Entity<InputState>,
     qbt_pass: Entity<InputState>,
     qbt_category: Entity<InputState>,
-    /// A tag to add to the qBittorrent tags (shown as chips).
-    qbt_tag_new: Entity<InputState>,
+    /// What is typed after the + of the list in `adding`.
+    chip_new: Entity<InputState>,
+    adding: Option<ChipList>,
     qbt_path: Entity<InputState>,
     tr_host: Entity<InputState>,
     tr_port: Entity<InputState>,
@@ -62,7 +63,6 @@ pub struct TorSettingsForm {
     bi_port: Entity<InputState>,
     bi_down: Entity<InputState>,
     bi_up: Entity<InputState>,
-    feed_test: Option<String>,
     qbt_test: Option<String>,
     tr_test: Option<String>,
     message: Option<String>,
@@ -72,8 +72,43 @@ pub struct TorSettingsForm {
     tr_found: Option<String>,
     /// Open select popover (key), as in `select_box`.
     pub open: Option<String>,
-    /// Scroll to the Advanced fold the next time it is drawn (see `scroll_here`).
-    reveal: Rc<Cell<bool>>,
+    /// Scroll to this Advanced fold the next time it is drawn (see `scroll_here`).
+    reveal: Rc<Cell<Option<&'static str>>>,
+}
+
+/// A list of words edited as chips.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ChipList {
+    Groups,
+    Never,
+    QbtTags,
+}
+
+impl ChipList {
+    fn id(self) -> &'static str {
+        match self {
+            Self::Groups => "st-groups",
+            Self::Never => "st-never",
+            Self::QbtTags => "st-qbt-tags",
+        }
+    }
+
+    /// The words, separated by commas.
+    fn of(self, s: &TorrentSettings) -> String {
+        match self {
+            Self::Groups => s.automatic.wishes.groups.join(","),
+            Self::Never => s.automatic.wishes.never.join(","),
+            Self::QbtTags => s.clients.qbittorrent.tags.clone(),
+        }
+    }
+
+    fn set(self, s: &mut TorrentSettings, words: String) {
+        match self {
+            Self::Groups => s.automatic.wishes.groups = validate::split_tags(&words),
+            Self::Never => s.automatic.wishes.never = validate::split_tags(&words),
+            Self::QbtTags => s.clients.qbittorrent.tags = words,
+        }
+    }
 }
 
 fn masked(
@@ -94,6 +129,7 @@ impl TorSettingsForm {
     pub fn clear_transient(&mut self) {
         self.message = None;
         self.open = None;
+        self.adding = None;
     }
 
     pub fn new(window: &mut Window, cx: &mut Context<SettingsView>) -> Self {
@@ -108,7 +144,8 @@ impl TorSettingsForm {
             qbt_user: text_field(window, cx, "Username"),
             qbt_pass: masked(window, cx, "Password"),
             qbt_category: text_field(window, cx, "Category"),
-            qbt_tag_new: text_field(window, cx, "Add a tag"),
+            chip_new: text_field(window, cx, ""),
+            adding: None,
             qbt_path: text_field(window, cx, "Auto-detected"),
             tr_host: text_field(window, cx, "127.0.0.1"),
             tr_port: text_field(window, cx, "9091"),
@@ -118,7 +155,6 @@ impl TorSettingsForm {
             bi_port: text_field(window, cx, "Automatic"),
             bi_down: text_field(window, cx, "No limit"),
             bi_up: text_field(window, cx, "No limit"),
-            feed_test: None,
             qbt_test: None,
             tr_test: None,
             message: None,
@@ -194,12 +230,12 @@ impl TorSettingsForm {
             |this, v, _, cx| this.tor_set(cx, |s| s.clients.qbittorrent.category = v),
         );
         cx.subscribe_in(
-            &self.qbt_tag_new,
+            &self.chip_new,
             window,
-            |this, _, ev: &InputEvent, window, cx| {
-                if let InputEvent::PressEnter { .. } = ev {
-                    this.add_qbt_tags(window, cx);
-                }
+            |this, _, ev: &InputEvent, window, cx| match ev {
+                InputEvent::PressEnter { .. } => this.add_chips(true, window, cx),
+                InputEvent::Blur => this.add_chips(false, window, cx),
+                _ => {}
             },
         )
         .detach();
@@ -296,11 +332,8 @@ impl TorSettingsForm {
 impl SettingsView {
     /// Load the torrent settings into the fields (Settings page opened).
     pub(crate) fn sync_torrent_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.state.update(cx, |st, _| {
-            st.refresh_torrent_settings();
-            st.torrent.filters = st.services.torrents.filters();
-        });
         let (s, qbt_found, tr_found) = self.state.update(cx, |st, _| {
+            st.refresh_torrent_settings();
             let svc = &st.services.torrents;
             let found = |kind| {
                 svc.found_client(kind)
@@ -365,60 +398,81 @@ impl SettingsView {
         cx.notify();
     }
 
-    /// Add the typed tag(s) to qBittorrent's tags.
-    fn add_qbt_tags(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let input = self.tor.qbt_tag_new.clone();
-        let typed = read_input(&input, cx);
-        if typed.is_empty() {
-            return;
-        }
-        self.tor_set(cx, |s| {
-            let q = &mut s.clients.qbittorrent;
-            q.tags = validate::add_tags(&q.tags, &typed);
-        });
+    /// The + of a list: a field for what to add.
+    fn start_chip(&mut self, list: ChipList, window: &mut Window, cx: &mut Context<Self>) {
+        self.tor.adding = Some(list);
+        let input = self.tor.chip_new.clone();
         set_input(&input, "", window, cx);
+        input.update(cx, |i, cx| i.focus(window, cx));
+        cx.notify();
     }
 
-    /// qBittorrent's tags as removable chips, then a field to add more.
-    fn qbt_tag_editor(&self, theme: &Theme, tags: &str, cx: &mut Context<Self>) -> AnyElement {
-        let chips = validate::split_tags(tags)
+    /// Add what was typed, and stay for the next one while `more`.
+    fn add_chips(&mut self, more: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(list) = self.tor.adding else {
+            return;
+        };
+        let input = self.tor.chip_new.clone();
+        let typed = read_input(&input, cx);
+        if typed.is_empty() || !more {
+            self.tor.adding = None;
+        }
+        if !typed.is_empty() {
+            self.tor_set(cx, |s| list.set(s, validate::add_tags(&list.of(s), &typed)));
+            set_input(&input, "", window, cx);
+        }
+        cx.notify();
+    }
+
+    /// A list as removable chips, then a + for one more.
+    fn chips(
+        &self,
+        theme: &Theme,
+        s: &TorrentSettings,
+        list: ChipList,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let id = list.id();
+        let chips = validate::split_tags(&list.of(s))
             .into_iter()
             .enumerate()
-            .map(|(i, tag)| {
-                let name = tag.clone();
+            .map(|(i, name)| {
+                let removed = name.clone();
                 div()
                     .flex()
                     .flex_row()
                     .items_center()
-                    .gap(px(2.0))
-                    .pl(px(8.0))
-                    .pr(px(2.0))
-                    .py(px(2.0))
-                    .rounded(px(layout::CONTROL_RADIUS))
-                    .bg(ink(0.06))
+                    .gap(px(4.0))
+                    .pl(px(10.0))
+                    .pr(px(6.0))
+                    .h(ui_size(26.0))
+                    .rounded_full()
+                    .border_1()
+                    .border_color(theme.border_strong)
                     .text_size(ui_size(layout::TEXT_SMALL))
-                    .child(tag)
+                    .child(name)
                     .child(
-                        div()
-                            .id(ElementId::NamedInteger("st-qbt-tag-rm".into(), i as u64))
+                        seiton_ui::focus::control(div(), theme)
+                            .id((id, i))
+                            .role(gpui::Role::Button)
+                            .aria_label(SharedString::from(format!("Remove {removed}")))
                             .p(px(2.0))
-                            .rounded(px(layout::RADIUS_SM))
+                            .rounded_full()
                             .cursor_pointer()
                             .hover(|s| s.bg(ink(0.10)))
                             .child(
                                 icon(Icon::Close)
-                                    .size(px(12.0))
+                                    .size(px(10.0))
                                     .text_color(theme.text_muted),
                             )
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.tor_set(cx, |s| {
-                                    let q = &mut s.clients.qbittorrent;
-                                    q.tags = validate::remove_tag(&q.tags, &name);
-                                })
+                                    list.set(s, validate::remove_tag(&list.of(s), &removed));
+                                });
                             })),
                     )
             });
-        div()
+        let row = div()
             .flex_1()
             .max_w(px(560.0))
             .flex()
@@ -426,15 +480,21 @@ impl SettingsView {
             .flex_wrap()
             .justify_end()
             .items_center()
-            .gap(px(6.0))
-            .children(chips)
-            .child(self.field(theme, &self.tor.qbt_tag_new, Some(160.0)))
-            .child(
-                btn_ghost(theme, "Add")
-                    .id("st-qbt-tag-add")
-                    .on_click(cx.listener(|this, _, window, cx| this.add_qbt_tags(window, cx))),
+            .gap(px(8.0))
+            .children(chips);
+        if self.tor.adding == Some(list) {
+            row.child(self.field(theme, &self.tor.chip_new, Some(160.0)))
+        } else {
+            row.child(
+                icon_button(theme, Icon::Plus, true)
+                    .id((id, usize::MAX))
+                    .tooltip(text_tooltip("Add"))
+                    .on_click(
+                        cx.listener(move |this, _, window, cx| this.start_chip(list, window, cx)),
+                    ),
             )
-            .into_any_element()
+        }
+        .into_any_element()
     }
 
     /// A typed password goes to the keyring and leaves the field.
@@ -511,47 +571,6 @@ impl SettingsView {
         cx.notify();
     }
 
-    fn test_current_feed(&mut self, cx: &mut Context<Self>) {
-        let (svc, url) = {
-            let t = &self.state.read(cx).torrent;
-            let url = t
-                .sources
-                .iter()
-                .find(|s| s.id == t.settings.discovery.source_id)
-                .map(|s| s.latest_url.clone())
-                .unwrap_or_default();
-            (self.state.read(cx).services.torrents.clone(), url)
-        };
-        if url.is_empty() {
-            return;
-        }
-        self.tor.feed_test = Some("Testing\u{2026}".into());
-        let task = gpui_tokio::Tokio::spawn(cx, async move { svc.test_feed(&url).await });
-        cx.spawn(async move |this, cx| {
-            let r = task.await;
-            let _ = this.update(cx, |this, cx| {
-                this.tor.feed_test = Some(match r {
-                    Ok(Ok(t)) => {
-                        let word = if t.item_count == 1 { "item" } else { "items" };
-                        match t.first_title {
-                            Some(first) if !first.is_empty() => format!(
-                                "{} {word} ({}), first: {first}",
-                                t.item_count,
-                                t.kind.label(),
-                            ),
-                            _ => format!("{} {word} ({})", t.item_count, t.kind.label()),
-                        }
-                    }
-                    Ok(Err(e)) => e,
-                    Err(e) => e.to_string(),
-                });
-                cx.notify();
-            });
-        })
-        .detach();
-        cx.notify();
-    }
-
     fn clear_client_password(&mut self, account: &'static str, cx: &mut Context<Self>) {
         let msg = match seiton_platform::secrets::save_secret(account, "") {
             Ok(()) => "Password removed from the keyring.".to_string(),
@@ -598,9 +617,9 @@ impl SettingsView {
         cx.notify();
     }
 
-    /// Settings > Torrents (11): what decides whether and where something downloads, then
-    /// everything else in one Advanced fold.
-    pub(super) fn torrents_page(&mut self, theme: &Theme, cx: &mut Context<Self>) -> Section {
+    /// Settings > Torrents (11): what decides whether and where something downloads, then the
+    /// chosen client's own settings in a block of their own (#437).
+    pub(super) fn torrents_page(&mut self, theme: &Theme, cx: &mut Context<Self>) -> Vec<Section> {
         let (s, sources) = {
             let t = &self.state.read(cx).torrent;
             (t.settings.clone(), t.sources.clone())
@@ -619,48 +638,60 @@ impl SettingsView {
                     cx,
                 ),
             )
-            .found_by("automatic downloads");
-        let page = self.releases_feed_row(page, theme, &s, &sources, cx);
-        let page = page
-            .row(
-                theme,
-                "Filters",
-                "",
-                btn_ghost(theme, "Edit")
-                    .id("st-edit-filters")
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        this.commit_settings_fields(window, cx);
-                        this.show_torrent_filters(true, cx);
-                    }))
-                    .into_any_element(),
-            )
-            .found_by("select prefer rank skip discard resolution release group");
-        let page = self.client_rows(page, theme, &s, cx);
+            .found_by("automatic downloads schedule");
+        let page = self.wishes_rows(page, theme, &s, cx);
+        let page = self.search_on_row(page, theme, &s, &sources, cx);
         let page = self.download_to_row(page, theme, &s, cx);
+        // Last: the block below is about the client picked here.
+        let page = self.client_row(page, theme, &s, cx);
 
-        let more = Section::new("").heading(theme, "Automatic downloads");
-        let more = self.automatic_rows(more, theme, &s, cx);
-        let more = self.feed_rows(more.heading(theme, "Feeds"), theme, &s, &sources, cx);
-        let more = self.download_rows(more.heading(theme, "Downloads"), theme, &s, cx);
-        let more = more.heading(theme, s.download.client.label());
-        let more = match s.download.client {
-            ClientKind::Builtin => self.builtin_rows(more, theme, &s, cx),
-            ClientKind::QBittorrent => self.qbt_rows(more, theme, &s, cx),
-            ClientKind::Transmission => self.start_client_row(more, theme, &s, cx),
-            ClientKind::External => self.external_rows(more, theme, &s, cx),
+        let more = self.download_rows(Section::new(""), theme, &s, cx);
+        let more = self.custom_feed_rows(more, theme, &sources, cx);
+        let (open, trigger) = self.fold_trigger(GENERAL_ADVANCED, cx);
+        let trigger = trigger.relative().child(self.scroll_here(GENERAL_ADVANCED));
+        let page = page
+            .advanced_rows(more)
+            .fold(open, "Advanced", None, trigger);
+        vec![page, self.client_block(theme, &s, cx)]
+    }
+
+    /// Everything that only concerns the chosen client, under its name (#437).
+    fn client_block(
+        &mut self,
+        theme: &Theme,
+        s: &TorrentSettings,
+        cx: &mut Context<Self>,
+    ) -> Section {
+        let client = s.download.client;
+        let block = Section::new(client.label());
+        let (block, more) = match client {
+            ClientKind::Builtin => (
+                self.builtin_rows(block, theme, s, cx),
+                self.builtin_network_rows(theme, s, cx),
+            ),
+            ClientKind::QBittorrent => (
+                self.qbt_connection(block, theme, s, cx),
+                self.qbt_rows(theme, s, cx),
+            ),
+            ClientKind::Transmission => {
+                return self.transmission_connection(block, theme, s, cx);
+            }
+            ClientKind::External => return self.external_rows(block, theme, s, cx),
         };
-        let (open, trigger) = self.fold_trigger(ADVANCED, cx);
-        let trigger = trigger.relative().child(self.scroll_here());
-        page.advanced_rows(more)
+        let (open, trigger) = self.fold_trigger(CLIENT_ADVANCED, cx);
+        let trigger = trigger.relative().child(self.scroll_here(CLIENT_ADVANCED));
+        block
+            .advanced_rows(more)
             .fold(open, "Advanced", None, trigger)
     }
 
-    /// Scrolls the page to its parent once, after [`TorSettingsForm::reveal`] was set.
-    fn scroll_here(&self) -> impl gpui::IntoElement + use<> {
+    /// Scrolls the page to its parent once, after [`TorSettingsForm::reveal`] was set to `fold`.
+    fn scroll_here(&self, fold: &'static str) -> impl gpui::IntoElement + use<> {
         let (reveal, scroll) = (self.tor.reveal.clone(), self.scroll.clone());
         canvas(
             move |bounds, window, _| {
-                if reveal.take() {
+                if reveal.get() == Some(fold) {
+                    reveal.set(None);
                     let mut offset = scroll.offset();
                     offset.y -= bounds.top() - scroll.bounds().top() - px(layout::SPACE_2XL);
                     scroll.set_offset(offset);
@@ -674,14 +705,16 @@ impl SettingsView {
         .size_full()
     }
 
-    /// Open the Advanced fold, and scroll to it when `reveal`.
-    pub(super) fn open_torrent_advanced(&mut self, reveal: bool) {
-        self.form.folds.insert(ADVANCED);
-        self.tor.reveal.set(reveal);
+    /// Open these Advanced folds, and scroll to the first when `reveal`.
+    pub(super) fn open_torrent_advanced(&mut self, folds: &[&'static str], reveal: bool) {
+        self.form.folds.extend(folds);
+        self.tor
+            .reveal
+            .set(folds.first().copied().filter(|_| reveal));
     }
 
-    /// The feed for new releases with its Test button and result (11.1).
-    fn releases_feed_row(
+    /// Where releases are searched for (11.1). None until it is chosen (Decisions 21).
+    fn search_on_row(
         &mut self,
         section: Section,
         theme: &Theme,
@@ -692,45 +725,35 @@ impl SettingsView {
         let source_sel = select_box(
             theme,
             self.tor.open.as_deref(),
-            "st-source",
-            220.0,
-            &s.discovery.source_id,
+            "st-search-source",
+            260.0,
+            &s.discovery.search_source_id,
             sources
                 .iter()
+                .filter(|s| s.search_url.is_some() || s.id == "subsplease")
                 .map(|s| (s.id.clone(), s.name.clone().into()))
                 .collect(),
-            |this, v, _, cx| this.tor_set(cx, |s| s.discovery.source_id = v),
+            |this, v, _, cx| this.tor_set(cx, |s| s.discovery.search_source_id = v),
             cx,
         );
         section
             .row(
                 theme,
-                "New releases feed",
-                "Feeds are third-party sites not hosted or verified by Seiton.",
+                "Search on",
+                "",
                 div()
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .gap(px(layout::SPACE_SM))
+                    .id("st-search-on")
+                    .tooltip(text_tooltip(
+                        "Third-party sites, not hosted or verified by Seiton.",
+                    ))
                     .child(source_sel)
-                    .child(
-                        btn_ghost(theme, "Test")
-                            .id("st-test-feed")
-                            .on_click(cx.listener(|this, _, _, cx| this.test_current_feed(cx))),
-                    )
                     .into_any_element(),
             )
-            .found_by("rss source nyaa")
-            .children(self.tor.feed_test.clone().map(|t| {
-                div()
-                    .px(px(SETTINGS_ROW_PAD_X))
-                    .py(px(6.0))
-                    .child(caption(theme, t))
-            }))
+            .found_by("feed rss source site nyaa animetosho subsplease")
     }
 
-    /// Which client downloads, and how Seiton reaches it (11.4).
-    fn client_rows(
+    /// Which client downloads (11.4).
+    fn client_row(
         &mut self,
         section: Section,
         theme: &Theme,
@@ -751,84 +774,57 @@ impl SettingsView {
             |this, v, _, cx| this.tor_set(cx, |s| s.download.client = v),
             cx,
         );
-        let section = section
+        section
             .row(theme, "BitTorrent client", "", client_sel)
-            .found_by("built-in qbittorrent transmission external app");
-        match client {
-            ClientKind::Builtin => section,
-            ClientKind::QBittorrent => self.qbt_connection(section, theme, s, cx),
-            ClientKind::Transmission => self.transmission_connection(section, theme, s, cx),
-            ClientKind::External => self.external_connection(section, theme, s, cx),
-        }
+            .found_by("built-in qbittorrent transmission external app")
     }
 
-    /// When automatic downloads start and how often the feed is checked (8.11).
-    fn automatic_rows(
+    /// The releases to take (#438); a show can have its own (the star).
+    fn wishes_rows(
         &mut self,
         section: Section,
         theme: &Theme,
         s: &TorrentSettings,
         cx: &mut Context<Self>,
     ) -> Section {
-        let open = self.tor.open.clone();
-        let wait = select_box(
+        let saved = &s.automatic.wishes.quality;
+        let quality = select_box(
             theme,
-            open.as_deref(),
-            "st-auto-wait",
-            160.0,
-            &s.automatic.wait_minutes,
-            wait_choices(s.automatic.wait_minutes),
-            |this, v, _, cx| this.tor_set(cx, |s| s.automatic.wait_minutes = v),
-            cx,
-        );
-        let d = &s.discovery;
-        let check = select_box(
-            theme,
-            open.as_deref(),
-            "st-auto-check",
-            160.0,
-            &d.auto_check.then_some(d.check_interval_min),
-            check_choices(d.check_interval_min),
-            |this, v: Option<u32>, _, cx| {
-                this.tor_set(cx, |s| {
-                    s.discovery.auto_check = v.is_some();
-                    if let Some(minutes) = v {
-                        s.discovery.check_interval_min = minutes;
-                    }
-                })
-            },
+            self.tor.open.as_deref(),
+            "st-quality",
+            260.0,
+            saved,
+            quality_choices(saved),
+            |this, v, _, cx| this.tor_set(cx, |s| s.automatic.wishes.quality = v),
             cx,
         );
         section
-            .row(theme, "Wait for a better release", "", wait)
-            .row(theme, "Check for new torrents", "", check)
-            .found_by("background interval minutes")
+            .row(
+                theme,
+                "Groups",
+                "",
+                self.chips(theme, s, ChipList::Groups, cx),
+            )
+            .found_by("release group fansub prefer")
+            .row(theme, "Quality", "", quality)
+            .found_by("resolution 1080p 720p")
+            .row(
+                theme,
+                "Never",
+                "",
+                self.chips(theme, s, ChipList::Never, cx),
+            )
+            .found_by("skip words hevc exclude")
     }
 
-    /// The search feed and custom feeds (11.1).
-    fn feed_rows(
+    /// Feeds the user added themselves (11.1).
+    fn custom_feed_rows(
         &mut self,
-        section: Section,
+        mut section: Section,
         theme: &Theme,
-        s: &TorrentSettings,
         sources: &[FeedSource],
         cx: &mut Context<Self>,
     ) -> Section {
-        let search_sel = select_box(
-            theme,
-            self.tor.open.as_deref(),
-            "st-search-source",
-            220.0,
-            &s.discovery.search_source_id,
-            sources
-                .iter()
-                .filter(|s| s.search_url.is_some() || s.id == "subsplease")
-                .map(|s| (s.id.clone(), s.name.clone().into()))
-                .collect(),
-            |this, v, _, cx| this.tor_set(cx, |s| s.discovery.search_source_id = v),
-            cx,
-        );
-        let mut section = section.row(theme, "Search feed", "", search_sel);
         for src in sources.iter().filter(|s| !s.builtin) {
             let id = src.id.clone();
             section = section.row(
@@ -986,7 +982,7 @@ impl SettingsView {
         .detach();
     }
 
-    /// "Start qBittorrent automatically" (#285): off, downloads wait until it runs.
+    /// "Start automatically" (#285): off, downloads wait until the client runs.
     fn start_client_row(
         &mut self,
         section: Section,
@@ -997,7 +993,7 @@ impl SettingsView {
         section
             .row(
                 theme,
-                &format!("Start {} automatically", s.download.client.label()),
+                "Start automatically",
                 "",
                 self.tor_toggle(
                     theme,
@@ -1010,7 +1006,7 @@ impl SettingsView {
             .found_by("launch executable")
     }
 
-    /// The built-in client (15.6, #361): limits, seeding and how others reach it.
+    /// The built-in client (15.6, #361): limits and seeding.
     fn builtin_rows(
         &mut self,
         section: Section,
@@ -1060,6 +1056,17 @@ impl SettingsView {
                     cx,
                 ),
             )
+    }
+
+    /// How others reach the built-in client.
+    fn builtin_network_rows(
+        &mut self,
+        theme: &Theme,
+        s: &TorrentSettings,
+        cx: &mut Context<Self>,
+    ) -> Section {
+        let port = self.tor.bi_port.clone();
+        Section::new("")
             .row(
                 theme,
                 "Open a port on the router (UPnP)",
@@ -1072,7 +1079,7 @@ impl SettingsView {
                     .child(self.tor_toggle(
                         theme,
                         "st-bi-upnp",
-                        b.upnp,
+                        s.clients.builtin.upnp,
                         |s, v| s.clients.builtin.upnp = v,
                         cx,
                     ))
@@ -1082,8 +1089,7 @@ impl SettingsView {
                 theme,
                 "Port",
                 "",
-                self.field(theme, &f.bi_port, Some(110.0))
-                    .into_any_element(),
+                self.field(theme, &port, Some(110.0)).into_any_element(),
             )
     }
 
@@ -1144,7 +1150,7 @@ impl SettingsView {
         cx: &mut Context<Self>,
     ) -> Section {
         let f = self.tor.clone();
-        section
+        let section = section
             .row(
                 theme,
                 "Web UI address",
@@ -1166,7 +1172,8 @@ impl SettingsView {
                 &found_hint(&s.clients.qbittorrent.path, &f.qbt_found),
                 self.path_field(theme, &f.qbt_path, cx).into_any_element(),
             )
-            .found_by("qbittorrent path")
+            .found_by("qbittorrent path");
+        self.start_client_row(section, theme, s, cx)
             .row(
                 theme,
                 "Test connection",
@@ -1197,15 +1204,9 @@ impl SettingsView {
     }
 
     /// What qBittorrent does with a torrent it gets.
-    fn qbt_rows(
-        &mut self,
-        section: Section,
-        theme: &Theme,
-        s: &TorrentSettings,
-        cx: &mut Context<Self>,
-    ) -> Section {
+    fn qbt_rows(&mut self, theme: &Theme, s: &TorrentSettings, cx: &mut Context<Self>) -> Section {
         let qbt = &s.clients.qbittorrent;
-        self.start_client_row(section, theme, s, cx)
+        Section::new("")
             .row(
                 theme,
                 "Category",
@@ -1213,7 +1214,12 @@ impl SettingsView {
                 self.field(theme, &self.tor.qbt_category, None)
                     .into_any_element(),
             )
-            .row(theme, "Tags", "", self.qbt_tag_editor(theme, &qbt.tags, cx))
+            .row(
+                theme,
+                "Tags",
+                "",
+                self.chips(theme, s, ChipList::QbtTags, cx),
+            )
             .row(
                 theme,
                 "Add paused",
@@ -1262,7 +1268,7 @@ impl SettingsView {
     ) -> Section {
         let f = self.tor.clone();
         let tr = &s.clients.transmission;
-        section
+        let section = section
             .row(
                 theme,
                 "RPC address",
@@ -1296,7 +1302,8 @@ impl SettingsView {
                 &found_hint(&tr.path, &f.tr_found),
                 self.path_field(theme, &f.tr_path, cx).into_any_element(),
             )
-            .found_by("transmission path")
+            .found_by("transmission path");
+        self.start_client_row(section, theme, s, cx)
             .row(
                 theme,
                 "Test connection",
@@ -1311,8 +1318,8 @@ impl SettingsView {
             .found_by("transmission")
     }
 
-    /// The application that opens torrents.
-    fn external_connection(
+    /// The application that opens torrents, and what it gets (11.5).
+    fn external_rows(
         &mut self,
         section: Section,
         theme: &Theme,
@@ -1332,9 +1339,10 @@ impl SettingsView {
             |this, v, _, cx| this.tor_set(cx, |s| s.download.external.mode = v),
             cx,
         );
-        section.row(theme, "Application", "", mode_sel).when(
-            s.download.external.mode == ExternalMode::Custom,
-            |el| {
+        let custom = s.download.external.mode == ExternalMode::Custom;
+        section
+            .row(theme, "Application", "", mode_sel)
+            .when(custom, |el| {
                 el.stacked(
                     theme,
                     "Application path",
@@ -1342,19 +1350,14 @@ impl SettingsView {
                     self.path_field(theme, &self.tor.app_path, cx)
                         .into_any_element(),
                 )
-            },
-        )
-    }
-
-    /// What the external application gets (11.5).
-    fn external_rows(
-        &mut self,
-        section: Section,
-        theme: &Theme,
-        s: &TorrentSettings,
-        cx: &mut Context<Self>,
-    ) -> Section {
-        section
+                .row(
+                    theme,
+                    "Extra arguments",
+                    "",
+                    self.field(theme, &self.tor.app_args, None)
+                        .into_any_element(),
+                )
+            })
             .row(
                 theme,
                 "Open downloaded .torrent files",
@@ -1379,15 +1382,6 @@ impl SettingsView {
                     cx,
                 ),
             )
-            .when(s.download.external.mode == ExternalMode::Custom, |el| {
-                el.row(
-                    theme,
-                    "Extra arguments",
-                    "",
-                    self.field(theme, &self.tor.app_args, None)
-                        .into_any_element(),
-                )
-            })
     }
 }
 
@@ -1423,31 +1417,14 @@ fn with_saved(usual: &[u32], saved: u32) -> Vec<u32> {
     all
 }
 
-fn minutes_label(m: u32) -> SharedString {
-    match m {
-        60 => "1 hour".into(),
-        m if m.is_multiple_of(60) => format!("{} hours", m / 60).into(),
-        m => format!("{m} minutes").into(),
-    }
-}
-
-/// The choices for "Wait for a better release" (8.11.2), 0 = don't wait.
-fn wait_choices(saved: u32) -> Vec<(u32, SharedString)> {
-    with_saved(&[0, 15, 30, 60, 120, 360], saved)
-        .into_iter()
-        .map(|m| match m {
-            0 => (0, "Don't wait".into()),
-            m => (m, minutes_label(m)),
-        })
-        .collect()
-}
-
-/// The choices for "Check for new torrents": `None` is off.
-fn check_choices(saved: u32) -> Vec<(Option<u32>, SharedString)> {
-    let minutes = with_saved(&[15, 30, 60, 120, 360], saved);
-    std::iter::once((None, "Off".into()))
-        .chain(minutes.into_iter().map(|m| (Some(m), minutes_label(m))))
-        .collect()
+/// The choices for "Quality", with the saved one when it is none of them.
+fn quality_choices(saved: &str) -> Vec<(String, SharedString)> {
+    let mut all = vec![(String::new(), "Highest".into())];
+    let usual = ["2160p", "1080p", "720p", "480p"];
+    let other = (!saved.is_empty() && !usual.contains(&saved)).then_some(saved);
+    let some = usual.into_iter().chain(other);
+    all.extend(some.map(|q| (q.to_owned(), SharedString::from(q.to_owned()))));
+    all
 }
 
 /// The choices for "Stop seeding at", with the saved one when it is none of them.
@@ -1483,26 +1460,31 @@ mod tests {
     use super::*;
 
     #[test]
-    fn interval_choices_keep_a_saved_value() {
-        let labels = |saved| {
-            check_choices(saved)
-                .into_iter()
-                .map(|(_, l)| l.to_string())
-                .collect::<Vec<_>>()
+    fn quality_choices_keep_a_saved_value() {
+        let labels = |saved| -> Vec<String> {
+            let choices = quality_choices(saved).into_iter();
+            choices.map(|(_, l)| l.to_string()).collect()
         };
-        let usual = [
-            "Off",
-            "15 minutes",
-            "30 minutes",
-            "1 hour",
-            "2 hours",
-            "6 hours",
-        ];
-        assert_eq!(labels(60), usual);
-        assert_eq!(labels(45)[3], "45 minutes");
-        assert_eq!(labels(45).len(), usual.len() + 1);
-        assert_eq!(wait_choices(0)[0], (0, "Don't wait".into()));
-        assert_eq!(wait_choices(90)[4], (90, "90 minutes".into()));
+        let usual = ["Highest", "2160p", "1080p", "720p", "480p"];
+        assert_eq!(labels(""), usual);
+        assert_eq!(labels("720p"), usual);
+        assert_eq!(labels("540p")[5], "540p");
+    }
+
+    #[test]
+    fn chips_edit_their_own_list() {
+        let mut s = TorrentSettings::default();
+        for (list, words) in [
+            (ChipList::Groups, "SubsPlease,Erai-raws"),
+            (ChipList::Never, "HEVC"),
+            (ChipList::QbtTags, "anime"),
+        ] {
+            list.set(&mut s, words.into());
+            assert_eq!(list.of(&s), words);
+        }
+        assert_eq!(s.automatic.wishes.groups, ["SubsPlease", "Erai-raws"]);
+        assert_eq!(s.automatic.wishes.never, ["HEVC"]);
+        assert_eq!(s.clients.qbittorrent.tags, "anime");
     }
 
     #[test]

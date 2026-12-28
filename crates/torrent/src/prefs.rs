@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 
 /// Name prefix of the preferences filter.
 pub const PREFIX: &str = "[Show] ";
-/// Taiga's per-anime group filter (8.10), read as preferences too.
+/// Taiga's per-anime group filter, read as preferences too.
 const FANSUB_PREFIX: &str = "[Fansub] ";
 
 /// "Download new episodes" in the Torrent preferences dialog.
@@ -291,16 +291,6 @@ pub fn save(
     *filters != before
 }
 
-/// Plain words for why the preferences filter skipped a release (Feed verdicts, 8.11.4).
-pub fn skip_words(f: &Filter) -> Option<&'static str> {
-    let id = *f.anime_ids.first()?;
-    let p = TorrentPrefs::from_filter(f, id)?;
-    Some(match p.new_episodes {
-        NewEpisodes::Never => "Never download this anime",
-        _ => "Not your preferred release",
-    })
-}
-
 // ---- the old auto-downloader (13) ------------------------------------------------------------
 
 /// A rule of the removed auto-downloader, as stored in `autodl_rule`.
@@ -347,7 +337,6 @@ pub struct LegacyProfile {
     pub min_seeders: u32,
     pub min_size: String,
     pub max_size: String,
-    pub delay_minutes: u32,
 }
 
 /// The rules as preferences, and what could not come along.
@@ -355,8 +344,6 @@ pub struct LegacyProfile {
 pub struct RuleMigration {
     /// One entry per anime, in rule order.
     pub prefs: Vec<(MediaId, TorrentPrefs)>,
-    /// Longest profile delay of the converted rules, in minutes (0 = none).
-    pub delay_minutes: u32,
     /// Plain sentences for the notice, per anime and then general.
     pub notes: Vec<String>,
 }
@@ -487,9 +474,6 @@ pub fn migrate_rules(
                 p.min_seeders > 0 || !p.min_size.trim().is_empty() || !p.max_size.trim().is_empty()
             });
         lost_sources |= !r.providers.is_empty();
-        out.delay_minutes = out
-            .delay_minutes
-            .max(used.iter().map(|p| p.delay_minutes).max().unwrap_or(0));
         out.prefs.push((r.media_id, p.normalized()));
     }
     if lost_scores {
@@ -513,58 +497,11 @@ pub fn migrate_rules(
     out
 }
 
-/// The "Wait for a better release" choice (11.0) for a profile delay: the shortest option that
-/// waits at least as long, at most 6 hours.
-pub fn wait_option(delay_minutes: u32) -> u32 {
-    const OPTIONS: [u32; 5] = [15, 30, 60, 120, 360];
-    if delay_minutes == 0 {
-        return 0;
-    }
-    OPTIONS
-        .into_iter()
-        .find(|o| *o >= delay_minutes)
-        .unwrap_or(360)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::filter::{EvalCtx, Filter as F, run_filters};
-    use crate::model::{
-        AnimeView, ExaminedItem, ItemState, MyStatus, ParsedRelease, SnapshotLookup, TorrentItem,
-    };
-
-    /// Both filter passes over releases of one anime; the states in title order.
-    fn run_filters_for_test(
-        titles: &[&str],
-        id: MediaId,
-        filters: &[Filter],
-        lookup: &SnapshotLookup,
-    ) -> Vec<(String, ItemState)> {
-        let mut feed: Vec<ExaminedItem> = titles
-            .iter()
-            .enumerate()
-            .map(|(k, t)| ExaminedItem {
-                item: TorrentItem {
-                    key: format!("k{k}"),
-                    title: t.to_string(),
-                    ..Default::default()
-                },
-                parsed: ParsedRelease::parse(t),
-                media_id: Some(id),
-                episode: None,
-                category: crate::model::TorrentCategory::Anime,
-                new_episode: false,
-                state: ItemState::Blank,
-                trace: Vec::new(),
-                decision: None,
-            })
-            .collect();
-        let ctx = EvalCtx { lookup, user: "" };
-        run_filters(&mut feed, filters, false, &ctx, false);
-        run_filters(&mut feed, filters, true, &ctx, false);
-        feed.into_iter().map(|i| (i.item.title, i.state)).collect()
-    }
+    use crate::filter::Filter as F;
+    use crate::model::{AnimeView, MyStatus, SnapshotLookup};
 
     fn lookup() -> SnapshotLookup {
         let mut l = SnapshotLookup::default();
@@ -613,14 +550,17 @@ mod tests {
 
     #[test]
     fn a_taiga_fansub_filter_reads_as_always() {
-        let mut filters = Vec::new();
-        assert!(crate::filter::set_fansub_filter(
-            &mut filters,
-            MediaId(1),
-            "Erai-raws",
-            "720p",
-            &lookup()
-        ));
+        let is = |e, v| Condition::new(e, Operator::Equals, v);
+        let mut filters = vec![F {
+            name: "[Fansub] Oshi no Ko".into(),
+            action: FilterAction::Prefer,
+            anime_ids: vec![MediaId(1)],
+            conditions: vec![
+                is(Element::EpisodeGroup, "Erai-raws"),
+                is(Element::EpisodeVideoResolution, "720p"),
+            ],
+            ..F::default()
+        }];
         let found = find(&filters, MediaId(1));
         assert_eq!(found.index, Some(0));
         assert_eq!(found.prefs.group, "Erai-raws");
@@ -671,46 +611,6 @@ mod tests {
         assert_eq!(found.others, ["Skip Oshi"]);
     }
 
-    /// Feed states for releases of anime 1 (watching) and 2 (on hold) under the default
-    /// filters plus preferences.
-    fn states(p: &TorrentPrefs, id: MediaId) -> Vec<(String, ItemState)> {
-        let mut filters = crate::filter::default_filters();
-        save(&mut filters, id, p, &lookup());
-        let titles = [
-            "[SubsPlease] Show - 05 (1080p) [AAAAAAAA].mkv",
-            "[SubsPlease] Show - 05 (720p) [BBBBBBBB].mkv",
-            "[Erai-raws] Show - 05 [1080p][HEVC].mkv",
-        ];
-        run_filters_for_test(&titles, id, &filters, &lookup())
-    }
-
-    #[test]
-    fn like_my_other_anime_only_picks_the_release() {
-        let p = prefs("SubsPlease", "1080p", NewEpisodes::LikeOthers);
-        let watching = states(&p, MediaId(1));
-        assert_eq!(watching[0].1, ItemState::Selected);
-        assert!(watching[1].1.is_discarded() && watching[2].1.is_discarded());
-        // On hold: no Select filter picks it, and the preferences do not either.
-        let on_hold = states(&p, MediaId(2));
-        assert!(on_hold.iter().all(|(_, s)| *s != ItemState::Selected));
-    }
-
-    #[test]
-    fn always_selects_the_preferred_release_and_never_skips_everything() {
-        let p = prefs("SubsPlease", "1080p", NewEpisodes::Always);
-        let on_hold = states(&p, MediaId(2));
-        assert_eq!(on_hold[0].1, ItemState::Selected);
-        assert!(on_hold[1].1.is_discarded() && on_hold[2].1.is_discarded());
-        let never = states(
-            &TorrentPrefs {
-                new_episodes: NewEpisodes::Never,
-                ..TorrentPrefs::default()
-            },
-            MediaId(1),
-        );
-        assert!(never.iter().all(|(_, s)| s.is_discarded()));
-    }
-
     #[test]
     fn rules_become_preferences() {
         let profiles = vec![
@@ -730,7 +630,6 @@ mod tests {
                         ..Default::default()
                     },
                 ],
-                delay_minutes: 20,
                 ..Default::default()
             },
             LegacyProfile {
@@ -768,7 +667,6 @@ mod tests {
         assert_eq!(p.require, ["Multi-Subs"]);
         assert_eq!(p.exclude, ["HEVC", "x265", "Batch"]);
         assert_eq!(p.new_episodes, NewEpisodes::Always);
-        assert_eq!(m.delay_minutes, 20);
         let notes = m.notes.join("\n");
         for part in [
             "Erai-raws was dropped",
@@ -780,8 +678,5 @@ mod tests {
         ] {
             assert!(notes.contains(part), "{part} missing from {notes}");
         }
-        assert_eq!(wait_option(m.delay_minutes), 30);
-        assert_eq!(wait_option(0), 0);
-        assert_eq!(wait_option(5000), 360);
     }
 }

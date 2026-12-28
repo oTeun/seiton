@@ -57,7 +57,7 @@ struct Shared {
     live: Mutex<HashMap<String, Arc<ManagedTorrent>>>,
     /// Removed torrents whose files are still to be cleaned up. Their rows are gone.
     removals: Mutex<Vec<Removal>>,
-    /// Why the engine could not start.
+    /// Why the engine could not start, while a torrent needs it.
     engine_error: Mutex<Option<String>>,
     wake: Notify,
     closed: AtomicBool,
@@ -141,6 +141,10 @@ impl Builtin {
             .chain(removed)
             .flat_map(|t| t.unfinished)
             .collect()
+    }
+
+    pub(crate) fn engine_error(&self) -> Option<String> {
+        lock(&self.shared.engine_error).clone()
     }
 
     /// Mark the queue rows of finished torrents as done. Called when a torrent finishes and when
@@ -430,7 +434,7 @@ impl Builtin {
 
 impl ClientBackend for Builtin {
     fn test(&self) -> BoxFuture<'_, ClientResult<String>> {
-        let error = lock(&self.shared.engine_error).clone();
+        let error = self.engine_error();
         Box::pin(async move { error.map_or(Ok(Engine::version()), |e| Err(ClientError::Other(e))) })
     }
 

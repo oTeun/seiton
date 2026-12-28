@@ -112,8 +112,8 @@ pub struct ServerMergeStats {
     /// Kept local because a queue item is pending for the anime.
     pub kept_local: usize,
     pub pruned: usize,
-    /// Stuck queue items (changes AniList rejected for good, #55) dropped in favour of the
-    /// server's entry.
+    /// Queue items dropped in favour of the server's entry: stuck ones (changes AniList
+    /// rejected for good, #55) and adds the server is further with (#429).
     pub reverted: usize,
 }
 
@@ -160,13 +160,14 @@ impl Store {
     }
 
     /// Replace the local list with the server's (SYNC-04). Anime with a pending queue item
-    /// keep their local values; entries the server lacks are pruned unless queued. Stuck
+    /// keep their local values, except an *add* of an anime that is further on the server
+    /// already (#429); entries the server lacks are pruned unless queued. Stuck
     /// items (rejected by AniList for good, #55) are dropped first: AniList wins, so those
     /// entries get the server's version, or are removed when the server lacks them.
     pub fn replace_list_from_server(&self, server: &[ListEntry]) -> Result<ServerMergeStats> {
         self.write(|tx| {
             let reverted = queue::remove_stuck(tx)?;
-            let queued = queue::queued_ids(tx)?;
+            let mut queued = queue::queued_ids(tx)?;
             let mut stats = ServerMergeStats {
                 reverted,
                 ..Default::default()
@@ -174,6 +175,15 @@ impl Store {
             let mut seen = std::collections::HashSet::new();
             for s in server {
                 seen.insert(s.anime_id.0);
+                if let Some(q) = queue::get_by_anime(tx, s.anime_id)?
+                    && q.action == QueueAction::Add
+                    && !q.in_flight
+                    && get_entry(tx, s.anime_id)?.is_some_and(|local| further(s, &local))
+                {
+                    queue::remove(tx, q.id)?;
+                    queued.remove(&s.anime_id.0);
+                    stats.reverted += 1;
+                }
                 if queued.contains(&s.anime_id.0) {
                     stats.kept_local += 1;
                     if let Some(mut local) = get_entry(tx, s.anime_id)?
@@ -229,6 +239,16 @@ impl Store {
             )?)
         })
     }
+}
+
+/// Whether `a` has seen more of the anime than `b`: finished it (once), else more episodes.
+fn further(a: &ListEntry, b: &ListEntry) -> bool {
+    let seen = |e: &ListEntry| {
+        let finished =
+            e.repeat > 0 || matches!(e.status, ListStatus::Completed | ListStatus::Repeating);
+        (finished, e.progress)
+    };
+    seen(a) > seen(b)
 }
 
 fn apply_update(

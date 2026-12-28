@@ -35,6 +35,21 @@ pub fn command_line(cfg: &LaunchConfig, file: &Path, start: Option<f64>) -> (Pat
     (exe, args)
 }
 
+/// Where a file opened in a running mpv starts: at `start` when resuming, else where the user's
+/// own `--start` says, else at the beginning.
+pub fn start_position(cfg: &LaunchConfig, start: Option<f64>) -> f64 {
+    let theirs = || {
+        let values = cfg.extra_args.iter().rev();
+        values
+            .filter_map(|a| a.strip_prefix("--start="))
+            .find_map(|v| v.parse().ok())
+    };
+    start
+        .or_else(theirs)
+        .filter(|s| s.is_finite() && *s > 0.0)
+        .unwrap_or(0.0)
+}
+
 /// Start mpv on `file` without waiting for it, from `start` seconds when resuming.
 pub fn play(cfg: &LaunchConfig, file: &Path, start: Option<f64>) -> io::Result<()> {
     let (exe, args) = command_line(cfg, file, start);
@@ -252,6 +267,9 @@ mod tests {
         assert_eq!(&args[1..], ["--start=10", "--start=755.0", "--", "a.mkv"]);
         let (_, args) = command_line(&cfg, Path::new("a.mkv"), Some(f64::NAN));
         assert_eq!(&args[1..], ["--start=10", "--", "a.mkv"]);
+        assert_eq!(start_position(&cfg, Some(755.0)), 755.0);
+        assert_eq!(start_position(&cfg, None), 10.0);
+        assert_eq!(start_position(&LaunchConfig::default(), None), 0.0);
     }
 
     #[test]

@@ -1,7 +1,7 @@
 //! `AppState`: the UI-facing snapshot every view reads, built from the store and refreshed by
 //! sync events. One entity, mutated with `cx.notify()`.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 
 use gpui::{Context, SharedString};
@@ -211,6 +211,8 @@ pub struct AppState {
     /// page opens and on `SyncEvent::ScheduleUpdated`.
     pub airing: Arc<Vec<AiringRow>>,
     pub airing_fetched_at: Option<i64>,
+    /// The older days that were loaded, by [`seiton_sync::past_block`] (#435).
+    pub airing_past: BTreeMap<i64, seiton_store::PastAiring>,
     /// Anime with a queued update, for the list's "Waiting to sync" line.
     pub queued: HashSet<AnimeId>,
     /// Queued anime whose last push AniList rejected (`SyncEvent::UpdateFailed`, never sent
@@ -264,6 +266,8 @@ pub struct AppState {
     pub torrent: crate::torrent_service::TorrentRuntime,
     /// Feeds the mpv watcher its IPC name (#239), see `playing::start_player`.
     pub(crate) player_watch: Option<tokio::sync::watch::Sender<seiton_player::WatchConfig>>,
+    /// Opens files in the mpv that is running (#431).
+    pub(crate) player_loads: Option<async_channel::Sender<seiton_player::Load>>,
     /// The anime being dragged towards a list status (NAV-13).
     pub(crate) dragged: Option<crate::anime_drag::Dragged>,
 }
@@ -296,6 +300,7 @@ impl AppState {
             titles_version: 0,
             airing: Arc::default(),
             airing_fetched_at: None,
+            airing_past: BTreeMap::new(),
             queued: HashSet::new(),
             failed: HashSet::new(),
             connectivity: sync.connectivity(),
@@ -326,6 +331,7 @@ impl AppState {
             window_active: true,
             torrent: Default::default(),
             player_watch: None,
+            player_loads: None,
             dragged: None,
         };
         match list {
@@ -422,6 +428,8 @@ impl AppState {
         self.list_counts = list_rows::counts(&self.rows);
         self.titles_version += 1;
         self.recognition_cache = None;
+        self.redecide_playing();
+        self.library_list_changed();
         self.list_changed();
     }
 
@@ -614,18 +622,19 @@ impl AppState {
         self.save_undoable(id, e, UndoKind::Score, text, cx);
     }
 
+    /// [`apply_status`] with the anime's episode count.
+    pub fn apply_status(&self, e: &mut ListEntry, status: ListStatus) {
+        let total = self.anime(e.anime_id).and_then(|a| a.total_episodes());
+        apply_status(e, status, total, Self::today());
+    }
+
     pub fn set_status(&mut self, id: AnimeId, status: ListStatus, cx: &mut Context<Self>) {
-        let today = Self::today();
-        let total = self
-            .row(id)
-            .and_then(|r| r.anime.total_episodes())
-            .or_else(|| self.anime(id).and_then(|a| a.total_episodes()));
         let before = self.entry_before(id);
         if before.as_ref().is_some_and(|b| b.status == status) {
             return;
         }
         let mut e = before.clone().unwrap_or_else(|| ListEntry::new(id));
-        apply_status(&mut e, status, total, today);
+        self.apply_status(&mut e, status);
         let title = self.display_title(id);
         let group = status.group().name();
         let text = if before.is_some() {
@@ -794,6 +803,7 @@ impl AppState {
                 .or_log("the airing schedule"),
         );
         self.airing_fetched_at = store.airing_fetched_at().or_log("the airing schedule");
+        self.airing_past = store.airing_past().or_log("the airing schedule");
     }
 
     // ---- sync events ----------------------------------------------------------------------
@@ -845,6 +855,7 @@ impl AppState {
             SyncEvent::ScheduleUpdated => {
                 self.reload_airing();
                 self.data_version += 1;
+                self.services.torrents.schedule_changed();
             }
             SyncEvent::UpdateFailed { anime_id, error } => {
                 self.failed.insert(anime_id);

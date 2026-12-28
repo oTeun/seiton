@@ -8,13 +8,13 @@
 use std::sync::Arc;
 
 use gpui::{
-    AnyElement, App, AppContext as _, Bounds, Context, Corners, IntoElement as _, Pixels,
-    RenderImage, Styled as _, Window, canvas, px, size,
+    AnyElement, App, AppContext as _, Bounds, Context, Corners, Edges, IntoElement as _, Pixels,
+    RenderImage, Size, Styled as _, Window, canvas, px, size,
 };
 use seiton_store::settings::{AppearanceSettings, BackgroundStyle, GlowStrength};
 use seiton_ui::glow::{
     ASPECT, GlowShape, GlowStyle, paint, paint_ambient, paint_dot_grid, paint_sidebar_bleed,
-    sample_ambient, texture_size,
+    repeat_border, sample_ambient, texture_size,
 };
 use seiton_ui::theme::{Theme, layout};
 
@@ -167,7 +167,7 @@ impl GlowCache {
             canvas(
                 |_, _, _| {},
                 move |bounds, (), window, _| {
-                    let _ = window.paint_image(bounds, round, image, 0, false);
+                    paint_texture(window, bounds, round, image);
                 },
             )
             .absolute()
@@ -264,7 +264,7 @@ impl GlowCache {
             |_, _, _| {},
             move |card, (), window, _| {
                 if !preview && let Some(ambient) = ambient {
-                    let _ = window.paint_image(card, round, ambient, 0, false);
+                    paint_texture(window, card, round, ambient);
                 }
                 let at = if preview {
                     Bounds::new(card.origin, size(card.size.width, card.size.width * ASPECT))
@@ -273,7 +273,7 @@ impl GlowCache {
                 };
                 if let Some(image) = top {
                     let corners = seiton_ui::clip::corners_at(at, card, round);
-                    let _ = window.paint_image(at, corners, image, 0, false);
+                    paint_texture(window, at, corners, image);
                 }
             },
         )
@@ -297,7 +297,33 @@ impl GlowCache {
     }
 }
 
-fn to_render_image(mut px: Vec<u8>, w: u32, h: u32) -> Arc<RenderImage> {
+/// Stretch a glow texture over `at`, leaving its border (see [`to_render_image`]) out.
+fn paint_texture(
+    window: &mut Window,
+    at: Bounds<Pixels>,
+    round: Corners<Pixels>,
+    image: Arc<RenderImage>,
+) {
+    let with_border = with_border(at, image.size(0).map(|n| n.0));
+    let _ = window.paint_image_fitted(at, with_border, round, image, 0, false);
+}
+
+/// Where a texture of `texels`, border included, goes for its inside to fill `at`.
+fn with_border(at: Bounds<Pixels>, texels: Size<i32>) -> Bounds<Pixels> {
+    let texel = |shown: Pixels, texels: i32| shown / (texels - 2).max(1) as f32;
+    at.extend(Edges {
+        top: texel(at.size.height, texels.height),
+        bottom: texel(at.size.height, texels.height),
+        left: texel(at.size.width, texels.width),
+        right: texel(at.size.width, texels.width),
+    })
+}
+
+/// The texture as gpui keeps it, with a border that repeats its outermost texels. gpui packs
+/// images edge to edge and smooths across those edges, so without the border a stretched
+/// texture ends in a line of whichever image lies next to it (#441).
+fn to_render_image(px: &[u8], w: u32, h: u32) -> Arc<RenderImage> {
+    let (mut px, w, h) = repeat_border(px, w, h);
     // gpui takes BGRA.
     for p in px.as_chunks_mut::<4>().0 {
         p.swap(0, 2);
@@ -334,16 +360,37 @@ fn render(key: Key) -> RenderedGlow {
         } else {
             vec![0u8; AMBIENT_SIZE.0 as usize * AMBIENT_SIZE.1 as usize * 4]
         };
-        let ambient = Some(to_render_image(amb_px, AMBIENT_SIZE.0, AMBIENT_SIZE.1));
+        let ambient = Some(to_render_image(&amb_px, AMBIENT_SIZE.0, AMBIENT_SIZE.1));
         let side_px = paint_sidebar_bleed(&style, &palette, SIDEBAR_SIZE.0, SIDEBAR_SIZE.1);
         (
             ambient,
-            Some(to_render_image(side_px, SIDEBAR_SIZE.0, SIDEBAR_SIZE.1)),
+            Some(to_render_image(&side_px, SIDEBAR_SIZE.0, SIDEBAR_SIZE.1)),
         )
     };
     RenderedGlow {
-        top: to_render_image(top_px, w, h),
+        top: to_render_image(&top_px, w, h),
         ambient,
         sidebar,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gpui::point;
+
+    #[test]
+    fn the_border_of_a_texture_falls_just_outside() {
+        let at = Bounds::new(point(px(12.0), px(40.0)), size(px(240.0), px(800.0)));
+        let (w, h) = (SIDEBAR_SIZE.0 as i32 + 2, SIDEBAR_SIZE.1 as i32 + 2);
+        let whole = with_border(at, size(w, h));
+        // What `paint_image_fitted` cuts out of the texture: everything but one texel around.
+        let from = |a: Pixels, b: Pixels, shown: Pixels, texels: i32| {
+            (f32::from(a - b) / f32::from(shown) * texels as f32).round() as i32
+        };
+        assert_eq!(from(at.left(), whole.left(), whole.size.width, w), 1);
+        assert_eq!(from(at.top(), whole.top(), whole.size.height, h), 1);
+        assert_eq!(from(at.right(), whole.left(), whole.size.width, w), w - 1);
+        assert_eq!(from(at.bottom(), whole.top(), whole.size.height, h), h - 1);
     }
 }

@@ -413,43 +413,81 @@ impl AppState {
                 } else {
                     None
                 };
-                let m = &self.settings.mpv;
-                let cfg = seiton_player::LaunchConfig {
-                    executable: m.path.clone(),
-                    ipc_name: m.ipc_name.clone(),
-                    extra_args: m.extra_args.clone(),
-                };
-                let title = self.display_title(id);
-                match seiton_player::launch::play(&cfg, path, start) {
-                    Ok(()) => {
-                        self.now.started = Some(path.to_path_buf());
-                        match start {
-                            Some(at) => self.flash(
-                                format!(
-                                    "Resuming {title} \u{b7} Ep {n} at {}",
-                                    seiton_player::resume::clock(at)
-                                ),
-                                false,
-                            ),
-                            None => self.flash(format!("Playing {title} \u{b7} Ep {n}"), false),
-                        }
-                    }
-                    // #291: point at the setup helper, which finds or installs mpv.
-                    Err(e) => self.flash_with_action(
-                        if e.kind() == std::io::ErrorKind::NotFound {
-                            "Seiton could not find mpv, which it needs to play episodes."
-                                .to_string()
-                        } else {
-                            format!("Could not start mpv: {e}")
-                        },
-                        "Set up mpv",
-                        crate::state::ToastActionKind::SetupHelper(crate::setup_helper::Tool::Mpv),
-                    ),
-                }
+                let path = path.to_path_buf();
+                self.open_in_mpv(
+                    path,
+                    start,
+                    format!("{} \u{b7} Ep {n}", self.display_title(id)),
+                    cx,
+                );
             }
             None => self.flash(format!("Episode {n} not found"), true),
         }
         cx.notify();
+    }
+
+    /// Open the file `path` (`name`, for the message) in the mpv that is running, else in a new
+    /// one (#431): Seiton follows a single mpv.
+    fn open_in_mpv(
+        &mut self,
+        path: PathBuf,
+        start: Option<f64>,
+        name: String,
+        cx: &mut Context<Self>,
+    ) {
+        let m = &self.settings.mpv;
+        let cfg = seiton_player::LaunchConfig {
+            executable: m.path.clone(),
+            ipc_name: m.ipc_name.clone(),
+            extra_args: m.extra_args.clone(),
+        };
+        let (done, taken) = tokio::sync::oneshot::channel();
+        if let Some(loads) = &self.player_loads {
+            let _ = loads.try_send(seiton_player::Load {
+                path: path.to_string_lossy().into_owned(),
+                start: seiton_player::launch::start_position(&cfg, start),
+                done,
+            });
+        }
+        self.now.started = Some(path.clone());
+        cx.spawn(async move |this, cx| {
+            let opened = if taken.await == Ok(true) {
+                Ok(())
+            } else {
+                seiton_player::launch::play(&cfg, &path, start)
+            };
+            let _ = this.update(cx, |s, cx| {
+                match opened {
+                    Ok(()) => {
+                        let text = match start {
+                            Some(at) => {
+                                format!("Resuming {name} at {}", seiton_player::resume::clock(at))
+                            }
+                            None => format!("Playing {name}"),
+                        };
+                        s.flash(text, false);
+                    }
+                    Err(e) => {
+                        s.now.started = None;
+                        // #291: point at the setup helper, which finds or installs mpv.
+                        s.flash_with_action(
+                            if e.kind() == std::io::ErrorKind::NotFound {
+                                "Seiton could not find mpv, which it needs to play episodes."
+                                    .to_string()
+                            } else {
+                                format!("Could not start mpv: {e}")
+                            },
+                            "Set up mpv",
+                            crate::state::ToastActionKind::SetupHelper(
+                                crate::setup_helper::Tool::Mpv,
+                            ),
+                        );
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     /// The saved position of episode `n` (#146), while it is not watched yet.
@@ -503,6 +541,12 @@ impl AppState {
     /// Episodes of `id` in the library.
     pub fn available_episodes(&self, id: AnimeId) -> Vec<u32> {
         self.library().map_or_else(Vec::new, |l| l.available(id))
+    }
+
+    /// Episodes of `id` in the library, those on a disconnected drive too (#432).
+    pub fn owned_episodes(&self, id: AnimeId) -> Vec<u32> {
+        let away = self.library().map_or_else(Vec::new, |l| l.away(id));
+        [self.available_episodes(id), away].concat()
     }
 
     /// "Play random anime" (Ctrl+R): its next episode.

@@ -1,6 +1,7 @@
 //! Cache policy: TTLs per kind (DATA-10), the total size and clearing (DATA-07). Clearing
 //! never touches the update queue, the history, list entries or per-anime user settings.
 
+use crate::caches::{AIRING_FETCHED_KEY, AIRING_PAST_KEY};
 use crate::db::Store;
 use crate::error::Result;
 use std::path::PathBuf;
@@ -118,6 +119,10 @@ impl Store {
                 }
                 CacheKind::Schedule => {
                     tx.execute("DELETE FROM airing", [])?;
+                    tx.execute(
+                        "DELETE FROM kv WHERE key IN (?1, ?2)",
+                        [AIRING_FETCHED_KEY, AIRING_PAST_KEY],
+                    )?;
                 }
                 CacheKind::Mapping => {
                     tx.execute("DELETE FROM mapping", [])?;

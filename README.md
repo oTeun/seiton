@@ -36,7 +36,7 @@ Your list lives on your computer. Everything works offline and **syncs to AniLis
 <td width="50%" valign="top">
 
 **Automatic downloads**<br>
-Follow RSS feeds and new episodes go straight to your torrent client.
+New episodes of the shows on your schedule download as soon as they are out.
 
 </td>
 </tr>
@@ -98,7 +98,7 @@ instead, choose it in **Settings > Torrents**, and the helper checks it too. To 
 in with AniList in Settings > Account & Sync. Seiton works without an account too: your list is kept
 locally.
 
-Torrent features are off until you choose a feed in Settings > Torrents. See
+Torrent features are off until you choose where to search in Settings > Torrents. See
 [Torrents and third-party sites](#torrents-and-third-party-sites).
 
 ## Build from source
@@ -134,11 +134,11 @@ works in both.
 
 ## Torrents and third-party sites
 
-Seiton hosts no content. It reads RSS feeds you choose and downloads what you pick with its
+Seiton hosts no content. It searches the site you choose and downloads with its
 built-in BitTorrent client, or hands it to qBittorrent, Transmission or another app. While the
 built-in client downloads and seeds, others in the swarm can see your IP address, as with any
-BitTorrent client. It contacts no torrent site until you choose a feed.
-The feeds it offers to set up are run by third parties that Seiton does not control or endorse.
+BitTorrent client. It contacts no torrent site until you choose one.
+The sites it offers are run by third parties that Seiton does not control or endorse.
 You are responsible for what you download and for following the law where you live.
 
 Seiton is not affiliated with AniList or with any torrent site.

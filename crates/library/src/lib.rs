@@ -283,6 +283,8 @@ pub struct LibraryIndex {
     /// When each main episode's newest file was last modified (Unix seconds): what "New"
     /// on a card means (UX.md D3).
     arrived: HashMap<(AnimeId, u32), i64>,
+    /// Main episodes on a disconnected drive.
+    away: Vec<(AnimeId, u32)>,
 }
 
 fn kind_from_str(s: &str) -> Option<FileKind> {
@@ -355,6 +357,13 @@ impl LibraryIndex {
     pub fn from_rows(rows: Vec<LocalFileRow>, dirs: Vec<LocalDirRow>) -> Self {
         let mut idx = LibraryIndex::default();
         for r in &rows {
+            if r.shelved
+                && !r.ignored
+                && kind_from_str(&r.kind) == Some(FileKind::Main)
+                && let (Some(id), Some(ep)) = (r.media_id, r.episode)
+            {
+                idx.away.push((id, ep));
+            }
             if r.ignored || r.shelved {
                 continue;
             }
@@ -525,6 +534,26 @@ impl LibraryIndex {
     /// Main episode numbers available for `anime` (sorted, deduplicated).
     pub fn available(&self, anime: AnimeId) -> Vec<u32> {
         self.episodes(anime).to_vec()
+    }
+
+    /// Main episodes the user has per anime, those on a disconnected drive too: what need not be
+    /// downloaded (#432).
+    pub fn owned(&self) -> HashMap<AnimeId, HashSet<u32>> {
+        let here = self.episodes.iter();
+        let here = here.flat_map(|(id, episodes)| episodes.iter().map(|n| (*id, *n)));
+        let mut out: HashMap<AnimeId, HashSet<u32>> = HashMap::new();
+        for (id, n) in here.chain(self.away.iter().copied()) {
+            out.entry(id).or_default().insert(n);
+        }
+        out
+    }
+
+    /// Main episodes of `anime` on a disconnected drive (sorted).
+    pub fn away(&self, anime: AnimeId) -> Vec<u32> {
+        let away = self.away.iter().filter(|(id, _)| *id == anime);
+        let mut v: Vec<u32> = away.map(|(_, n)| *n).collect();
+        v.sort_unstable();
+        v
     }
 
     /// Whether `anime` has a folder [`Self::folder_of`] can find, without touching the disk
@@ -767,6 +796,34 @@ mod tests {
         assert_eq!(size("E:/Anime/Show/NCOP.mkv"), Some(4));
         assert_eq!(size("E:/Anime/Show/Show - 03.mkv"), None);
         assert_eq!(idx.rows().len(), 4);
+    }
+
+    /// #432: an episode on a disconnected drive is not there to play, and not missing either.
+    #[test]
+    fn episodes_on_a_disconnected_drive_are_owned() {
+        let row = |n: u32, kind: &str| LocalFileRow {
+            path: format!("E:/Anime/Show - {n:02}.mkv"),
+            media_id: Some(AnimeId(1)),
+            episode: Some(n),
+            kind: kind.into(),
+            ..Default::default()
+        };
+        let shelved = |r| LocalFileRow { shelved: true, ..r };
+        let ignored = LocalFileRow {
+            ignored: true,
+            ..shelved(row(4, "main"))
+        };
+        let rows = vec![
+            row(1, "main"),
+            shelved(row(3, "main")),
+            shelved(row(2, "main")),
+            shelved(row(5, "special")),
+            ignored,
+        ];
+        let idx = LibraryIndex::from_rows(rows, vec![]);
+        assert_eq!(idx.available(AnimeId(1)), [1]);
+        assert_eq!(idx.away(AnimeId(1)), [2, 3]);
+        assert_eq!(idx.owned()[&AnimeId(1)], HashSet::from([1, 2, 3]));
     }
 
     // #258: the files of a folder are a slice of the path-sorted lists. Names that share the

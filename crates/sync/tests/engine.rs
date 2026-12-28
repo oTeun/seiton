@@ -205,6 +205,8 @@ impl AniListApi for FakeApi {
             Ok(s.airing
                 .iter()
                 .filter(|a| query.media_ids.is_empty() || query.media_ids.contains(&a.media_id))
+                .filter(|a| query.from.is_none_or(|t| a.airing_at > t))
+                .filter(|a| query.to.is_none_or(|t| a.airing_at < t))
                 .cloned()
                 .collect())
         });
@@ -1607,4 +1609,63 @@ async fn a_long_list_schedule_is_fetched_in_chunks() {
     h.api.with(|s| s.online = false);
     assert!(h.svc.refresh_schedule(true).await.is_err());
     assert_eq!(h.store.airing_between(T0, T0 + 86_400).unwrap().len(), 2);
+}
+
+/// #435: the Schedule keeps its past, also of a show that is finished, and loads older days
+/// when they are asked for.
+#[tokio::test(start_paused = true)]
+async fn the_schedule_keeps_its_past() {
+    const DAY: i64 = 86_400;
+    let h = Harness::logged_in(SyncConfig {
+        sync_at_startup: false,
+        ..Default::default()
+    });
+    h.edit(1, |e| e.status = ListStatus::Current);
+    h.edit(2, |e| e.status = ListStatus::Completed);
+    h.edit(3, |e| e.status = ListStatus::Dropped);
+    let row = |id: u32, episode, airing_at| AiringEntry {
+        id: u64::from(id * 100 + episode),
+        media_id: AnimeId(id),
+        episode,
+        airing_at,
+        anime: None,
+    };
+    let old = T0 - 100 * DAY;
+    h.api.with(|s| {
+        s.airing = vec![
+            row(1, 1, old),
+            row(2, 1, old),
+            row(3, 1, old),
+            row(1, 15, T0 - DAY),
+            row(2, 15, T0 - DAY),
+            row(1, 16, T0 + DAY),
+            row(2, 16, T0 + DAY),
+        ];
+    });
+    let cached = || -> Vec<(u32, u32)> {
+        let rows = h.store.airing_between(0, i64::MAX).unwrap();
+        rows.iter().map(|r| (r.anime_id.0, r.episode)).collect()
+    };
+    assert!(h.svc.refresh_schedule(true).await.unwrap());
+    assert_eq!(cached(), [(1, 15), (2, 15), (1, 16)]);
+
+    let block = seiton_sync::past_block(old);
+    let requests = || h.api.calls().iter().filter(|c| *c == "airing").count();
+    let before = requests();
+    h.svc.load_past_schedule(block).await.unwrap();
+    assert_eq!(cached(), [(1, 1), (2, 1), (1, 15), (2, 15), (1, 16)]);
+    h.svc.load_past_schedule(block).await.unwrap();
+    assert_eq!(requests(), before + 1, "once");
+    assert_eq!(h.store.airing_fetched_at().unwrap(), Some(T0));
+
+    // Finished now: it stays where it aired, and a refresh keeps the older days.
+    h.edit(1, |e| e.status = ListStatus::Completed);
+    assert!(h.svc.refresh_schedule(true).await.unwrap());
+    assert_eq!(cached(), [(1, 1), (2, 1), (1, 15), (2, 15)]);
+
+    // Offline an older stretch fails, and is still missing.
+    h.api.with(|s| s.online = false);
+    assert!(h.svc.load_past_schedule(block - 1).await.is_err());
+    let past = h.store.airing_past().unwrap();
+    assert!(past.contains_key(&block) && !past.contains_key(&(block - 1)));
 }

@@ -1,14 +1,13 @@
 //! Which library folders are there right now (#258). `is_dir` on a disconnected network share
 //! can hang for seconds, so the pages read the last answer and the checks run on a blocking
-//! thread: when Library or Settings opens, when the window becomes active on one of them, and
-//! with every scan.
+//! thread: when Library or Settings opens, when the window becomes active, and with every scan.
+//! A folder that is back is scanned and watched again.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use gpui::Context;
 
-use crate::nav::Page;
 use crate::state::AppState;
 
 #[derive(Default)]
@@ -35,7 +34,8 @@ pub struct FolderChecks {
 enum Checked {
     /// Nothing new, or the folder is gone from the settings.
     Same,
-    Changed,
+    Gone,
+    Back,
     /// The answer was stale: check once more.
     Again,
 }
@@ -83,7 +83,11 @@ impl FolderChecks {
             return Checked::Same;
         }
         self.version += 1;
-        Checked::Changed
+        if available {
+            Checked::Back
+        } else {
+            Checked::Gone
+        }
     }
 
     /// Forget folders that are no longer library folders.
@@ -102,13 +106,6 @@ impl AppState {
         }
     }
 
-    /// [`Self::check_library_folders`] when the page shown says which folders are connected.
-    pub fn recheck_shown_folders(&mut self, cx: &mut Context<Self>) {
-        if matches!(self.page(), Page::Library | Page::Settings) {
-            self.check_library_folders(cx);
-        }
-    }
-
     fn check_library_folder(&mut self, folder: PathBuf, cx: &mut Context<Self>) {
         let Some(token) = self.lib.folders.start(&folder) else {
             return;
@@ -122,7 +119,13 @@ impl AppState {
             let _ = this.update(cx, |s, cx| {
                 match s.lib.folders.finish(&folder, token, available) {
                     Checked::Same => {}
-                    Checked::Changed => cx.notify(),
+                    Checked::Gone => cx.notify(),
+                    // The watcher skips a folder that is not there when it starts.
+                    Checked::Back => {
+                        s.restart_watcher(cx);
+                        s.scan_library(false, false, cx);
+                        cx.notify();
+                    }
                     Checked::Again => s.check_library_folder(folder, cx),
                 }
             });
@@ -146,11 +149,13 @@ mod tests {
         assert_eq!(c.version(), 0);
 
         let t = c.start(f).unwrap();
-        assert_eq!(c.finish(f, t, false), Checked::Changed);
+        assert_eq!(c.finish(f, t, false), Checked::Gone);
         assert!(!c.available(f));
         assert_eq!(c.version(), 1);
         let t = c.start(f).unwrap();
         assert_eq!(c.finish(f, t, false), Checked::Same);
+        let t = c.start(f).unwrap();
+        assert_eq!(c.finish(f, t, true), Checked::Back);
     }
 
     #[test]
@@ -162,7 +167,7 @@ mod tests {
         assert_eq!(c.finish(f, t, false), Checked::Again);
         assert!(c.available(f), "the stale answer is not kept");
         let t = c.start(f).unwrap();
-        assert_eq!(c.finish(f, t, false), Checked::Changed);
+        assert_eq!(c.finish(f, t, false), Checked::Gone);
     }
 
     #[test]
@@ -176,6 +181,6 @@ mod tests {
         let new = c.start(f).unwrap();
         assert_eq!(c.finish(f, old, false), Checked::Same);
         assert!(c.available(f));
-        assert_eq!(c.finish(f, new, false), Checked::Changed);
+        assert_eq!(c.finish(f, new, false), Checked::Gone);
     }
 }

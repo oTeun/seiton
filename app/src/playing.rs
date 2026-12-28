@@ -16,7 +16,7 @@ use seiton_matching::{
 use seiton_player::resume::{ResumeTracker, Save};
 use seiton_player::{
     AheadPolicy, Decision, NowPlayingSession, Output, Phase, PlayerEvent, PlayingEpisode,
-    SessionConfig, WatchConfig, decide,
+    SessionConfig, WatchConfig, decide, goes_back,
 };
 use seiton_store::settings::EpisodeAhead;
 
@@ -50,6 +50,10 @@ pub struct NowPlaying {
     pub unrecognized: Option<SharedString>,
     /// Raw media of the current playback (for manual match); `None` once mpv closed it.
     pub media: Option<(Option<String>, Option<String>)>,
+    /// What mpv has open, also while detection is off and `media` is empty (#431).
+    open: Option<(Option<String>, Option<String>)>,
+    /// Whether the open file is a main episode: an opening or special updates nothing.
+    main_episode: bool,
     /// Playback position and duration in seconds, once mpv reports both.
     pub position: Option<(f64, f64)>,
     pub paused: bool,
@@ -80,6 +84,8 @@ impl Default for NowPlaying {
             recognized: None,
             unrecognized: None,
             media: None,
+            open: None,
+            main_episode: false,
             position: None,
             paused: false,
             connected: false,
@@ -272,6 +278,7 @@ impl AppState {
             PlayerEvent::Connected => self.now.connected = true,
             PlayerEvent::Disconnected => {
                 self.now.connected = false;
+                self.now.open = None;
                 self.save_position(true);
                 self.media_closed(cx);
             }
@@ -280,6 +287,7 @@ impl AppState {
                 self.now.resume = None;
                 self.now.position = None;
                 self.now.paused = false;
+                self.now.open = Some((path.clone(), title.clone()));
                 if self.settings.recognition.detection_enabled {
                     let started = self.now.take_started(path.as_deref());
                     self.now.media = Some((path.clone(), title.clone()));
@@ -313,6 +321,7 @@ impl AppState {
                 self.now.paused = p;
             }
             PlayerEvent::Stopped => {
+                self.now.open = None;
                 self.save_position(true);
                 self.media_closed(cx);
             }
@@ -367,6 +376,49 @@ impl AppState {
             .positions_clear()
             .or_log("the resume positions");
         self.positions.clear();
+    }
+
+    /// The detection switch changed (#431): off ends the running session without an update, on
+    /// recognizes the file that is open.
+    pub(crate) fn detection_changed(&mut self, cx: &mut Context<Self>) {
+        if !self.settings.recognition.detection_enabled {
+            if self.now.media.take().is_some() {
+                self.save_position(true);
+                self.now.clear_finished();
+                self.leave_empty_now_playing(cx);
+            }
+        } else if self.now.media.is_none()
+            && let Some((path, title)) = self.now.open.clone()
+        {
+            self.now.media = Some((path.clone(), title.clone()));
+            self.recognize(path, title, cx);
+        }
+        self.update_tray();
+        cx.notify();
+    }
+
+    /// NP-03: what the list says about updating to `ep`.
+    fn decide_update(&self, ep: &PlayingEpisode) -> Decision {
+        if !self.now.main_episode {
+            // OP/ED/specials never update the list (DET-06).
+            return Decision::Deny(seiton_player::DenyReason::InvalidEpisode);
+        }
+        let r = &self.settings.recognition;
+        let ahead = match r.episode_ahead {
+            EpisodeAhead::Allow => AheadPolicy::Allow,
+            EpisodeAhead::Confirm => AheadPolicy::Confirm,
+            EpisodeAhead::Ignore => AheadPolicy::Ignore,
+        };
+        let entry = self.row(ep.anime_id).map(|r| &r.entry);
+        decide(ep, entry, r.ignore_outside_library, ahead)
+    }
+
+    /// The list changed: decide again about the episode that is playing (#431).
+    pub(crate) fn redecide_playing(&mut self) {
+        if let Some(ep) = self.now.session.episode() {
+            let decision = self.decide_update(ep);
+            self.now.session.redecide(decision);
+        }
     }
 
     fn media_closed(&mut self, cx: &mut Context<Self>) {
@@ -458,19 +510,8 @@ impl AppState {
                     total,
                     outside_library: outside,
                 };
-                let r = &self.settings.recognition;
-                let ahead = match r.episode_ahead {
-                    EpisodeAhead::Allow => AheadPolicy::Allow,
-                    EpisodeAhead::Confirm => AheadPolicy::Confirm,
-                    EpisodeAhead::Ignore => AheadPolicy::Ignore,
-                };
-                let entry = self.row(id.media_id).map(|r| r.entry.clone());
-                let decision = if id.kind != FileKind::Main {
-                    // OP/ED/specials never update the list (DET-06).
-                    Decision::Deny(seiton_player::DenyReason::InvalidEpisode)
-                } else {
-                    decide(&ep, entry.as_ref(), r.ignore_outside_library, ahead)
-                };
+                self.now.main_episode = id.kind == FileKind::Main;
+                let decision = self.decide_update(&ep);
                 self.now.recognized = Some(Recognized {
                     anime_id: id.media_id,
                     title,
@@ -480,7 +521,7 @@ impl AppState {
                 // #146: only a file holding one episode has a position worth resuming, and
                 // only while it is not watched yet (a rewatch leaves no row behind). The size
                 // comes from the library index, never from the disk on the UI thread.
-                let progress = entry.as_ref().map_or(0, |e| e.progress);
+                let progress = self.row(id.media_id).map_or(0, |r| r.entry.progress);
                 self.now.resume = match ep.numbers.as_slice() {
                     [n] if *n > progress => Some(ResumeTrack {
                         anime_id: id.media_id,
@@ -574,6 +615,11 @@ impl AppState {
             return;
         };
         let before = self.entry_before(anime_id);
+        // The list moved on in the meantime (#431).
+        if goes_back(before.as_ref(), number) {
+            self.now.session.uncommit();
+            return;
+        }
         if before.is_none() {
             let saved = self.services.store.upsert_anime(&anime, Self::now());
             if self
@@ -840,8 +886,10 @@ pub fn watch_config(settings: &seiton_store::Settings) -> WatchConfig {
 pub fn start_player(state: &gpui::Entity<AppState>, cx: &mut gpui::App) {
     let (config, config_rx) = tokio::sync::watch::channel(watch_config(&state.read(cx).settings));
     state.update(cx, |s, _| s.player_watch = Some(config));
+    let (loads, loads_rx) = async_channel::unbounded();
+    state.update(cx, |s, _| s.player_loads = Some(loads));
     let (tx, rx) = async_channel::unbounded();
-    gpui_tokio::Tokio::handle(cx).spawn(seiton_player::mpv::watch(config_rx, tx));
+    gpui_tokio::Tokio::handle(cx).spawn(seiton_player::mpv::watch(config_rx, loads_rx, tx));
     let weak = state.downgrade();
     cx.spawn(async move |cx| {
         while let Ok(ev) = rx.recv().await {

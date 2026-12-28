@@ -13,7 +13,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use gpui::{
-    AnimationExt as _, AnyElement, App, Context, Div, ElementId, Entity, EventEmitter,
+    AnimationExt as _, AnyElement, App, Bounds, Context, Div, ElementId, Entity, EventEmitter,
     InteractiveElement as _, IntoElement as _, MouseButton, MouseDownEvent, ObjectFit,
     ParentElement as _, Pixels, Point, Render, ScrollHandle, SharedString,
     StatefulInteractiveElement as _, Styled as _, StyledImage as _, Window, canvas, div, img,
@@ -35,7 +35,7 @@ use seiton_ui::icons::{Icon, icon};
 use seiton_ui::input::text_input;
 use seiton_ui::menu::{float, menu_list, popover_card, score_trigger, select_row, select_trigger};
 use seiton_ui::poster::poster;
-use seiton_ui::score::score_text;
+use seiton_ui::score::{score_field, score_text};
 use seiton_ui::theme::{Theme, ink, layout, wash, wash_level};
 use seiton_ui::typography::ui_size;
 
@@ -93,6 +93,8 @@ pub enum AnimePageEvent {
     OpenMenu(ContextMenu),
     /// Open the Find torrents drawer, for one episode or the whole anime.
     FindTorrents { id: AnimeId, episode: Option<u32> },
+    /// Open the releases of an episode beside it.
+    Releases(super::releases::EpisodeRef, Bounds<Pixels>),
     /// Open Search filtered to a genre.
     SearchGenre(String),
     /// Open Search filtered to a tag.
@@ -817,6 +819,7 @@ impl AnimePage {
                         cx.listener(move |_, ev: &MouseDownEvent, _, cx| {
                             cx.emit(AnimePageEvent::OpenMenu(ContextMenu {
                                 anime: id,
+                                episode: None,
                                 position: ev.position,
                             }));
                             cx.stop_propagation();
@@ -991,9 +994,22 @@ impl AnimePage {
                     .on_click(cx.listener(Self::toggle_select("anime-score"))),
             )
             .when(open, |el| {
+                let field = score_field(
+                    ("anime-score-field", id.0 as usize),
+                    fmt,
+                    cx.listener(move |this, v: &u8, _, cx| {
+                        this.select_open = None;
+                        this.state.update(cx, |s, cx| s.set_score(id, *v, cx));
+                        cx.notify();
+                    }),
+                );
                 // At least the trigger's 118 px width so "No score" stays on one line (#348).
-                let menu = popover_card(theme).min_w(px(118.0)).child(
-                    menu_list("anime-score-list").children(
+                // The field takes the width it gets, so with it the card needs one.
+                let menu = popover_card(theme)
+                    .min_w(px(118.0))
+                    .when(field.is_some(), |el| el.w(px(118.0)))
+                    .children(field)
+                    .child(menu_list("anime-score-list").children(
                         fmt.choices(Some(current)).into_iter().map(|(v, l, on)| {
                             select_row(
                                 theme,
@@ -1010,8 +1026,7 @@ impl AnimePage {
                                 },
                             ))
                         }),
-                    ),
-                );
+                    ));
                 el.child(float(
                     "anime-score-menu",
                     menu,
@@ -1057,6 +1072,7 @@ impl AnimePage {
 
 impl Render for AnimePage {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl gpui::IntoElement {
+        self.state.update(cx, |s, cx| s.poll_transfers(cx));
         match self.shown {
             Some(id) => self.anime_page(id, window, cx),
             None => div().into_any_element(),
@@ -1109,6 +1125,7 @@ impl Shell {
             AnimePageEvent::FindTorrents { id, episode } => {
                 self.open_find_torrents(*id, *episode, window, cx)
             }
+            AnimePageEvent::Releases(of, at) => self.open_releases(of.clone(), *at, window, cx),
             AnimePageEvent::SearchGenre(genre) => {
                 self.browse_all(|q| q.genres.push(genre.clone()), cx)
             }
@@ -1923,6 +1940,7 @@ impl AnimePage {
                         cx.listener(move |_, ev: &MouseDownEvent, _, cx| {
                             cx.emit(AnimePageEvent::OpenMenu(ContextMenu {
                                 anime: rel.id,
+                                episode: None,
                                 position: ev.position,
                             }))
                         }),

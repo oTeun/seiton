@@ -48,11 +48,23 @@ impl TorrentService {
 
     /// Torrents in an API client (15.4 "Transfers"); `Ok(None)` for an external application.
     /// The caller names the client, so a list never passes for that of another one.
-    pub async fn transfers(&self, kind: ClientKind) -> Result<Option<Vec<ClientTorrent>>, String> {
+    pub async fn transfers(
+        &self,
+        kind: ClientKind,
+    ) -> Result<Option<Vec<ClientTorrent>>, ClientError> {
         let Some(client) = self.client_for(kind) else {
             return Ok(None);
         };
-        client.list().await.map(Some).map_err(|e| e.to_string())
+        let list = client.list().await?;
+        // It answers: downloads that wait for it can go on (#285).
+        self.client_reachable(kind);
+        let hashes: Vec<&str> = list.iter().map(|t| t.hash.as_str()).collect();
+        self.report(
+            self.inner
+                .db
+                .prune_client_downloads(kind, &hashes, self.now()),
+        );
+        Ok(Some(list))
     }
 
     /// Torrents of the built-in client, whichever client is selected: they go on after a switch.
@@ -64,21 +76,31 @@ impl TorrentService {
         Ok(Vec::new())
     }
 
-    /// Pause, resume or remove (keeping the files) a transfer of an API client. Two clients can
-    /// have the same torrent, so the hash alone does not say which one is meant.
+    /// Why the built-in client does not run while it has something to do, whichever client is
+    /// selected. Changes come as [`super::TorrentEvent::ClientWaitChanged`].
+    pub fn builtin_error(&self) -> Option<String> {
+        #[cfg(feature = "builtin-client")]
+        return self.inner.builtin.engine_error();
+        #[cfg(not(feature = "builtin-client"))]
+        None
+    }
+
+    /// Do `action` with torrents of a client. Two clients can have the same torrent, so the
+    /// hashes alone do not say which one is meant.
     pub async fn transfer_action(
         &self,
         kind: ClientKind,
-        hash: String,
+        hashes: Vec<String>,
         action: TransferAction,
     ) -> Result<(), String> {
         let client = self
             .client_for(kind)
             .ok_or("Not supported by this torrent client.")?;
         let r = match action {
-            TransferAction::Pause => client.pause(vec![hash]).await,
-            TransferAction::Resume => client.resume(vec![hash]).await,
-            TransferAction::Remove => client.remove(vec![hash], false).await,
+            TransferAction::Pause => client.pause(hashes).await,
+            TransferAction::Resume => client.resume(hashes).await,
+            TransferAction::Remove => client.remove(hashes, false).await,
+            TransferAction::RemoveWithFiles => client.remove(hashes, true).await,
         };
         r.map_err(|e| e.to_string())
     }

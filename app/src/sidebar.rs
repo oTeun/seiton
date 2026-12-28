@@ -227,7 +227,8 @@ impl Shell {
         let state = self.state.read(cx);
         let counts = state.list_counts;
         let queue_len = state.queue_len;
-        let torrent_badge = state.torrent.pending_downloads();
+        let choices = state.torrent.choices.len();
+        let torrent_badge = state.stuck_downloads();
         let in_list = matches!(page, Page::AnimeList(_));
         let list_expanded = state.list_expanded;
         let measure = self.sidebar_measure.clone();
@@ -339,13 +340,18 @@ impl Shell {
                     .gap(px(ROW_GAP))
                     .when(list_height > 0.0, |el| el.children(list_children)),
             )
-            .child(simple(
-                "nav-schedule",
-                Icon::Calendar,
-                "Schedule",
-                Page::Schedule,
-                cx,
-            ))
+            .child(
+                simple(
+                    "nav-schedule",
+                    Icon::Calendar,
+                    "Schedule",
+                    Page::Schedule,
+                    cx,
+                )
+                .when(choices > 0, |el| {
+                    el.child(badge_accent(&theme, choices.to_string()))
+                }),
+            )
             .child(simple("nav-browse", Icon::Grid, "Browse", Page::Browse, cx))
             .child(
                 simple("nav-history", Icon::History, "History", Page::History, cx)
@@ -391,7 +397,8 @@ impl Shell {
         let state = self.state.read(cx);
         let page = state.page();
         let queue_len = state.queue_len;
-        let torrent_badge = state.torrent.pending_downloads();
+        let choices = state.torrent.choices.len();
+        let torrent_badge = state.stuck_downloads();
         let rail_row = |id: &'static str,
                         glyph: Icon,
                         label: &'static str,
@@ -470,7 +477,7 @@ impl Shell {
                 "Schedule",
                 Page::Schedule,
                 page == Page::Schedule,
-                false,
+                choices > 0,
                 cx,
             ))
             .child(rail_row(

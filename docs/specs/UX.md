@@ -205,7 +205,7 @@ collapsibles jump.
 | **Anime table row** | Score shows "–" muted, and the score menu opens on hover or click (D2). Play gets its own fixed-width column (D6). |
 | **Home** | The hero gets two real buttons, Play and Details (R3). Shelves get arrow buttons and an edge fade when they overflow, plus horizontal wheel and touchpad scrolling. The welcome checklist steps become **buttons** that go to the right page and tick off when done; it disappears once all three are done. |
 | **Anime page** | A real banner scrim: a top-to-bottom gradient plus a blur of the banner behind the meta block, keeping contrast ≥ 4.5:1 for the meta line (R1). The narrow layout (W1) stacks the hero and puts *My list* next to the details at full width. Score "-" becomes "Not scored". |
-| **Now Playing** | Shown only while media is active (or an automatic-update Undo / skip-ahead confirmation is pending). Opens for an episode played from Seiton; else reached from the bottom bar, Home hero, or launcher; no sidebar row and no idle view. |
+| **Now Playing** | Opened only while media is active (or an automatic-update Undo / skip-ahead confirmation is pending), and kept after a watched episode until the user goes elsewhere. The episodes are a carousel; after one is over it glides to the next, which starts by itself after 10 seconds (NP-01). Name, episode, carousel, bar and buttons never move between states: the bar is the progress of what is in the middle (playback, countdown, download), and one watched button says and changes what the list knows (NP-05). The blurred picture of that episode lies behind it. Opens for an episode played from Seiton; else reached from the bottom bar, Home hero, or launcher; no sidebar row and no idle view. |
 | **Schedule** | An error state with the cached week (C4). Freshness reads "Updated 2 h ago · Refresh" everywhere (C5). |
 | **Search** | No "0 results" when the request failed (C4). Recent searches appear in the empty state. |
 | **Seasons** | Standard header (C1), underline season tabs (C2), one error presentation (C4). |
@@ -346,8 +346,8 @@ Everything above landed in one PR (with MOTION.md), with these differences:
   a new one starts in its default).
 - **Superseded later:** Idle Now Playing (N6) and the sidebar's Now Playing row were removed.
   Now Playing opens for an episode played from Seiton, else from the bottom bar, Home hero, or
-  launcher while playback (or an Undo / skip-ahead question) is active, and goes back to the page
-  before it once nothing remains to show.
+  launcher while playback (or an Undo / skip-ahead question) is active. Whoever is on it after a
+  watched episode keeps it until they go elsewhere (NP-01).
 - **Superseded later (menus & pages simplification):** Single-anime context menu slimmed to Play
   episode N, Mark episode N watched, Status/Score submenus, Find torrents, Open folder, Open on AniList and
   Remove (Watch trailer, Torrent preferences and Search on live in the anime page's More menu

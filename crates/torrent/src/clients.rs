@@ -166,13 +166,15 @@ pub struct QBittorrent {
 /// qBittorrent state -> status (15.1).
 pub fn qbit_status(state: &str) -> TorrentStatus {
     match state {
-        "queuedUP" | "stalledUP" | "forcedUP" | "checkingUP" | "uploading" => {
-            TorrentStatus::Seeding
-        }
+        "queuedUP" | "stalledUP" | "forcedUP" | "uploading" => TorrentStatus::Seeding,
         "pausedDL" | "stoppedDL" => TorrentStatus::Paused,
-        "downloading" | "checkingDL" | "stalledDL" | "queuedDL" | "metaDL" | "allocating"
-        | "forcedDL" => TorrentStatus::Downloading,
+        "downloading" | "stalledDL" | "queuedDL" | "metaDL" | "allocating" | "forcedDL" => {
+            TorrentStatus::Downloading
+        }
         "pausedUP" | "stoppedUP" => TorrentStatus::Stopped,
+        // Checking (`checkingUP`, `checkingDL`, `checkingResumeData`), `moving`, `error`,
+        // `missingFiles` and unknown states are `Other` so they are never mistaken for an
+        // unfinished download.
         _ => TorrentStatus::Other,
     }
 }
@@ -1072,6 +1074,10 @@ mod tests {
         assert_eq!(qbit_status("metaDL"), TorrentStatus::Downloading);
         assert_eq!(qbit_status("pausedUP"), TorrentStatus::Stopped);
         assert_eq!(qbit_status("error"), TorrentStatus::Other);
+        assert_eq!(qbit_status("checkingDL"), TorrentStatus::Other);
+        assert_eq!(qbit_status("checkingUP"), TorrentStatus::Other);
+        assert_eq!(qbit_status("checkingResumeData"), TorrentStatus::Other);
+        assert_eq!(qbit_status("moving"), TorrentStatus::Other);
 
         http.push(resp(200, &[], ""));
         q.set_file_priority("h".into(), vec![0, 2, 5], 0)

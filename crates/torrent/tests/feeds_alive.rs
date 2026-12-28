@@ -1,7 +1,7 @@
 //! Live smoke test of the built-in feed presets (U-1). Not run by default:
 //! `cargo test -p seiton-torrent --test feeds_alive -- --ignored --nocapture`
 
-use seiton_torrent::feed::{builtin_sources, extract_all, parse_rss};
+use seiton_torrent::feed::{builtin_sources, parse_items};
 use seiton_torrent::model::FeedSource;
 use seiton_torrent::net::{FeedFetch, Http, ReqwestHttp, fetch_feed};
 
@@ -48,8 +48,8 @@ async fn feeds_alive() {
         for url in urls {
             let r = fetch_feed(&http as &dyn Http, &url, None, None).await;
             let count = match r {
-                Ok(FeedFetch::Body { body, .. }) => match parse_rss(&body) {
-                    Ok(f) => extract_all(&f, &s, &url, &[]).len(),
+                Ok(FeedFetch::Body { body, .. }) => match parse_items(&body, &s, &url, &[]) {
+                    Ok(items) => items.len(),
                     Err(e) => {
                         failures.push(format!("{url}: {e}"));
                         continue;
@@ -113,7 +113,7 @@ async fn smart_search_alive() {
         let mut searches: Vec<(String, String)> = [&episode, &batch]
             .into_iter()
             .map(|o| {
-                let (q, _) = smart_query(&frieren, o, syntax);
+                let q = smart_query(&frieren, o, syntax).main;
                 let url = match id {
                     "nyaa" => nyaa_url(&q),
                     "nekobt" => nekobt_url(&q),
@@ -130,8 +130,8 @@ async fn smart_search_alive() {
         }
         for (q, url) in searches {
             let count = match fetch_feed(&http as &dyn Http, &url, None, None).await {
-                Ok(FeedFetch::Body { body, .. }) => match parse_rss(&body) {
-                    Ok(f) => extract_all(&f, source, &url, &[]).len(),
+                Ok(FeedFetch::Body { body, .. }) => match parse_items(&body, source, &url, &[]) {
+                    Ok(items) => items.len(),
                     Err(e) => {
                         failures.push(format!("{url}: {e}"));
                         continue;

@@ -20,7 +20,7 @@ use gpui::{
 use seiton_core::{AnimeId, EntryPatch, ScoreFormat};
 use seiton_store::{HistoryKind, HistoryRow, QueueAction, QueueItem};
 use seiton_sync::{Activity, AuthState, Connectivity};
-use seiton_ui::button::{btn_ghost, btn_ghost_danger, icon_button};
+use seiton_ui::button::{btn_ghost, btn_ghost_danger, icon_button, icon_button_inline};
 use seiton_ui::cut_text::cut_text;
 use seiton_ui::dialog::text_tooltip;
 use seiton_ui::icons::{Icon, icon};
@@ -1176,7 +1176,7 @@ impl HistoryPage {
                 .opacity(0.0)
                 .group_hover("history-line", |s| s.opacity(1.0))
                 .child(
-                    icon_button(theme, Icon::Trash, true)
+                    icon_button_inline(theme, Icon::Trash, true)
                         .id(("hist-remove", hid as usize))
                         .tooltip(text_tooltip("Remove from history"))
                         .on_click(cx.listener(move |this, _, _, cx| {

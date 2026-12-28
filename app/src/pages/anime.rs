@@ -122,9 +122,9 @@ pub enum AnimePageEvent {
     OpenDetails(AnimeId),
     /// Open the anime context menu (More, a right click on a related anime).
     OpenMenu(ContextMenu),
-    /// Open the Find torrents drawer, for one episode or the whole anime.
-    FindTorrents { id: AnimeId, episode: Option<u32> },
-    /// Open the releases of an episode beside it.
+    /// Open the Find torrents drawer for the anime.
+    FindTorrents(AnimeId),
+    /// Open the releases of an episode below its button.
     Releases(super::releases::EpisodeRef, Bounds<Pixels>),
     /// Open Search filtered to a genre.
     SearchGenre(String),
@@ -160,9 +160,8 @@ pub struct AnimePage {
     pub(super) mapping: Option<(AnimeId, Arc<AnimeMapping>)>,
     /// Episode page; `None` shows the one with the next episode to watch.
     pub(super) episode_page: Option<usize>,
-    /// The episode page last drawn, the direction of the last page change and how many
-    /// changes there were: the grid slides in from that side (MOTION.md 4.10).
-    pub(super) episode_page_shown: std::cell::Cell<(usize, f32, u64)>,
+    /// Spring glide between episode pages (MOTION.md 4.10).
+    pub(super) episode_glide: super::anime_episodes::PageGlide,
     /// Episode cube last shaken because it has no file: episode, animation key.
     pub(super) episode_shake: Option<(u32, usize)>,
     /// Episode card whose context menu is open, and where (#108).
@@ -178,6 +177,11 @@ pub struct AnimePage {
     /// Where the episode grid starts in the page's scrolled content, from the last paint:
     /// Go to episode glides there (MOTION.md 4.10).
     pub(super) episode_grid_y: std::rc::Rc<std::cell::Cell<f32>>,
+    /// Screen bounds of the rendered Releases buttons on the episode cards (cleared each render), so
+    /// `ReleaseNotFound` opens the small Releases popup below that button when on screen.
+    pub(super) episode_anchors: std::rc::Rc<
+        std::cell::RefCell<HashMap<u32, (super::releases::EpisodeRef, super::releases::Place)>>,
+    >,
     /// Width of the page, measured the same way; picks the layout.
     page_w: std::rc::Rc<std::cell::Cell<f32>>,
     /// Where the list panel's progress slider was laid out.
@@ -281,7 +285,7 @@ impl AnimePage {
             refreshing: None,
             mapping: None,
             episode_page: None,
-            episode_page_shown: std::cell::Cell::new((usize::MAX, 0.0, 0)),
+            episode_glide: super::anime_episodes::PageGlide::new(),
             episode_shake: None,
             episode_menu: None,
             episode_flash: None,
@@ -298,6 +302,7 @@ impl AnimePage {
             episode_goto_hint: std::cell::Cell::new(0),
             episode_grid_w: std::rc::Rc::new(std::cell::Cell::new(0.0)),
             episode_grid_y: std::rc::Rc::new(std::cell::Cell::new(0.0)),
+            episode_anchors: std::rc::Rc::default(),
             page_w: std::rc::Rc::new(std::cell::Cell::new(0.0)),
             progress_slot: Default::default(),
             progress_drag: None,
@@ -330,6 +335,11 @@ impl AnimePage {
             .as_ref()
             .filter(|(m, _)| *m == id)
             .map(|(_, m)| m.as_ref())
+    }
+
+    /// Whether an anime-page menu, select or date picker is open.
+    pub(super) fn has_open_overlay(&self) -> bool {
+        self.episode_menu.is_some() || self.select_open.is_some() || self.dates.is_open()
     }
 
     /// Esc (#14): the episode menu, an open select of the list panel or its date picker.
@@ -386,7 +396,7 @@ impl AnimePage {
             self.flush_recognition(cx);
             self.shown = Some(id);
             self.episode_page = None;
-            self.episode_page_shown.set((usize::MAX, 0.0, 0));
+            self.episode_glide.reset();
             self.episode_shake = None;
             self.episode_menu = None;
             self.episode_flash = None;
@@ -431,14 +441,23 @@ impl AnimePage {
         let typed = self.recognition_dirty.map(|(_, t)| t).unwrap_or_default();
         let notes_typed = self.notes_dirty.is_some();
         self.form_version = self.state.read(cx).list_version();
-        let (user, notes): (AnimeUserSettings, String) = {
+        let (user, notes, folder_placeholder): (AnimeUserSettings, String, String) = {
             let s = self.state.read(cx);
+            let placeholder = s
+                .library()
+                .and_then(|l| l.known_folder(id))
+                .map(|p| p.to_string_lossy().into_owned())
+                .unwrap_or_else(|| "Folder path".into());
             (
                 s.user.get(&id).cloned().unwrap_or_default(),
                 s.row(id).map(|r| r.entry.notes.clone()).unwrap_or_default(),
+                placeholder,
             )
         };
         let f = &self.form;
+        f.folder.update(cx, |i, cx| {
+            i.set_placeholder(folder_placeholder, window, cx)
+        });
         let set = |e: &Entity<InputState>,
                    typed: bool,
                    v: String,
@@ -880,7 +899,7 @@ impl AnimePage {
                 action_button(theme, Icon::Magnet, "Find torrents")
                     .id("anime-torrents")
                     .on_click(cx.listener(move |_, _, _, cx| {
-                        cx.emit(AnimePageEvent::FindTorrents { id, episode: None });
+                        cx.emit(AnimePageEvent::FindTorrents(id));
                     })),
             )
             .child(
@@ -1200,9 +1219,7 @@ impl Shell {
         match ev {
             AnimePageEvent::OpenDetails(id) => self.open_details(*id, cx),
             AnimePageEvent::OpenMenu(menu) => self.open_menu(menu.clone(), cx),
-            AnimePageEvent::FindTorrents { id, episode } => {
-                self.open_find_torrents(*id, *episode, window, cx)
-            }
+            AnimePageEvent::FindTorrents(id) => self.open_find_torrents(*id, None, window, cx),
             AnimePageEvent::Releases(of, at) => self.open_releases(of.clone(), *at, window, cx),
             AnimePageEvent::SearchGenre(genre) => {
                 self.browse_all(|q| q.genres.push(genre.clone()), cx)
@@ -1294,9 +1311,9 @@ fn narrow_layout(title: Div, stack: Div, panel: Div, details: Div) -> Div {
 /// An empty layer over its parent that stores the parent's painted width in `cell`. A new
 /// width draws the page again (after this frame: it is a cached view, and a window refresh
 /// would redraw every cached view).
-pub(super) fn measure_width(
+pub(super) fn measure_width<T: 'static>(
     cell: std::rc::Rc<std::cell::Cell<f32>>,
-    cx: &Context<AnimePage>,
+    cx: &Context<T>,
 ) -> gpui::Canvas<()> {
     let page = cx.entity().entity_id();
     canvas(
@@ -2335,6 +2352,68 @@ mod tests {
         assert_eq!(saved.display_title, "typed");
         assert_eq!(saved.synonyms, ["old"]);
         assert_eq!(saved.folder, "/new");
+    }
+
+    /// A download saves a folder in the store and notifies the app; reloading the row brings
+    /// that folder into `AppState.user`, so a later title edit on the open anime page keeps it.
+    #[test]
+    fn title_edit_after_download_keeps_saved_folder() {
+        use crate::list_rows::{ListSnapshot, index, patch};
+        use seiton_core::{Anime, ListEntry, TitleLanguage};
+        use seiton_store::Store;
+
+        let store = Store::open_in_memory().unwrap();
+        let listed = AnimeId(1);
+        let unlisted = AnimeId(2);
+        let mut a1 = Anime::new(listed);
+        a1.titles.romaji = "Frieren".into();
+        store.upsert_anime(&a1, 1).unwrap();
+        store
+            .replace_list_from_server(&[ListEntry::new(listed)])
+            .unwrap();
+
+        let (mut user, mut rows) = ListSnapshot::read(&store)
+            .unwrap()
+            .build(TitleLanguage::Romaji);
+        let mut row_index = index(&rows);
+        assert!(!user.contains_key(&listed));
+
+        // Service saves a new folder for both a listed and an unlisted anime.
+        for (id, path) in [(listed, "/anime/Frieren"), (unlisted, "/anime/Other")] {
+            let assigned = AnimeUserSettings {
+                folder: path.into(),
+                ..Default::default()
+            };
+            store.set_anime_user(id, &assigned).unwrap();
+            let fresh = ListSnapshot::read_some(&store, &[id]).unwrap();
+            patch(
+                &mut user,
+                &mut rows,
+                &mut row_index,
+                &[id],
+                fresh,
+                TitleLanguage::Romaji,
+            );
+            assert_eq!(user.get(&id).map(|u| u.folder.as_str()), Some(path));
+        }
+
+        // User edits only the display title on the open anime page (form still had empty folder).
+        let current = user.get(&listed).cloned().unwrap_or_default();
+        let typed = TypedFields {
+            title: true,
+            ..Default::default()
+        };
+        let form = AnimeUserSettings {
+            display_title: "My Frieren".into(),
+            synonyms: Vec::new(),
+            folder: String::new(),
+        };
+        let merged = typed.over(&current, form);
+        store.set_anime_user(listed, &merged).unwrap();
+
+        let stored = store.get_anime_user(listed).unwrap().unwrap();
+        assert_eq!(stored.display_title, "My Frieren");
+        assert_eq!(stored.folder, "/anime/Frieren");
     }
 
     #[test]

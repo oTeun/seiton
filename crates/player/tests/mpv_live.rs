@@ -31,7 +31,7 @@ async fn follows_a_real_mpv() {
     let mut seen = Vec::new();
     let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
     while let Ok(Ok(ev)) = tokio::time::timeout_at(deadline, rx.recv()).await {
-        let done = matches!(ev, PlayerEvent::Stopped | PlayerEvent::Disconnected);
+        let done = matches!(ev, PlayerEvent::Stopped { .. } | PlayerEvent::Disconnected);
         seen.push(ev);
         if done {
             break;
@@ -97,7 +97,10 @@ async fn opens_files_in_the_running_mpv() {
         let (done, taken) = tokio::sync::oneshot::channel();
         let path = source(rate);
         let load = seiton_player::Load { path, start, done };
-        load_tx.send(load).await.unwrap();
+        load_tx
+            .send(seiton_player::PlayerCommand::Load(load))
+            .await
+            .unwrap();
         assert_eq!(taken.await, Ok(true));
         next(
             &|e| matches!(e, PlayerEvent::MediaChanged { path: Some(p), .. } if *p == source(rate)),

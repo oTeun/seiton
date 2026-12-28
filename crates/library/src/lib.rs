@@ -14,6 +14,7 @@
 //! decorations ([`availability`]); file operations for the Library page ([`files`]).
 
 pub mod availability;
+pub mod direct;
 pub mod files;
 pub mod pick;
 pub mod rules;
@@ -362,7 +363,9 @@ impl LibraryIndex {
                 && kind_from_str(&r.kind) == Some(FileKind::Main)
                 && let (Some(id), Some(ep)) = (r.media_id, r.episode)
             {
-                idx.away.push((id, ep));
+                // A double episode ("01-02") is both.
+                let first = r.first_episode.unwrap_or(ep).min(ep);
+                idx.away.extend((first..=ep).map(|n| (id, n)));
             }
             if r.ignored || r.shelved {
                 continue;
@@ -563,10 +566,20 @@ impl LibraryIndex {
             || self.dirs.iter().any(|d| d.media_id == anime)
     }
 
+    /// Folder of `anime` from the index alone, without touching the disk (placeholders, #303).
+    pub fn known_folder(&self, anime: AnimeId) -> Option<PathBuf> {
+        self.files_folder(anime).or_else(|| {
+            self.dirs
+                .iter()
+                .find(|d| d.media_id == anime)
+                .map(|d| PathBuf::from(&d.path))
+        })
+    }
+
     /// Folder of `anime` (for "open folder", LIBR-03 findFolder): the folder its files are
     /// mostly in, else a folder identified by name (LIBR-10).
     pub fn folder_of(&self, anime: AnimeId) -> Option<PathBuf> {
-        self.files_folder(anime).or_else(|| {
+        self.files_folder(anime).filter(|p| p.is_dir()).or_else(|| {
             self.dirs
                 .iter()
                 .filter(|d| d.media_id == anime)
@@ -739,6 +752,35 @@ mod tests {
         assert!(idx.has_folder(AnimeId(1)), "from its files");
         assert!(idx.has_folder(AnimeId(2)), "a named folder without files");
         assert!(!idx.has_folder(AnimeId(3)));
+        assert_eq!(idx.known_folder(AnimeId(1)), Some(PathBuf::from("A")));
+        assert_eq!(idx.known_folder(AnimeId(2)), Some(PathBuf::from("A/Other")));
+        assert_eq!(idx.known_folder(AnimeId(3)), None);
+    }
+
+    #[test]
+    fn folder_of_skips_deleted_file_folders_while_folders_keeps_them() {
+        let dir = tempfile::tempdir().unwrap();
+        let gone = dir.path().join("Gone");
+        let named = dir.path().join("Named");
+        std::fs::create_dir_all(&named).unwrap();
+        let file = LocalFileRow {
+            path: gone.join("Show - 01.mkv").to_string_lossy().into_owned(),
+            media_id: Some(AnimeId(1)),
+            episode: Some(1),
+            kind: "main".into(),
+            ..Default::default()
+        };
+        let named_row = LocalDirRow {
+            path: named.to_string_lossy().into_owned(),
+            media_id: AnimeId(1),
+            root: dir.path().to_string_lossy().into_owned(),
+        };
+        let idx = LibraryIndex::from_rows(vec![file], vec![named_row]);
+        // Open folder skips folders that are not on disk; `folders()` keeps them so
+        // `download_path` can still see a disconnected library drive and wait for it.
+        assert_eq!(idx.folder_of(AnimeId(1)), Some(named));
+        assert_eq!(idx.folders().get(&AnimeId(1)), Some(&gone));
+        assert_eq!(idx.known_folder(AnimeId(1)), Some(gone));
     }
 
     #[test]
@@ -818,12 +860,16 @@ mod tests {
             shelved(row(3, "main")),
             shelved(row(2, "main")),
             shelved(row(5, "special")),
+            shelved(LocalFileRow {
+                first_episode: Some(6),
+                ..row(7, "main")
+            }),
             ignored,
         ];
         let idx = LibraryIndex::from_rows(rows, vec![]);
         assert_eq!(idx.available(AnimeId(1)), [1]);
-        assert_eq!(idx.away(AnimeId(1)), [2, 3]);
-        assert_eq!(idx.owned()[&AnimeId(1)], HashSet::from([1, 2, 3]));
+        assert_eq!(idx.away(AnimeId(1)), [2, 3, 6, 7]);
+        assert_eq!(idx.owned()[&AnimeId(1)], HashSet::from([1, 2, 3, 6, 7]));
     }
 
     // #258: the files of a folder are a slice of the path-sorted lists. Names that share the

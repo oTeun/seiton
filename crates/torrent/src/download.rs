@@ -19,6 +19,8 @@ pub enum DownloadOrigin {
     FilterAuto,
     /// The removed auto-downloader (13); only rows from before #165.
     Rule,
+    /// Adopted from the built-in client without a download row; never replaced automatically.
+    Adopted,
 }
 
 impl DownloadOrigin {
@@ -28,6 +30,7 @@ impl DownloadOrigin {
             DownloadOrigin::Search => "search",
             DownloadOrigin::FilterAuto => "filter_auto",
             DownloadOrigin::Rule => "rule",
+            DownloadOrigin::Adopted => "adopted",
         }
     }
     pub fn parse(s: &str) -> Self {
@@ -35,6 +38,7 @@ impl DownloadOrigin {
             "search" => DownloadOrigin::Search,
             "filter_auto" => DownloadOrigin::FilterAuto,
             "rule" => DownloadOrigin::Rule,
+            "adopted" => DownloadOrigin::Adopted,
             _ => DownloadOrigin::Manual,
         }
     }
@@ -124,6 +128,10 @@ pub struct DownloadRequest {
     pub source_id: String,
     pub media_id: Option<MediaId>,
     pub episode: Option<(u32, u32)>,
+    /// Exact sorted, deduplicated episode numbers when they have holes (e.g. `[1, 5, 6]`).
+    /// Empty when `episode` already represents a contiguous range or episodes are unknown.
+    #[serde(default)]
+    pub episodes: Vec<u32>,
     pub destination: Option<PathBuf>,
     pub file_selection: Option<FileSelection>,
     pub client: crate::settings::ClientKind,
@@ -139,6 +147,11 @@ pub struct DownloadRequest {
     /// Add `media_id` to the list as Planning after success (14.6, D-38). Stored with the job
     /// so a restart before the download finishes keeps it (#8).
     pub add_to_list: bool,
+    /// Whether Seiton itself added this torrent to its client (`AddOutcome::Added`).
+    /// `false` for pre-existing client torrents, external apps, or rows from before migration 008;
+    /// a replaced job is removed from the client only when this is `true`.
+    #[serde(default)]
+    pub added_by_seiton: bool,
 }
 
 impl DownloadRequest {
@@ -161,6 +174,503 @@ impl DownloadRequest {
             ..Default::default()
         }
     }
+
+    /// Whether Seiton itself started this download (as opposed to an adopted torrent).
+    pub fn started_by_seiton(&self) -> bool {
+        self.origin != DownloadOrigin::Adopted
+    }
+
+    /// The info hash known for this job, from `info_hash` or extracted from `magnet` / `link`.
+    pub fn effective_hash(&self) -> Option<String> {
+        self.info_hash
+            .as_deref()
+            .filter(|h| !h.is_empty())
+            .map(str::to_string)
+            .or_else(|| {
+                self.magnet
+                    .as_deref()
+                    .and_then(crate::magnet::extract_info_hash)
+            })
+            .or_else(|| crate::magnet::extract_info_hash(&self.link))
+    }
+
+    /// Whether this download knows which episodes it brings.
+    pub fn has_known_episodes(&self) -> bool {
+        !self.episodes.is_empty() || self.episode.is_some()
+    }
+
+    /// Exact sorted, deduplicated episodes this download brings.
+    pub fn episodes_list(&self) -> Vec<u32> {
+        if !self.episodes.is_empty() {
+            let mut eps = self.episodes.clone();
+            eps.sort_unstable();
+            eps.dedup();
+            eps
+        } else if let Some((lo, hi)) = self.episode {
+            if lo <= hi {
+                (lo..=hi).collect()
+            } else {
+                (hi..=lo).collect()
+            }
+        } else {
+            Vec::new()
+        }
+    }
+
+    /// Store the exact episodes this download brings. Contiguous ranges stay in `episode` only;
+    /// sets with holes also populate `episodes`.
+    pub fn set_episodes(&mut self, mut eps: Vec<u32>) {
+        eps.sort_unstable();
+        eps.dedup();
+        let Some(&lo) = eps.first() else {
+            self.episode = None;
+            self.episodes.clear();
+            return;
+        };
+        let hi = *eps.last().unwrap_or(&lo);
+        self.episode = Some((lo, hi));
+        if eps.len() == (hi - lo) as usize + 1 {
+            self.episodes.clear();
+        } else {
+            self.episodes = eps;
+        }
+    }
+
+    /// Whether this download brings episode `n`.
+    pub fn covers_episode(&self, n: u32) -> bool {
+        if !self.episodes.is_empty() {
+            self.episodes.contains(&n)
+        } else {
+            self.episode.is_some_and(|(a, b)| (a..=b).contains(&n))
+        }
+    }
+
+    /// Whether this download brings every episode in `first..=last`.
+    pub fn covers_range(&self, first: u32, last: u32) -> bool {
+        if first > last {
+            return false;
+        }
+        (first..=last).all(|e| self.covers_episode(e))
+    }
+
+    /// Whether this download brings the exact same set of episodes as `other`.
+    pub fn same_episodes(&self, other: &[u32]) -> bool {
+        let mut target = other.to_vec();
+        target.sort_unstable();
+        target.dedup();
+        !target.is_empty() && self.episodes_list() == target
+    }
+}
+
+/// How long after a hand-off a transfer not yet listed by the client counts as waiting.
+pub const HANDOFF_SECS: i64 = 20;
+
+/// Whether two releases refer to the same torrent (case-insensitive info hash, else exact link).
+pub fn same_release(
+    a_hash: Option<&str>,
+    a_link: &str,
+    b_hash: Option<&str>,
+    b_link: &str,
+) -> bool {
+    if let (Some(ah), Some(bh)) = (
+        a_hash.filter(|s| !s.is_empty()),
+        b_hash.filter(|s| !s.is_empty()),
+    ) && ah.eq_ignore_ascii_case(bh)
+    {
+        return true;
+    }
+    !a_link.is_empty() && a_link == b_link
+}
+
+/// State of an existing download row for deciding what a new download does to it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ExistingStatus {
+    /// Queued, Fetching, Adding, or AwaitingFiles.
+    Waiting,
+    /// On hold until started by the user.
+    Held,
+    /// Failed before the client had it.
+    Failed,
+    /// Handed off to a tracked client and still unfinished (progress < 1.0, including paused/error).
+    Downloading,
+    /// Completed (`Done`, or `HandedOff` with progress >= 1.0).
+    Finished,
+    /// External app or unreachable client with unknown progress: never replaced.
+    Unknown,
+    /// Handed off, client answered, and the torrent is no longer there (past `HANDOFF_SECS`).
+    Gone,
+}
+
+impl ExistingStatus {
+    /// Whether an existing download in this state can be replaced when the user picks another
+    /// release for the exact same episodes.
+    pub fn is_replaceable(self) -> bool {
+        matches!(
+            self,
+            Self::Waiting | Self::Held | Self::Failed | Self::Downloading
+        )
+    }
+
+    /// Whether an existing download in this state counts as covering its episodes for automatic
+    /// or click searches.
+    pub fn covers(self) -> bool {
+        self != Self::Gone
+    }
+}
+
+/// Derive the [`ExistingStatus`] of a non-cancelled [`DownloadRequest`].
+pub fn existing_status(
+    d: &DownloadRequest,
+    transfer: Option<&crate::clients::ClientTorrent>,
+    asked: bool,
+    now: i64,
+) -> ExistingStatus {
+    match d.state {
+        DownloadState::Cancelled => ExistingStatus::Gone,
+        DownloadState::Done => ExistingStatus::Finished,
+        DownloadState::Held => ExistingStatus::Held,
+        DownloadState::Failed => ExistingStatus::Failed,
+        DownloadState::Queued
+        | DownloadState::Fetching
+        | DownloadState::Adding
+        | DownloadState::AwaitingFiles => ExistingStatus::Waiting,
+        DownloadState::HandedOff => {
+            if d.client == crate::settings::ClientKind::External {
+                return ExistingStatus::Unknown;
+            }
+            match transfer {
+                Some(t) if t.progress >= 1.0 => ExistingStatus::Finished,
+                Some(_) => ExistingStatus::Downloading,
+                None if now - d.updated_at < HANDOFF_SECS => ExistingStatus::Waiting,
+                None if asked => ExistingStatus::Gone,
+                None => ExistingStatus::Unknown,
+            }
+        }
+    }
+}
+
+/// What to do with a pending client removal given the client's current transfer report.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RemovalAction {
+    /// Certainly unfinished (downloading, waiting to download, or stopped as a download):
+    /// remove from the client with its files, then drop the pending removal.
+    Remove,
+    /// Already gone from the client or certainly finished: keep files and drop the pending removal.
+    Drop,
+    /// Checking, verifying, moving, or in an error state: do not remove now; check again later.
+    Defer,
+}
+
+/// Whether a client error says the torrent's files or folder are missing (which can happen for a
+/// finished torrent whose drive was disconnected).
+pub(crate) fn is_missing_files_error(err: &str) -> bool {
+    let lower = err.to_ascii_lowercase();
+    lower.contains("files missing")
+        || lower.contains("moved or deleted")
+        || lower.contains("no such file or directory")
+        || lower.contains("no data found")
+        || lower.contains("folder not found")
+        || lower.contains("is not connected")
+}
+
+/// Decide whether a pending removal can safely delete `transfer` from the client.
+///
+/// Only torrents the client explicitly reports as downloading, waiting to download, stopped as
+/// a download, or errored below 100% (other than missing files) are certainly unfinished.
+pub fn pending_removal_action(transfer: Option<&crate::clients::ClientTorrent>) -> RemovalAction {
+    use crate::clients::TorrentStatus;
+    let Some(t) = transfer else {
+        return RemovalAction::Drop;
+    };
+    if let Some(err) = t.error.as_deref() {
+        return if t.progress < 1.0 && !is_missing_files_error(err) {
+            RemovalAction::Remove
+        } else {
+            RemovalAction::Defer
+        };
+    }
+    if t.status == TorrentStatus::Other {
+        return RemovalAction::Defer;
+    }
+    if t.progress >= 1.0 || matches!(t.status, TorrentStatus::Seeding | TorrentStatus::Stopped) {
+        return RemovalAction::Drop;
+    }
+    RemovalAction::Remove
+}
+
+/// Decide whether a pending removal can safely delete a built-in torrent `t`.
+///
+/// An error with `done_at` empty and `have < size` is unfinished unless its files are missing or
+/// its drive is disconnected (`drive_offline`).
+pub fn builtin_pending_removal_action(
+    t: Option<&crate::repo::BuiltinTorrent>,
+    drive_offline: bool,
+) -> RemovalAction {
+    let Some(t) = t else {
+        return RemovalAction::Drop;
+    };
+    if t.done_at.is_some() {
+        return RemovalAction::Drop;
+    }
+    if t.size > 0 && t.have >= t.size {
+        return RemovalAction::Defer;
+    }
+    if let Some(err) = t.error.as_deref() {
+        return if !drive_offline && !is_missing_files_error(err) {
+            RemovalAction::Remove
+        } else {
+            RemovalAction::Defer
+        };
+    }
+    RemovalAction::Remove
+}
+
+/// Summary of an existing download passed to [`plan_download`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ExistingDownload {
+    pub id: i64,
+    pub media_id: Option<MediaId>,
+    pub episodes: Vec<u32>,
+    pub info_hash: Option<String>,
+    pub link: String,
+    pub client: crate::settings::ClientKind,
+    pub status: ExistingStatus,
+    pub started_by_seiton: bool,
+}
+
+impl ExistingDownload {
+    pub fn from_request(
+        d: &DownloadRequest,
+        transfer: Option<&crate::clients::ClientTorrent>,
+        asked: bool,
+        now: i64,
+    ) -> Self {
+        ExistingDownload {
+            id: d.id,
+            media_id: d.media_id,
+            episodes: d.episodes_list(),
+            info_hash: d.effective_hash(),
+            link: d.link.clone(),
+            client: d.client,
+            status: existing_status(d, transfer, asked, now),
+            started_by_seiton: d.started_by_seiton(),
+        }
+    }
+}
+
+/// The new download being considered by [`plan_download`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CandidateDownload {
+    pub media_id: Option<MediaId>,
+    pub episodes: Vec<u32>,
+    pub info_hash: Option<String>,
+    pub link: String,
+}
+
+/// How the download was initiated.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DownloadIntent {
+    /// Automatic background download: never replaces, skips if covered or on disk.
+    Automatic,
+    /// Click-search on an episode card: skips if actively downloading, on disk, or if a newer
+    /// job (`id > after_id`) arrived while the search was running. Old `Unknown`/`Finished` rows
+    /// from before the click do not block it when the card offered Download.
+    ClickSearch { after_id: i64 },
+    /// Explicit user pick (Releases card or Find torrents).
+    UserPick {
+        /// `false` when the UI showed "Download" (not "Replace"), so a download that started in
+        /// the meantime is never replaced by accident.
+        allow_replace: bool,
+    },
+}
+
+/// What a new download should do given the downloads already there.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum DownloadPlan {
+    /// Save the new download without touching existing ones.
+    Add,
+    /// Save the new download first, then cancel/remove these existing job ids.
+    Replace(Vec<i64>),
+    /// The exact same release is already on hold: start it instead of adding a duplicate.
+    StartHeld(i64),
+    /// Already covered, duplicate, or on disk: add nothing.
+    Skip,
+    /// Would replace these existing job ids, but the user did not click "Replace": do nothing
+    /// and let the UI show the new state.
+    NeedsConfirmReplace(Vec<i64>),
+}
+
+/// Pure rule for one-episode-one-download: decides what `candidate` does to `existing`.
+///
+/// Every download path (click-search, Releases, Find torrents, automatic) goes through this.
+pub fn plan_download(
+    candidate: &CandidateDownload,
+    existing: &[ExistingDownload],
+    on_disk: &[u32],
+    intent: DownloadIntent,
+    queue_held: bool,
+) -> DownloadPlan {
+    let mut eps = candidate.episodes.clone();
+    eps.sort_unstable();
+    eps.dedup();
+
+    let is_same = |e: &ExistingDownload| {
+        same_release(
+            candidate.info_hash.as_deref(),
+            &candidate.link,
+            e.info_hash.as_deref(),
+            &e.link,
+        )
+    };
+
+    match intent {
+        DownloadIntent::Automatic => {
+            if let Some(id) = candidate.media_id
+                && !eps.is_empty()
+            {
+                let covered = eps.iter().all(|ep| {
+                    on_disk.contains(ep)
+                        || existing.iter().any(|e| {
+                            e.media_id == Some(id) && e.status.covers() && e.episodes.contains(ep)
+                        })
+                });
+                if covered {
+                    return DownloadPlan::Skip;
+                }
+            }
+            let same_active = existing.iter().any(|e| {
+                is_same(e)
+                    && matches!(
+                        e.status,
+                        ExistingStatus::Waiting
+                            | ExistingStatus::Held
+                            | ExistingStatus::Downloading
+                    )
+            });
+            if same_active {
+                DownloadPlan::Skip
+            } else {
+                DownloadPlan::Add
+            }
+        }
+        DownloadIntent::ClickSearch { after_id } => {
+            if let Some(id) = candidate.media_id
+                && !eps.is_empty()
+            {
+                let covered = eps.iter().all(|ep| {
+                    on_disk.contains(ep)
+                        || existing.iter().any(|e| {
+                            e.media_id == Some(id)
+                                && e.episodes.contains(ep)
+                                && (e.status.is_replaceable()
+                                    || (e.id > after_id && e.status.covers()))
+                        })
+                });
+                if covered {
+                    return DownloadPlan::Skip;
+                }
+            }
+            let same_active = existing.iter().any(|e| {
+                is_same(e)
+                    && matches!(
+                        e.status,
+                        ExistingStatus::Waiting
+                            | ExistingStatus::Held
+                            | ExistingStatus::Downloading
+                    )
+            });
+            if same_active {
+                DownloadPlan::Skip
+            } else {
+                DownloadPlan::Add
+            }
+        }
+        DownloadIntent::UserPick { allow_replace } => {
+            let same_scope =
+                |e: &ExistingDownload| e.episodes == eps || eps.is_empty() || e.episodes.is_empty();
+            // Same release already on hold / waiting / downloading for the same scope.
+            if let Some(held) = existing
+                .iter()
+                .find(|e| is_same(e) && same_scope(e) && e.status == ExistingStatus::Held)
+            {
+                return if queue_held {
+                    DownloadPlan::Skip
+                } else {
+                    DownloadPlan::StartHeld(held.id)
+                };
+            }
+            if existing.iter().any(|e| {
+                is_same(e)
+                    && same_scope(e)
+                    && matches!(
+                        e.status,
+                        ExistingStatus::Waiting | ExistingStatus::Downloading
+                    )
+            }) {
+                return DownloadPlan::Skip;
+            }
+
+            // Another release (or a failed attempt) for the exact same episodes.
+            if let Some(id) = candidate.media_id
+                && !eps.is_empty()
+            {
+                let replace: Vec<i64> = existing
+                    .iter()
+                    .filter(|e| {
+                        e.started_by_seiton
+                            && e.media_id == Some(id)
+                            && e.status.is_replaceable()
+                            && e.episodes == eps
+                    })
+                    .map(|e| e.id)
+                    .collect();
+                if !replace.is_empty() {
+                    return if allow_replace {
+                        DownloadPlan::Replace(replace)
+                    } else {
+                        DownloadPlan::NeedsConfirmReplace(replace)
+                    };
+                }
+            }
+
+            DownloadPlan::Add
+        }
+    }
+}
+
+/// Short, readable failure reason for a row or card; `None` when nothing specific is known.
+pub fn short_error(raw: &str) -> Option<String> {
+    let first = raw.lines().map(str::trim).find(|l| !l.is_empty())?;
+    let lower = first.to_ascii_lowercase();
+    if lower == "error" {
+        return None;
+    }
+    let mapped = if lower.contains("disk is full")
+        || lower.contains("no space left")
+        || lower.contains("not enough space")
+    {
+        "Disk full"
+    } else if lower.contains("permission denied") || lower.contains("access is denied") {
+        "Permission denied"
+    } else if lower.contains("moved or deleted") || lower.contains("no such file or directory") {
+        "Files missing"
+    } else if lower.starts_with("invalid destination:") {
+        "Invalid destination"
+    } else if lower.starts_with("invalid torrent file:") {
+        "Invalid torrent file"
+    } else if lower.starts_with("invalid file name:") {
+        "Invalid file name"
+    } else if lower.starts_with("duplicate file:") {
+        "Duplicate file"
+    } else if lower.contains("404 not found")
+        || lower.contains("status 404")
+        || lower.contains("http 404")
+    {
+        "Torrent file not found"
+    } else {
+        return Some(first.trim_end_matches('.').to_owned());
+    };
+    Some(mapped.to_owned())
 }
 
 /// Magnet or `.torrent` for the external client (14.2).
@@ -674,5 +1184,404 @@ mod tests {
         Folder("/elsewhere".into()).save(&mut s);
         library_folder_removed(&mut s, &a);
         assert_eq!(DownloadTarget::of(&s, &[]), Folder("/elsewhere".into()));
+    }
+
+    #[test]
+    fn non_contiguous_episodes_never_pretend_to_be_a_range() {
+        let mut req = DownloadRequest::default();
+        req.set_episodes(vec![6, 1, 5, 5]);
+        assert_eq!(req.episode, Some((1, 6)));
+        assert_eq!(req.episodes, vec![1, 5, 6]);
+        assert_eq!(req.episodes_list(), vec![1, 5, 6]);
+        assert!(req.covers_episode(1));
+        assert!(!req.covers_episode(2));
+        assert!(req.covers_episode(5));
+        assert!(!req.covers_range(1, 6));
+        assert!(req.covers_range(5, 6));
+        assert!(req.same_episodes(&[1, 5, 6]));
+        assert!(!req.same_episodes(&[1, 2, 3, 4, 5, 6]));
+
+        // Contiguous range clears the `episodes` Vec.
+        req.set_episodes(vec![3, 1, 2]);
+        assert_eq!(req.episode, Some((1, 3)));
+        assert!(req.episodes.is_empty());
+        assert_eq!(req.episodes_list(), vec![1, 2, 3]);
+        assert!(req.covers_range(1, 3));
+    }
+
+    #[test]
+    fn plan_download_rules_for_replace_safety_batches_and_intents() {
+        let a = MediaId(10);
+        let existing = |id: i64, eps: &[u32], hash: &str, status: ExistingStatus, owned: bool| {
+            ExistingDownload {
+                id,
+                media_id: Some(a),
+                episodes: eps.to_vec(),
+                info_hash: Some(hash.into()),
+                link: format!("https://example/{hash}"),
+                client: crate::settings::ClientKind::QBittorrent,
+                status,
+                started_by_seiton: owned,
+            }
+        };
+        let cand = |eps: &[u32], hash: &str| CandidateDownload {
+            media_id: Some(a),
+            episodes: eps.to_vec(),
+            info_hash: Some(hash.into()),
+            link: format!("https://example/{hash}"),
+        };
+
+        // ClickSearch and Automatic skip when covered, on disk, or mixed, and never replace.
+        for intent in [
+            DownloadIntent::Automatic,
+            DownloadIntent::ClickSearch { after_id: 0 },
+        ] {
+            assert_eq!(
+                plan_download(&cand(&[5], "new"), &[], &[5], intent, false),
+                DownloadPlan::Skip
+            );
+            assert_eq!(
+                plan_download(
+                    &cand(&[5], "new"),
+                    &[existing(1, &[5], "old", ExistingStatus::Failed, true)],
+                    &[],
+                    intent,
+                    false
+                ),
+                DownloadPlan::Skip
+            );
+            assert_eq!(
+                plan_download(
+                    &cand(&[1, 2], "new"),
+                    &[existing(1, &[2], "old", ExistingStatus::Downloading, true)],
+                    &[1],
+                    intent,
+                    false
+                ),
+                DownloadPlan::Skip
+            );
+        }
+
+        // ClickSearch allows downloading over older Unknown/Finished rows (e.g. external app or
+        // deleted finished file), but skips when such a row arrived *during* the search.
+        for status in [ExistingStatus::Unknown, ExistingStatus::Finished] {
+            assert_eq!(
+                plan_download(
+                    &cand(&[5], "new"),
+                    &[existing(3, &[5], "old", status, true)],
+                    &[],
+                    DownloadIntent::ClickSearch { after_id: 3 },
+                    false
+                ),
+                DownloadPlan::Add
+            );
+            assert_eq!(
+                plan_download(
+                    &cand(&[5], "new"),
+                    &[existing(4, &[5], "new_during", status, true)],
+                    &[],
+                    DownloadIntent::ClickSearch { after_id: 3 },
+                    false
+                ),
+                DownloadPlan::Skip
+            );
+        }
+
+        // UserPick replaces waiting, held, failed, or downloading for exact same episodes.
+        for status in [
+            ExistingStatus::Waiting,
+            ExistingStatus::Held,
+            ExistingStatus::Failed,
+            ExistingStatus::Downloading,
+        ] {
+            let ex = [existing(7, &[5], "old", status, true)];
+            assert_eq!(
+                plan_download(
+                    &cand(&[5], "new"),
+                    &ex,
+                    &[],
+                    DownloadIntent::UserPick {
+                        allow_replace: true
+                    },
+                    false
+                ),
+                DownloadPlan::Replace(vec![7]),
+                "status {status:?}"
+            );
+            // Without allow_replace, never replaces silently.
+            assert_eq!(
+                plan_download(
+                    &cand(&[5], "new"),
+                    &ex,
+                    &[],
+                    DownloadIntent::UserPick {
+                        allow_replace: false
+                    },
+                    false
+                ),
+                DownloadPlan::NeedsConfirmReplace(vec![7]),
+                "status {status:?}"
+            );
+        }
+
+        // NEVER replace: finished, batch covering other episodes, adopted (not started by Seiton),
+        // or unknown (external / unreachable client with unknown progress).
+        let pick = DownloadIntent::UserPick {
+            allow_replace: true,
+        };
+        assert_eq!(
+            plan_download(
+                &cand(&[5], "new"),
+                &[existing(1, &[5], "old", ExistingStatus::Finished, true)],
+                &[],
+                pick,
+                false
+            ),
+            DownloadPlan::Add
+        );
+        assert_eq!(
+            plan_download(
+                &cand(&[5], "new"),
+                &[existing(
+                    1,
+                    &[1, 2, 3, 4, 5],
+                    "batch",
+                    ExistingStatus::Downloading,
+                    true
+                )],
+                &[],
+                pick,
+                false
+            ),
+            DownloadPlan::Add
+        );
+        assert_eq!(
+            plan_download(
+                &cand(&[5], "new"),
+                &[existing(1, &[5], "old", ExistingStatus::Downloading, false)],
+                &[],
+                pick,
+                false
+            ),
+            DownloadPlan::Add
+        );
+        assert_eq!(
+            plan_download(
+                &cand(&[5], "new"),
+                &[existing(1, &[5], "old", ExistingStatus::Unknown, true)],
+                &[],
+                pick,
+                false
+            ),
+            DownloadPlan::Add
+        );
+
+        // Same release on hold starts when queue starts automatically, skips when manual.
+        let held = [existing(9, &[5], "same", ExistingStatus::Held, true)];
+        assert_eq!(
+            plan_download(&cand(&[5], "SAME"), &held, &[], pick, false),
+            DownloadPlan::StartHeld(9)
+        );
+        assert_eq!(
+            plan_download(&cand(&[5], "SAME"), &held, &[], pick, true),
+            DownloadPlan::Skip
+        );
+
+        // Same batch torrent for DIFFERENT episodes is allowed to add.
+        let batch_ep1 = [existing(
+            3,
+            &[1],
+            "batch",
+            ExistingStatus::Downloading,
+            true,
+        )];
+        assert_eq!(
+            plan_download(&cand(&[2], "batch"), &batch_ep1, &[], pick, false),
+            DownloadPlan::Add
+        );
+    }
+
+    #[test]
+    fn pending_removal_action_only_removes_certainly_unfinished_torrents() {
+        use crate::clients::{ClientTorrent, TorrentStatus, qbit_status, transmission_status};
+        let mk = |status: TorrentStatus, progress: f64, error: Option<&str>| ClientTorrent {
+            name: "T".into(),
+            hash: "abc".into(),
+            size: 100,
+            progress,
+            download_speed: 0,
+            upload_speed: 0,
+            eta: 0,
+            seeds: 0,
+            status,
+            error: error.map(str::to_string),
+            content_path: String::new(),
+        };
+
+        assert_eq!(pending_removal_action(None), RemovalAction::Drop);
+
+        // Certainly unfinished: downloading, waiting to download, or stopped as a download.
+        assert_eq!(
+            pending_removal_action(Some(&mk(qbit_status("downloading"), 0.5, None))),
+            RemovalAction::Remove
+        );
+        assert_eq!(
+            pending_removal_action(Some(&mk(qbit_status("queuedDL"), 0.0, None))),
+            RemovalAction::Remove
+        );
+        assert_eq!(
+            pending_removal_action(Some(&mk(qbit_status("pausedDL"), 0.4, None))),
+            RemovalAction::Remove
+        );
+        assert_eq!(
+            pending_removal_action(Some(&mk(transmission_status(3, false), 0.1, None))),
+            RemovalAction::Remove
+        );
+        assert_eq!(
+            pending_removal_action(Some(&mk(transmission_status(0, false), 0.4, None))),
+            RemovalAction::Remove
+        );
+
+        // Checking / verifying / moving / error: defer (never delete).
+        for st in ["checkingUP", "checkingDL", "checkingResumeData", "moving"] {
+            assert_eq!(
+                pending_removal_action(Some(&mk(qbit_status(st), 0.4, None))),
+                RemovalAction::Defer,
+                "qBit {st} must defer"
+            );
+        }
+        assert_eq!(
+            pending_removal_action(Some(&mk(transmission_status(1, false), 0.4, None))),
+            RemovalAction::Defer
+        );
+        assert_eq!(
+            pending_removal_action(Some(&mk(transmission_status(2, false), 0.4, None))),
+            RemovalAction::Defer
+        );
+        // Missing files can be a finished torrent on a disconnected drive: defer.
+        assert_eq!(
+            pending_removal_action(Some(&mk(TorrentStatus::Paused, 0.4, Some("Files missing")))),
+            RemovalAction::Defer
+        );
+        assert_eq!(
+            pending_removal_action(Some(&mk(
+                qbit_status("missingFiles"),
+                0.62,
+                Some("Files missing")
+            ))),
+            RemovalAction::Defer
+        );
+        assert_eq!(
+            pending_removal_action(Some(&mk(
+                TorrentStatus::Paused,
+                0.62,
+                Some("No data found! Ensure your drives are connected")
+            ))),
+            RemovalAction::Defer
+        );
+
+        // Other errors below 100% are certainly unfinished: remove.
+        assert_eq!(
+            pending_removal_action(Some(&mk(
+                qbit_status("error"),
+                0.62,
+                Some("No space left on device")
+            ))),
+            RemovalAction::Remove
+        );
+        assert_eq!(
+            pending_removal_action(Some(&mk(qbit_status("error"), 0.0, Some("Error")))),
+            RemovalAction::Remove
+        );
+        assert_eq!(
+            pending_removal_action(Some(&mk(
+                transmission_status(0, false),
+                0.62,
+                Some("Disk full")
+            ))),
+            RemovalAction::Remove
+        );
+        // An errored torrent at 100% is not unfinished: defer.
+        assert_eq!(
+            pending_removal_action(Some(&mk(qbit_status("error"), 1.0, Some("Disk full")))),
+            RemovalAction::Defer
+        );
+
+        // Finished / seeding / stopped complete: drop (never delete).
+        assert_eq!(
+            pending_removal_action(Some(&mk(qbit_status("stalledUP"), 1.0, None))),
+            RemovalAction::Drop
+        );
+        assert_eq!(
+            pending_removal_action(Some(&mk(qbit_status("pausedUP"), 1.0, None))),
+            RemovalAction::Drop
+        );
+        assert_eq!(
+            pending_removal_action(Some(&mk(transmission_status(0, false), 1.0, None))),
+            RemovalAction::Drop
+        );
+        assert_eq!(
+            pending_removal_action(Some(&mk(transmission_status(0, true), 1.0, None))),
+            RemovalAction::Drop
+        );
+    }
+
+    #[test]
+    fn builtin_pending_removal_action_handles_errors_and_missing_files() {
+        use crate::repo::BuiltinTorrent;
+        let mk = |have: u64, size: u64, done_at: Option<i64>, error: Option<&str>| BuiltinTorrent {
+            hash: "abc".into(),
+            have,
+            size,
+            done_at,
+            error: error.map(str::to_string),
+            ..Default::default()
+        };
+
+        assert_eq!(
+            builtin_pending_removal_action(None, false),
+            RemovalAction::Drop
+        );
+        assert_eq!(
+            builtin_pending_removal_action(Some(&mk(100, 100, Some(10), Some("Disk full"))), false),
+            RemovalAction::Drop
+        );
+        // Unfinished error (disk full at 62%): remove.
+        assert_eq!(
+            builtin_pending_removal_action(
+                Some(&mk(62, 100, None, Some("No space left on device"))),
+                false
+            ),
+            RemovalAction::Remove
+        );
+        // Unfinished error at 0% before metadata: remove.
+        assert_eq!(
+            builtin_pending_removal_action(Some(&mk(0, 0, None, Some("Permission denied"))), false),
+            RemovalAction::Remove
+        );
+        // Files missing or folder missing or drive away: defer.
+        assert_eq!(
+            builtin_pending_removal_action(
+                Some(&mk(62, 100, None, Some("The files were moved or deleted."))),
+                false
+            ),
+            RemovalAction::Defer
+        );
+        assert_eq!(
+            builtin_pending_removal_action(
+                Some(&mk(62, 100, None, Some("Folder not found: /mnt/usb/Show"))),
+                false
+            ),
+            RemovalAction::Defer
+        );
+        assert_eq!(
+            builtin_pending_removal_action(Some(&mk(62, 100, None, Some("I/O error"))), true),
+            RemovalAction::Defer
+        );
+        // Already has all bytes (have >= size) without done_at: defer.
+        assert_eq!(
+            builtin_pending_removal_action(Some(&mk(100, 100, None, Some("Disk full"))), false),
+            RemovalAction::Defer
+        );
     }
 }

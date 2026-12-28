@@ -1,14 +1,14 @@
 //! One episode card (#144): 16:9 art with the number badge, progress bar and one action ring,
 //! then two title lines and a meta line. Data in, element out, like [`crate::anime`]: the app
 //! attaches the click rules, the menu, the tooltip, the shake and the sync icon's Retry. No app
-//! logic here.
+//! logic here. The large cards of Now Playing's carousel share its parts.
 
 use std::sync::Arc;
 
 use gpui::{
-    AnyElement, App, Bounds, Corners, Div, Element, ElementId, GlobalElementId, Hsla, ImageSource,
-    InspectorElementId, IntoElement, LayoutId, ObjectFit, ParentElement as _, Pixels, RenderImage,
-    SharedString, Styled as _, StyledImage as _, Window, div, img, linear_color_stop,
+    AnyElement, App, Bounds, BoxShadow, Corners, Div, Element, ElementId, GlobalElementId, Hsla,
+    ImageSource, InspectorElementId, IntoElement, LayoutId, ObjectFit, ParentElement as _, Pixels,
+    RenderImage, SharedString, Styled as _, StyledImage as _, Window, div, img, linear_color_stop,
     linear_gradient, point, prelude::FluentBuilder as _, px, size,
 };
 
@@ -28,6 +28,10 @@ pub const GAP_Y: f32 = 18.0;
 pub const COLUMNS: [usize; 2] = [3, 5];
 const ART_RADIUS: f32 = 8.0;
 const RING: f32 = 46.0;
+/// The ring on the large cards of the carousel.
+pub const CAROUSEL_RING: f32 = 60.0;
+/// What is left of the picture there of an episode that is not in the library.
+const MISSING: f32 = 0.45;
 /// How much the art grows on hover.
 const ZOOM: f32 = 0.07;
 /// Height of the watched / resume bar along the art's foot.
@@ -191,6 +195,8 @@ pub struct EpisodeCardModel {
     /// In the list, aired, not watched and no file: dimmed with the ring at rest.
     pub not_downloaded: bool,
     pub action: EpisodeAction,
+    /// No ring over the art: there is nothing to press. The art dims as `action` says.
+    pub ringless: bool,
     /// Bar along the art's foot: 1.0 when watched, the resume share otherwise (#146), or how
     /// far the download is.
     pub progress: Option<f32>,
@@ -268,39 +274,10 @@ pub fn episode_card(theme: &Theme, m: &EpisodeCardModel, slots: EpisodeCardSlots
     let t = m.hover.clamp(0.0, 1.0);
     let not_aired = m.action == EpisodeAction::NotAired;
     let zoom = if not_aired { 0.0 } else { ZOOM * t };
-    let white = grey(255);
 
     // Every layer over the art is rounded itself (see `clip`).
     let layer = || crate::clip::layer(ART_RADIUS);
-    let picture = match &m.art {
-        EpisodeArt::Still(source) => {
-            // A still is the backdrop of a single card: covered and centred.
-            let aspect = match source {
-                ImageSource::Render(data) => {
-                    let s = data.size(0);
-                    s.width.0 as f32 / s.height.0.max(1) as f32
-                }
-                _ => 1.0 / ART_ASPECT,
-            };
-            art_image(
-                source,
-                backdrop_rect(w, h, aspect, 0.5, 1.0, zoom),
-                ObjectFit::Cover,
-            )
-        }
-        EpisodeArt::Backdrop {
-            image,
-            aspect,
-            slice,
-            span,
-        } => {
-            let rect = backdrop_rect(w, h, *aspect, *slice, *span, zoom);
-            art_image(image, rect, ObjectFit::Fill)
-                // A backdrop, not a still: about 60% brightness.
-                .child(layer().bg(grey(0).opacity(0.4)))
-        }
-        EpisodeArt::Empty => layer().bg(theme.surface_raised),
-    };
+    let picture = art_picture(theme, &m.art, w, zoom, false);
 
     let at_rest = ring_at_rest(m);
     let rest = rest_dim(m);
@@ -310,13 +287,12 @@ pub fn episode_card(theme: &Theme, m: &EpisodeCardModel, slots: EpisodeCardSlots
         rest + (0.5 - rest) * t
     };
     let ring_opacity = if at_rest { 1.0 } else { t };
-    let ring = action_ring(
-        theme,
-        ("episode-ring", m.number as usize),
-        m.action,
-        RING,
-        t,
-    );
+    let ring = (!m.ringless)
+        .then(|| {
+            let id = ("episode-ring", m.number as usize);
+            action_ring(theme, id, m.action, RING, t)
+        })
+        .flatten();
     let ring = layer()
         .flex()
         .items_center()
@@ -328,22 +304,7 @@ pub fn episode_card(theme: &Theme, m: &EpisodeCardModel, slots: EpisodeCardSlots
         .absolute()
         .top(px(7.0))
         .left(px(7.0))
-        .flex()
-        .flex_row()
-        .items_center()
-        .gap(px(3.0))
-        .px(px(6.0))
-        .py(px(1.0))
-        .rounded(px(layout::RADIUS_SM))
-        .text_size(ui_size(layout::TEXT_SMALL))
-        .font_weight(gpui::FontWeight::SEMIBOLD)
-        // A neutral plate either way: the accent is kept for progress and the up-next outline.
-        .bg(grey(0).opacity(0.65))
-        .text_color(white)
-        .when(m.watched, |el| {
-            el.child(icon(Icon::Check).size(px(11.0)).text_color(white))
-        })
-        .child(SharedString::from(m.number.to_string()));
+        .child(number_badge(m.number, m.watched.then_some(Icon::Check)));
     let bar = m
         .progress
         .filter(|p| *p > 0.0 || m.action.dims())
@@ -423,7 +384,7 @@ pub fn episode_card(theme: &Theme, m: &EpisodeCardModel, slots: EpisodeCardSlots
                 .flex()
                 .flex_row()
                 .items_center()
-                .gap(px(6.0))
+                .gap(px(layout::SPACE_XS_SM))
                 .min_h(px(16.0))
                 .text_size(ui_size(layout::TEXT_SMALL))
                 .text_color(theme.text_faint)
@@ -442,16 +403,165 @@ pub fn episode_card(theme: &Theme, m: &EpisodeCardModel, slots: EpisodeCardSlots
         .child(text)
 }
 
+/// The picture of a card `w` px wide, grown by `zoom` around its centre, or in greys.
+fn art_picture(theme: &Theme, art: &EpisodeArt, w: f32, zoom: f32, greys: bool) -> Div {
+    let h = w * ART_ASPECT;
+    let layer = || crate::clip::layer(ART_RADIUS);
+    match art {
+        EpisodeArt::Still(source) => {
+            // A still is the backdrop of a single card: covered and centred.
+            let aspect = match source {
+                ImageSource::Render(data) => {
+                    let s = data.size(0);
+                    s.width.0 as f32 / s.height.0.max(1) as f32
+                }
+                _ => 1.0 / ART_ASPECT,
+            };
+            art_image(
+                source,
+                backdrop_rect(w, h, aspect, 0.5, 1.0, zoom),
+                ObjectFit::Cover,
+                greys,
+            )
+        }
+        EpisodeArt::Backdrop {
+            image,
+            aspect,
+            slice,
+            span,
+        } => {
+            let rect = backdrop_rect(w, h, *aspect, *slice, *span, zoom);
+            art_image(image, rect, ObjectFit::Fill, greys)
+                // A backdrop, not a still: about 60% brightness.
+                .child(layer().bg(grey(0).opacity(0.4)))
+        }
+        EpisodeArt::Empty => layer().bg(theme.surface_raised),
+    }
+}
+
+/// What the mark before the words on a [`carousel_card`] says.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CardMark {
+    Watched,
+    Playing,
+}
+
+/// One card of the carousel on Now Playing (NP-01): an episode, or an anime to choose.
+pub struct CarouselCardModel {
+    /// On the picture: the number, or a name. Empty: nothing.
+    pub tag: SharedString,
+    pub mark: Option<CardMark>,
+    pub art: EpisodeArt,
+    pub width: f32,
+    /// Its size next to the one in the middle; the tag shrinks with it.
+    pub scale: f32,
+    /// How much it is the one in the middle, 0..1: its shadow.
+    pub near: f32,
+    /// Not in the library: in greys.
+    pub missing: bool,
+    /// The tag is in the right corner, the one nearest to the middle, and how visible it is
+    /// while it changes sides.
+    pub tag_right: bool,
+    pub tag_opacity: f32,
+}
+
+/// The card of [`CarouselCardModel`], to be placed by the caller, who gives it an id and the
+/// listeners. `ring` lies in the middle.
+pub fn carousel_card(theme: &Theme, m: &CarouselCardModel, ring: Option<Div>) -> Div {
+    let layer = || crate::clip::layer(ART_RADIUS);
+    let white = grey(255);
+    let edge = px(layout::SPACE_MD * m.scale);
+    // Whole sizes only: every other one is drawn anew for each step of a move.
+    let sized = |v: f32| ui_size((v * m.scale).round());
+    let tag = (!m.tag.is_empty()).then(|| {
+        let mark = m.mark.map(|mark| match mark {
+            // The plate is dark in both themes; the accent of a light one is too.
+            CardMark::Watched => {
+                icon(Icon::Check).text_color(if theme.is_dark() { theme.accent } else { white })
+            }
+            CardMark::Playing => icon(Icon::Bars).text_color(white),
+        });
+        div()
+            .absolute()
+            .bottom(edge)
+            .map(|el| {
+                if m.tag_right {
+                    el.right(edge)
+                } else {
+                    el.left(edge)
+                }
+            })
+            .max_w(px(m.width) - 2.0 * edge)
+            .h(sized(28.0))
+            .px(px(layout::SPACE_SM_MD * m.scale))
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(px(layout::SPACE_XS_SM * m.scale))
+            .rounded(px(layout::RADIUS_LG * m.scale))
+            .bg(grey(0).opacity(0.74))
+            .opacity(m.tag_opacity)
+            .text_size(sized(layout::TEXT_NUMBER))
+            .font_weight(gpui::FontWeight::SEMIBOLD)
+            .text_color(white)
+            .children(mark.map(|i| i.size(sized(15.0))))
+            .child(div().min_w_0().truncate().child(m.tag.clone()))
+    });
+    div()
+        .w(px(m.width))
+        .h(px(m.width * ART_ASPECT))
+        .rounded(px(ART_RADIUS))
+        .bg(theme.surface_raised)
+        .when(m.near > 0.0, |el| {
+            el.shadow(vec![BoxShadow {
+                color: grey(0).opacity(if theme.is_dark() { 0.55 } else { 0.2 } * m.near),
+                offset: point(px(0.0), px(18.0 * m.near)),
+                blur_radius: px(50.0 * m.near),
+                spread_radius: px(0.0),
+                inset: false,
+            }])
+        })
+        .child(
+            layer()
+                .when(m.missing, |el| el.opacity(MISSING))
+                .child(art_picture(theme, &m.art, m.width, 0.0, m.missing)),
+        )
+        .child(layer().border_1().border_color(theme.border))
+        .children(tag)
+        .children(ring.map(|ring| layer().flex().items_center().justify_center().child(ring)))
+}
+
+/// The number on the picture of a card, with a mark before it.
+fn number_badge(n: u32, mark: Option<Icon>) -> Div {
+    let white = grey(255);
+    div()
+        .flex()
+        .flex_row()
+        .items_center()
+        .gap(px(3.0))
+        .px(px(6.0))
+        .py(px(1.0))
+        .rounded(px(layout::RADIUS_SM))
+        .text_size(ui_size(layout::TEXT_SMALL))
+        .font_weight(gpui::FontWeight::SEMIBOLD)
+        // A neutral plate either way: the accent is kept for progress and the up-next outline.
+        .bg(grey(0).opacity(0.65))
+        .text_color(white)
+        .children(mark.map(|m| icon(m).size(px(layout::TEXT_SMALL)).text_color(white)))
+        .child(SharedString::from(n.to_string()))
+}
+
 /// The art's picture: `rect` (left, top, width, height from [`backdrop_rect`]) is the whole
 /// image, which may reach past the art; only the part inside the art is painted, with its
 /// rounded corners. Decoded images go through [`ArtImage`]; anything else falls back to a
 /// plain `img` with square corners.
-fn art_image(source: &ImageSource, rect: [f32; 4], fit: ObjectFit) -> Div {
+fn art_image(source: &ImageSource, rect: [f32; 4], fit: ObjectFit, greys: bool) -> Div {
     let [left, top, w, h] = rect;
     match source {
         ImageSource::Render(data) => div().absolute().inset_0().child(ArtImage {
             data: data.clone(),
             rect,
+            greys,
         }),
         _ => div().absolute().inset_0().child(
             div()
@@ -460,7 +570,12 @@ fn art_image(source: &ImageSource, rect: [f32; 4], fit: ObjectFit) -> Div {
                 .top(px(top))
                 .w(px(w))
                 .h(px(h))
-                .child(img(source.clone()).size_full().object_fit(fit)),
+                .child(
+                    img(source.clone())
+                        .size_full()
+                        .object_fit(fit)
+                        .grayscale(greys),
+                ),
         ),
     }
 }
@@ -470,6 +585,7 @@ fn art_image(source: &ImageSource, rect: [f32; 4], fit: ObjectFit) -> Div {
 struct ArtImage {
     data: Arc<RenderImage>,
     rect: [f32; 4],
+    greys: bool,
 }
 
 impl Element for ArtImage {
@@ -530,7 +646,7 @@ impl Element for ArtImage {
             return;
         }
         let radii = Corners::all(px(ART_RADIUS)).clamp_radii_for_quad_size(visible.size);
-        let _ = window.paint_image_fitted(visible, fitted, radii, self.data.clone(), 0, false);
+        let _ = window.paint_image_fitted(visible, fitted, radii, self.data.clone(), 0, self.greys);
     }
 }
 
@@ -580,6 +696,7 @@ mod tests {
             up_next: false,
             not_downloaded: false,
             action,
+            ringless: false,
             progress: None,
             width: 200.0,
             hover: 0.0,

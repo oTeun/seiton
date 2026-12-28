@@ -1,6 +1,6 @@
-//! The releases of one episode (#438), in a card beside it: the star keeps a release group and
-//! quality for the show, the arrow downloads. On the Schedule it also has what the show's
-//! automatic downloads have of their own: on or off, and the offset from the air time.
+//! The releases of one episode (#438), in a card below its button: the star keeps the group,
+//! quality and kind of a release for the show, the arrow downloads. On the Schedule it also has
+//! the show's automatic downloads switch.
 //!
 //! The [`Shell`] draws the card, so it can open from the Schedule, the anime page and a menu.
 
@@ -8,42 +8,148 @@ use std::cell::Cell;
 use std::rc::Rc;
 
 use gpui::{
-    AnyElement, App, AppContext as _, Bounds, ClickEvent, Context, Div, Entity, EventEmitter,
-    InteractiveElement as _, IntoElement, KeyDownEvent, MouseButton, MouseDownEvent,
-    ParentElement as _, Pixels, Point, Render, SharedString, Stateful,
-    StatefulInteractiveElement as _, Styled as _, Transformation, Window, anchored, canvas,
-    deferred, div, percentage, point, prelude::FluentBuilder as _, px, relative,
+    AnyElement, App, AppContext as _, Bounds, Context, Div, Entity, EventEmitter,
+    InteractiveElement as _, IntoElement, ParentElement as _, Pixels, Point, Render, SharedString,
+    Stateful, StatefulInteractiveElement as _, Styled as _, Transformation, Window, anchored,
+    canvas, deferred, div, percentage, point, prelude::FluentBuilder as _, px,
 };
 use seiton_core::{Anime, AnimeId, MediaFormat};
-use seiton_torrent::follow::{MAX_OFFSET_HOURS, Show};
-use seiton_torrent::pick::Want;
+use seiton_matching::ParsedData;
+use seiton_torrent::DownloadResult;
+use seiton_torrent::download::{DownloadRequest, same_release};
+use seiton_torrent::pick::{Want, labels};
 use seiton_torrent::search::{ProviderTorrent, TorrentPreview};
-use seiton_ui::button::icon_button;
+use seiton_ui::button::{icon_button, icon_button_inline};
 use seiton_ui::cut_text::cut_text;
 use seiton_ui::dialog::text_tooltip;
 use seiton_ui::frost::frosted;
 use seiton_ui::icons::{Icon, icon};
 use seiton_ui::loader::spinner;
 use seiton_ui::menu::popover_card;
-use seiton_ui::theme::{Theme, ink, layout};
+use seiton_ui::theme::{Theme, layout, wash, wash_level};
 use seiton_ui::toggle::toggle_switch;
 use seiton_ui::typography::{tabular, ui_size};
 
-use super::slider::{Slot, drag_tracker, fraction};
+use crate::episode_downloads::RowDownloadState;
 use crate::shell::Shell;
 use crate::state::AppState;
 
-const CARD_W: f32 = 344.0;
+/// Wide enough for a group name with its quality and what differs ("H.264 · NF").
+const CARD_W: f32 = 400.0;
 const ROW_H: f32 = 36.0;
 /// Rows in view before the list scrolls.
 const ROWS: f32 = 6.0;
-/// Space between the card and what it belongs to.
-const GAP: f32 = 10.0;
+/// Space below the trigger button before the releases card opens.
+const GAP: f32 = 6.0;
 const PAD_X: f32 = 14.0;
 const BUTTON: f32 = 28.0;
-const KNOB: f32 = 14.0;
-const VALUE_W: f32 = 64.0;
-pub(super) const PREFER_HINT: &str = "Prefer for this show";
+/// Trailing column width when a row shows a download state ("62%", "Queued", "On hold", "Failed").
+const STATE_W: f32 = 54.0;
+pub(crate) const PREFER_HINT: &str = "Prefer for this show";
+
+/// Short download state label ("62%", "Queued", "On hold", "Failed") shared by the Releases card
+/// and Find torrents.
+pub(crate) fn row_state_label(theme: &Theme, st: &RowDownloadState) -> Div {
+    let color = if st.danger {
+        theme.danger
+    } else if st.warning {
+        theme.warning
+    } else if st.active {
+        theme.accent
+    } else {
+        theme.text_muted
+    };
+    div()
+        .flex_none()
+        .whitespace_nowrap()
+        .text_size(ui_size(layout::TEXT_SMALL))
+        .font_weight(gpui::FontWeight::MEDIUM)
+        .font_features(tabular())
+        .text_color(color)
+        .child(st.label.clone())
+}
+
+/// Tabular muted file size cell shared by the Releases card and Find torrents.
+pub(crate) fn release_size(theme: &Theme, text: impl Into<SharedString>) -> Div {
+    div()
+        .flex_none()
+        .whitespace_nowrap()
+        .text_size(ui_size(layout::TEXT_SMALL))
+        .text_color(theme.text_muted)
+        .font_features(tabular())
+        .child(text.into())
+}
+
+/// Seeders count with rotated arrow shared by the Releases card and Find torrents.
+pub(crate) fn release_seeds(
+    theme: &Theme,
+    id: impl Into<gpui::ElementId>,
+    seeders: i64,
+) -> Stateful<Div> {
+    let count = match seeders {
+        ..0 => "?".into(),
+        n => n.to_string(),
+    };
+    div()
+        .id(id)
+        .flex_none()
+        .w(px(52.0))
+        .flex()
+        .flex_row()
+        .items_center()
+        .justify_end()
+        .gap(px(layout::SPACE_XS))
+        .tooltip(text_tooltip("Seeds"))
+        .child(
+            icon(Icon::ArrowRight)
+                .size(px(12.0))
+                .text_color(theme.text_faint)
+                .with_transformation(Transformation::rotate(percentage(0.75))),
+        )
+        .child(release_size(theme, count))
+}
+
+/// Release group (or its whole name without one) with the quality and what differs from the
+/// others beside it. The group gives way when it does not fit.
+fn release_name(
+    theme: &Theme,
+    id: impl Into<gpui::ElementId>,
+    t: &ProviderTorrent,
+    label: String,
+) -> Div {
+    let group = t.release_group.trim();
+    let name = if group.is_empty() { &t.name } else { group };
+    div()
+        .flex_1()
+        .min_w_0()
+        .flex()
+        .flex_row()
+        .items_baseline()
+        .gap(px(layout::SPACE_XS_SM))
+        .child(web_link(id, name.to_string(), t.link.clone()))
+        .children(release_facts(theme, t, label))
+}
+
+/// The quality of a release and what tells it from the others of its group (`pick::labels`),
+/// shared by the Releases card and Find torrents.
+pub(crate) fn release_facts(
+    theme: &Theme,
+    t: &ProviderTorrent,
+    label: String,
+) -> impl Iterator<Item = Div> + use<> {
+    let color = theme.text_faint;
+    [t.resolution.trim().to_string(), label]
+        .into_iter()
+        .filter(|s| !s.is_empty())
+        .map(move |s| {
+            div()
+                .flex_none()
+                .whitespace_nowrap()
+                .text_size(ui_size(layout::TEXT_SMALL))
+                .text_color(color)
+                .child(s)
+        })
+}
 
 /// An episode, or a show that came out at once.
 #[derive(Clone, Debug, PartialEq)]
@@ -61,7 +167,8 @@ pub struct EpisodeRef {
 }
 
 impl EpisodeRef {
-    /// Whether the card has anything to show.
+    /// Whether the card has anything to show: releases once aired, or the show's automatic
+    /// downloads switch in the header while it is followed on the Schedule.
     pub fn has_card(&self, state: &AppState) -> bool {
         self.aired || (self.follows && state.torrent.settings.automatic.enabled)
     }
@@ -76,69 +183,53 @@ pub(super) fn episode_label(anime: Option<&Anime>, n: u32, last: Option<u32>) ->
     }
 }
 
-/// The group and quality of a release, which the star keeps for a show.
-#[derive(Clone, Debug, PartialEq)]
-pub(super) struct Release {
-    group: String,
-    quality: String,
-}
-
-impl Release {
-    /// `None`: nobody put their name on it.
-    pub fn of(t: &ProviderTorrent) -> Option<Self> {
-        let group = t.release_group.trim();
-        (!group.is_empty()).then(|| Self {
-            group: group.into(),
-            quality: t.resolution.trim().into(),
-        })
-    }
-
-    fn is_wish_of(&self, show: &Show) -> bool {
-        let w = &show.wishes;
-        matches!(&w.groups[..], [g] if g.eq_ignore_ascii_case(&self.group))
-            && w.quality.eq_ignore_ascii_case(&self.quality)
-    }
-}
-
 impl AppState {
-    /// Whether this is the group and quality the show takes.
-    pub(super) fn is_preferred(&self, id: AnimeId, release: &Release) -> bool {
+    /// Whether the show takes releases like this one: the star is on.
+    pub(super) fn is_starred(&self, id: AnimeId, t: &ProviderTorrent) -> bool {
         let show = self.torrent.shows.get(&id);
-        show.is_some_and(|s| release.is_wish_of(s))
+        show.is_some_and(|s| s.wishes.starred(t))
     }
 
-    /// The star: take this group and quality for the show from now on, or no longer.
-    pub(super) fn toggle_preferred(
-        &mut self,
-        id: AnimeId,
-        release: &Release,
-        cx: &mut Context<Self>,
-    ) {
-        let (group, quality) = if self.is_preferred(id, release) {
-            ("", "")
+    /// A click on the star: take the group, quality and kind of this release for the show from
+    /// now on, or no longer.
+    pub(super) fn toggle_star(&mut self, id: AnimeId, t: &ProviderTorrent, cx: &mut Context<Self>) {
+        let torrents = &self.services.torrents;
+        if self.is_starred(id, t) {
+            torrents.prefer_release(id, "", "");
         } else {
-            (release.group.as_str(), release.quality.as_str())
-        };
-        self.services.torrents.prefer_release(id, group, quality);
+            torrents.prefer_like(id, t);
+        }
         self.show_changed(cx);
     }
 }
 
+/// Whether a release can have the star: not when nobody put their name on it.
+pub(crate) fn can_star(t: &ProviderTorrent) -> bool {
+    !t.release_group.trim().is_empty()
+}
+
 /// The star button, filled while the release is preferred.
-pub(super) fn star_button(theme: &Theme, on: bool) -> Div {
+pub(crate) fn star_button(theme: &Theme, on: bool) -> Div {
     let glyph = if on { Icon::StarFilled } else { Icon::Star };
     icon_button(theme, glyph, true).when(on, |el| el.text_color(theme.accent))
 }
 
-/// The button that opens the card. The card comes beside the element that [`track`]s `place`.
+/// The button that opens the card on an episode card of the anime page.
+/// Uses [`icon_button_inline`] so hovering it keeps the card under it hovered.
 pub(super) fn releases_button(theme: &Theme, id: impl Into<gpui::ElementId>) -> Stateful<Div> {
-    icon_button(theme, Icon::Magnet, true)
+    icon_button_inline(theme, Icon::Magnet, true)
         .id(id)
         .tooltip(text_tooltip("Releases"))
 }
 
-/// Where the card's episode was drawn.
+/// Where the card's trigger button was drawn.
 pub(super) type Place = Rc<Cell<Bounds<Pixels>>>;
+
+/// Whether the button drawn at `at` can be seen in the scrolling page `view`: a card that opens
+/// by itself must not come out of nowhere.
+pub(super) fn in_view(at: Bounds<Pixels>, view: Bounds<Pixels>) -> bool {
+    at.size.width > px(0.0) && view.contains(&at.center())
+}
 
 /// Keeps where its parent (which must be `relative`) is drawn in `place`.
 pub(super) fn track(place: &Place) -> impl IntoElement + use<> {
@@ -148,96 +239,91 @@ pub(super) fn track(place: &Place) -> impl IntoElement + use<> {
         .inset_0()
 }
 
-/// Where the card goes: right of `at`, left of it without room there.
+/// Where the card goes: below `at`, right-aligned with the button (or at the click point for a
+/// zero-size context menu anchor), clamped inside the window.
 fn card_position(at: Bounds<Pixels>, window_w: Pixels) -> Point<Pixels> {
-    let right = at.right() + px(GAP);
-    let left = at.left() - px(GAP + CARD_W);
-    let fits = right + px(CARD_W + 8.0) <= window_w;
-    let x = if fits || left < px(8.0) { right } else { left };
-    point(x, at.top() - px(6.0))
-}
-
-// ---- the offset ------------------------------------------------------------------------------------
-
-/// The slider runs from -8 to 8: every step to the outside doubles the hours, 8 is
-/// [`MAX_OFFSET_HOURS`], and around the middle it is 0.
-const REACH: f32 = 8.0;
-
-/// The nearest offset the slider stops at: whole hours to 24, then every 4, from 48 every 8.
-fn round_hours(h: f32) -> i32 {
-    let step = match h {
-        ..=24.0 => 1.0,
-        ..=48.0 => 4.0,
-        _ => 8.0,
-    };
-    ((h / step).round() * step) as i32
-}
-
-/// The offset at `p`, which sticks to 0 and to the doublings a little.
-fn hours_at(p: f32) -> i32 {
-    let p = p.clamp(-REACH, REACH);
-    if p.abs() < 0.5 {
-        return 0;
-    }
-    let near = p.round();
-    let p = if (p - near).abs() < 0.08 { near } else { p };
-    let hours = round_hours((p.abs() - 1.0).exp2()).clamp(1, MAX_OFFSET_HOURS);
-    if p < 0.0 { -hours } else { hours }
-}
-
-/// Where the knob stands for an offset.
-fn position_of(hours: i32) -> f32 {
-    if hours == 0 {
-        return 0.0;
-    }
-    let p = (hours.unsigned_abs() as f32).log2() + 1.0;
-    p.min(REACH).copysign(hours as f32)
-}
-
-/// The next offset to the later or earlier side.
-fn step_hours(hours: i32, later: bool) -> i32 {
-    // Away from 0 the step of the distance, toward it that of the distance below.
-    let h = hours.abs();
-    let away = (hours >= 0) == later;
-    let step = |h: i32| match h {
-        ..24 => 1,
-        24..48 => 4,
-        _ => 8,
-    };
-    let next = if away || h == 0 {
-        h + step(h)
+    let margin = px(layout::SPACE_SM);
+    let max_x = (window_w - px(CARD_W) - margin).max(margin);
+    let (raw_x, y) = if at.size.width > px(0.0) {
+        (at.right() - px(CARD_W), at.bottom() + px(GAP))
     } else {
-        h - step(h - 1)
+        (at.left(), at.top() + px(GAP))
     };
-    let next = next.min(MAX_OFFSET_HOURS);
-    if hours < 0 || (hours == 0 && !later) {
-        -next
-    } else {
-        next
-    }
-}
-
-/// "0 h", "+4 h", "−1 d", "+5 d 8 h".
-fn offset_label(hours: i32) -> String {
-    let sign = match hours {
-        0 => return "0 h".into(),
-        1.. => '+',
-        _ => '\u{2212}',
-    };
-    let h = hours.unsigned_abs();
-    match (h / 24, h % 24) {
-        (0, h) => format!("{sign}{h} h"),
-        (d, 0) => format!("{sign}{d} d"),
-        (d, h) => format!("{sign}{d} d {h} h"),
-    }
+    point(raw_x.clamp(margin, max_x), y)
 }
 
 // ---- the card ----------------------------------------------------------------------------------------
 
 enum Found {
     Searching,
-    Releases(Vec<TorrentPreview>),
+    Releases(Rows),
     Failed(SharedString),
+}
+
+/// The releases in the card, with what tells them apart.
+#[derive(Default)]
+struct Rows {
+    list: Vec<TorrentPreview>,
+    /// The release that is downloading, when it is not in `list`.
+    job: Option<Box<TorrentPreview>>,
+    /// Of `list`, then of `job`.
+    labels: Vec<String>,
+}
+
+impl Rows {
+    fn new(list: Vec<TorrentPreview>, job: Option<&DownloadRequest>) -> Self {
+        let job = job
+            .filter(|job| !list.iter().any(|t| is_job(job, &t.torrent)))
+            .map(job_release);
+        let mut all = list;
+        let shown = all.len();
+        all.extend(job);
+        let labels = labels(&all);
+        let job = (all.len() > shown)
+            .then(|| all.pop())
+            .flatten()
+            .map(Box::new);
+        Rows {
+            list: all,
+            job,
+            labels,
+        }
+    }
+
+    fn label(&self, ix: usize) -> String {
+        self.labels.get(ix).cloned().unwrap_or_default()
+    }
+}
+
+/// Whether `t` is what `job` downloads.
+fn is_job(job: &DownloadRequest, t: &ProviderTorrent) -> bool {
+    let hash = crate::episode_downloads::provider_torrent_hash(t);
+    same_release(
+        job.effective_hash().as_deref(),
+        &job.link,
+        hash.as_deref(),
+        &t.item.link,
+    )
+}
+
+/// A download as a release, as far as its name says.
+fn job_release(job: &DownloadRequest) -> TorrentPreview {
+    let quality = match seiton_matching::extract_resolution_int(&job.title) {
+        0 => String::new(),
+        h => format!("{h}p"),
+    };
+    TorrentPreview {
+        torrent: ProviderTorrent {
+            name: job.title.clone(),
+            release_group: ParsedData::parse(&job.title).release_group.trim().into(),
+            resolution: quality,
+            link: job.info_link.clone().unwrap_or_default(),
+            ..Default::default()
+        },
+        episode: None,
+        range: None,
+        episodes: Vec::new(),
+    }
 }
 
 /// What the card asks of the [`Shell`].
@@ -253,9 +339,6 @@ pub struct Releases {
     title: SharedString,
     at: Bounds<Pixels>,
     found: Found,
-    /// The knob while it is dragged.
-    dragged: Option<f32>,
-    slider: Slot,
     torrents_seen: u64,
 }
 
@@ -271,6 +354,8 @@ impl Releases {
         cx.observe(&state, |this, state, cx| {
             let version = state.read(cx).torrent.version;
             if std::mem::replace(&mut this.torrents_seen, version) != version {
+                state.update(cx, |s, cx| s.poll_transfers(cx));
+                this.follow_job(cx);
                 cx.notify();
             }
         })
@@ -282,9 +367,7 @@ impl Releases {
             of,
             title,
             at,
-            found: Found::Releases(Vec::new()),
-            dragged: None,
-            slider: Slot::default(),
+            found: Found::Releases(Rows::default()),
             torrents_seen,
         };
         if this.of.aired {
@@ -312,7 +395,10 @@ impl Releases {
             let result = task.await;
             let _ = this.update(cx, |this, cx| {
                 this.found = match result {
-                    Ok(Ok(list)) => Found::Releases(list),
+                    Ok(Ok(list)) => {
+                        let job = this.active(cx).map(|(job, _)| job);
+                        Found::Releases(Rows::new(list, job.as_ref()))
+                    }
                     Ok(Err(e)) => Found::Failed(e.into()),
                     Err(e) => Found::Failed(e.to_string().into()),
                 };
@@ -322,57 +408,44 @@ impl Releases {
         .detach();
     }
 
-    fn download(&mut self, t: &TorrentPreview, cx: &mut Context<Self>) {
-        let of = &self.of;
-        self.state.update(cx, |s, cx| {
-            let svc = &s.services.torrents;
-            svc.download_release(of.id, Self::want(of, svc), t);
-            s.torrent.downloads = svc.downloads();
-            s.torrent.version += 1;
-            cx.notify();
-        });
-        cx.emit(ReleasesEvent::Close);
+    /// The unfinished download of what the card is about.
+    fn active(&self, cx: &App) -> Option<(DownloadRequest, RowDownloadState)> {
+        let (first, last) = (self.of.n, self.of.last.unwrap_or(self.of.n));
+        let state = self.state.read(cx);
+        let active = state.replaceable_download_for(self.of.id, first, last);
+        active.map(|(job, st)| (job.clone(), st))
     }
 
-    fn offset(&self, cx: &App) -> i32 {
-        let shows = &self.state.read(cx).torrent.shows;
-        shows.get(&self.of.id).map_or(0, |s| s.offset_hours)
-    }
-
-    fn set_offset(&mut self, hours: i32, cx: &mut Context<Self>) {
-        let id = self.of.id;
-        self.state
-            .update(cx, |s, cx| s.edit_show(id, |s| s.offset_hours = hours, cx));
-        cx.notify();
-    }
-
-    /// The knob follows the pointer; the offset changes once, on release.
-    fn slid(&mut self, at: Point<Pixels>, done: bool, _: &mut Window, cx: &mut Context<Self>) {
-        let (Some(p), Some(track)) = (self.dragged, self.slider.get()) else {
+    /// Another download than when the list came needs a row and labels of its own.
+    fn follow_job(&mut self, cx: &App) {
+        let job = self.active(cx).map(|(job, _)| job);
+        let Found::Releases(rows) = &mut self.found else {
             return;
         };
-        if done {
-            // What was shown is what is saved, even if the release lands a pixel further.
-            self.dragged = None;
-            self.set_offset(hours_at(p), cx);
-        } else {
-            self.dragged = Some((fraction(at.x, track, KNOB / 2.0) * 2.0 - 1.0) * REACH);
-            cx.notify();
+        let title = |job: &DownloadRequest| {
+            let listed = rows.list.iter().any(|t| is_job(job, &t.torrent));
+            (!listed).then(|| job.title.clone())
+        };
+        let shown = rows.job.as_ref().map(|t| &t.torrent.name);
+        if job.as_ref().and_then(title).as_ref() != shown {
+            *rows = Rows::new(std::mem::take(&mut rows.list), job.as_ref());
         }
     }
 
-    fn slider_key(&mut self, ev: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
-        let hours = self.offset(cx);
-        let hours = match ev.keystroke.key.as_str() {
-            _ if ev.keystroke.modifiers.modified() => return,
-            "right" => step_hours(hours, true),
-            "left" => step_hours(hours, false),
-            "home" => -MAX_OFFSET_HOURS,
-            "end" => MAX_OFFSET_HOURS,
-            _ => return,
-        };
-        cx.stop_propagation();
-        self.set_offset(hours, cx);
+    fn download(&mut self, t: &TorrentPreview, allow_replace: bool, cx: &mut Context<Self>) {
+        let of = &self.of;
+        let result = self.state.update(cx, |s, cx| {
+            let svc = &s.services.torrents;
+            let res = svc.download_release_checked(of.id, Self::want(of, svc), t, allow_replace);
+            s.torrent.no_match.remove(&(of.id, of.n));
+            s.torrent.downloads = svc.downloads();
+            s.torrent.version += 1;
+            cx.notify();
+            res
+        });
+        if result != DownloadResult::NeedsConfirmReplace {
+            cx.emit(ReleasesEvent::Close);
+        }
     }
 
     fn header(&self, theme: &Theme, follows: bool, cx: &mut Context<Self>) -> Div {
@@ -439,40 +512,58 @@ impl Releases {
             })
     }
 
+    /// The star of a row, or its place when it cannot have one.
+    fn star(
+        &self,
+        id: impl Into<gpui::ElementId>,
+        theme: &Theme,
+        t: &ProviderTorrent,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let show = self.of.id;
+        let star = can_star(t).then(|| {
+            let t = t.clone();
+            star_button(theme, self.state.read(cx).is_starred(show, &t))
+                .size(px(BUTTON))
+                .id(id)
+                .tooltip(text_tooltip(PREFER_HINT))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.state.update(cx, |s, cx| s.toggle_star(show, &t, cx));
+                }))
+        });
+        div().flex_none().size(px(BUTTON)).children(star)
+    }
+
+    #[allow(clippy::too_many_arguments)]
     fn row(
         &self,
         theme: &Theme,
         ix: usize,
         t: &TorrentPreview,
+        label: String,
+        active_state: Option<&RowDownloadState>,
+        has_active: bool,
         cx: &mut Context<Self>,
-    ) -> impl IntoElement + use<> {
-        let id = self.of.id;
-        let release = Release::of(&t.torrent);
-        let star = release.as_ref().map(|r| {
-            let r = r.clone();
-            star_button(theme, self.state.read(cx).is_preferred(id, &r))
-                .size(px(BUTTON))
-                .id(("release-star", ix))
-                .tooltip(text_tooltip(PREFER_HINT))
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.state
-                        .update(cx, |s, cx| s.toggle_preferred(id, &r, cx));
-                }))
-        });
-        let name = match release {
-            Some(r) => r.group,
-            None => t.torrent.name.clone(),
-        };
-        let small = |text: String| {
-            div()
-                .flex_none()
-                .text_size(ui_size(layout::TEXT_SMALL))
-                .text_color(theme.text_muted)
-                .font_features(tabular())
-                .child(text)
-        };
-        let page = t.torrent.link.clone();
+    ) -> AnyElement {
         let picked = t.clone();
+        let trailing: AnyElement = if let Some(st) = active_state {
+            row_state_label(theme, st).into_any_element()
+        } else if has_active {
+            icon_button(theme, Icon::Replace, true)
+                .size(px(BUTTON))
+                .id(("release-replace", ix))
+                .tooltip(text_tooltip("Replace"))
+                .on_click(cx.listener(move |this, _, _, cx| this.download(&picked, true, cx)))
+                .into_any_element()
+        } else {
+            icon_button(theme, Icon::Download, true)
+                .size(px(BUTTON))
+                .id(("release-download", ix))
+                .tooltip(text_tooltip("Download"))
+                .on_click(cx.listener(move |this, _, _, cx| this.download(&picked, false, cx)))
+                .into_any_element()
+        };
+        let trailing_w = if has_active { STATE_W } else { BUTTON };
         div()
             .flex_none()
             .h(px(ROW_H))
@@ -482,53 +573,62 @@ impl Releases {
             .gap(px(layout::SPACE_XS_SM))
             .pl(px(layout::SPACE_SM))
             .pr(px(layout::SPACE_SM_MD))
-            .child(div().flex_none().size(px(BUTTON)).children(star))
+            .hover(|s| s.bg(wash(wash_level::HOVER)))
+            .child(self.star(("release-star", ix), theme, &t.torrent, cx))
+            .child(release_name(theme, ("release-page", ix), &t.torrent, label))
             .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .flex()
-                    .flex_row()
-                    .items_baseline()
-                    .gap(px(layout::SPACE_XS_SM))
-                    .child(web_link(("release-page", ix), name, page))
-                    .child(
-                        div()
-                            .flex_none()
-                            .text_size(ui_size(layout::TEXT_SMALL))
-                            .text_color(theme.text_faint)
-                            .child(t.torrent.resolution.clone()),
-                    ),
+                release_size(theme, t.torrent.formatted_size.clone()).pl(px(layout::SPACE_XS_SM)),
             )
-            .child(small(t.torrent.formatted_size.clone()))
+            .child(release_seeds(
+                theme,
+                ("release-seeds", ix),
+                t.torrent.seeders,
+            ))
             .child(
                 div()
-                    .id(("release-seeds", ix))
                     .flex_none()
-                    .w(px(52.0))
+                    .w(px(trailing_w))
                     .flex()
                     .flex_row()
                     .items_center()
-                    .justify_between()
-                    .tooltip(text_tooltip("Seeds"))
-                    .child(
-                        icon(Icon::ArrowRight)
-                            .size(px(12.0))
-                            .text_color(theme.text_faint)
-                            .with_transformation(Transformation::rotate(percentage(0.75))),
-                    )
-                    .child(small(match t.torrent.seeders {
-                        ..0 => "?".into(),
-                        n => n.to_string(),
-                    })),
+                    .justify_end()
+                    .child(trailing),
             )
+            .into_any_element()
+    }
+
+    /// First row for the release that is downloading, when it is not among the search results.
+    fn active_job_row(
+        &self,
+        theme: &Theme,
+        t: &ProviderTorrent,
+        label: String,
+        st: &RowDownloadState,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        div()
+            .flex_none()
+            .h(px(ROW_H))
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(px(layout::SPACE_XS_SM))
+            .pl(px(layout::SPACE_SM))
+            .pr(px(layout::SPACE_SM_MD))
+            .hover(|s| s.bg(wash(wash_level::HOVER)))
+            .child(self.star("release-active-star", theme, t, cx))
+            .child(release_name(theme, "release-active-page", t, label))
             .child(
-                icon_button(theme, Icon::Download, true)
-                    .size(px(BUTTON))
-                    .id(("release-download", ix))
-                    .tooltip(text_tooltip("Download"))
-                    .on_click(cx.listener(move |this, _, _, cx| this.download(&picked, cx))),
+                div()
+                    .flex_none()
+                    .w(px(STATE_W))
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .justify_end()
+                    .child(row_state_label(theme, st)),
             )
+            .into_any_element()
     }
 
     fn list(&self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
@@ -554,13 +654,24 @@ impl Releases {
                     .child(cut_text(e.clone()))
                     .into_any_element(),
             ),
-            Found::Releases(list) if list.is_empty() => line("No releases".into_any_element()),
-            Found::Releases(list) => {
-                let rows: Vec<_> = list
-                    .iter()
-                    .enumerate()
-                    .map(|(ix, t)| self.row(theme, ix, t, cx))
-                    .collect();
+            Found::Releases(found) => {
+                let active = self.active(cx);
+                if found.list.is_empty() && active.is_none() {
+                    return line("No releases".into_any_element());
+                }
+                let mut rows: Vec<AnyElement> = Vec::with_capacity(found.list.len() + 1);
+                if let Some(((_, st), t)) = active.as_ref().zip(found.job.as_ref()) {
+                    let label = found.label(found.list.len());
+                    rows.push(self.active_job_row(theme, &t.torrent, label, st, cx));
+                }
+                for (ix, t) in found.list.iter().enumerate() {
+                    let row_state = active
+                        .as_ref()
+                        .filter(|(job, _)| is_job(job, &t.torrent))
+                        .map(|(_, st)| st);
+                    let label = found.label(ix);
+                    rows.push(self.row(theme, ix, t, label, row_state, active.is_some(), cx));
+                }
                 div()
                     .id("releases-list")
                     .max_h(px(ROWS * ROW_H + 8.0))
@@ -573,100 +684,12 @@ impl Releases {
             }
         }
     }
+}
 
-    /// The offset from the air time: earlier to the left, later to the right.
-    fn offset_row(&self, theme: &Theme, cx: &mut Context<Self>) -> Div {
-        let p = self.dragged.unwrap_or_else(|| position_of(self.offset(cx)));
-        let hours = hours_at(p);
-        let at = (p / REACH + 1.0) / 2.0;
-        let bar = |from: f32, to: f32| {
-            div()
-                .absolute()
-                .h_full()
-                .left(relative(from))
-                .w(relative(to - from))
-                .rounded_full()
-        };
-        let track = div()
-            .relative()
-            .w_full()
-            .h(px(4.0))
-            .rounded_full()
-            .bg(ink(0.14))
-            .child(bar(at.min(0.5), at.max(0.5)).bg(theme.accent));
-        let knob = div()
-            .absolute()
-            .inset_0()
-            .right(px(KNOB))
-            .flex()
-            .items_center();
-        let knob = knob.child(
-            div()
-                .relative()
-                .left(relative(at))
-                .size(px(KNOB))
-                .flex_none()
-                .rounded_full()
-                .bg(theme.accent),
-        );
-        let slider = seiton_ui::focus::control(div().id("releases-offset"), theme)
-            .role(gpui::Role::Slider)
-            .aria_label("Offset from airing")
-            .relative()
-            .flex_1()
-            .h(px(28.0))
-            .flex()
-            .items_center()
-            .cursor_pointer()
-            .rounded(px(layout::RADIUS_SM))
-            .child(track)
-            .child(drag_tracker(
-                self.slider.clone(),
-                self.dragged.is_some(),
-                cx.entity().downgrade(),
-                Self::slid,
-            ))
-            .child(knob)
-            .on_key_down(cx.listener(Self::slider_key))
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(move |this, ev: &MouseDownEvent, window, cx| {
-                    this.dragged = Some(p);
-                    this.slid(ev.position, false, window, cx);
-                }),
-            )
-            .on_click(cx.listener(|this, ev: &ClickEvent, _, cx| {
-                if ev.click_count() == 2 {
-                    this.set_offset(0, cx);
-                }
-            }));
-        div()
-            .flex()
-            .flex_row()
-            .items_center()
-            .gap(px(layout::SPACE_SM_MD))
-            .px(px(PAD_X))
-            .py(px(layout::SPACE_SM))
-            .child(
-                div()
-                    .id("releases-offset-icon")
-                    .tooltip(text_tooltip("Wait after airing"))
-                    .child(
-                        icon(Icon::History)
-                            .size(px(14.0))
-                            .text_color(theme.text_muted),
-                    ),
-            )
-            .child(slider)
-            .child(
-                div()
-                    .flex_none()
-                    .w(px(VALUE_W))
-                    .text_right()
-                    .text_size(ui_size(layout::TEXT_SMALL))
-                    .font_features(tabular())
-                    .child(offset_label(hours)),
-            )
+/// Open an http(s) URL in the browser.
+pub(super) fn open_web_url(url: &str, cx: &mut App) {
+    if url.starts_with("http") {
+        cx.open_url(url);
     }
 }
 
@@ -687,7 +710,7 @@ pub(super) fn web_link(
                 .hover(|s| s.underline())
                 .on_click(move |_, _, cx| {
                     cx.stop_propagation();
-                    cx.open_url(&url);
+                    open_web_url(&url, cx);
                 })
         })
 }
@@ -706,10 +729,7 @@ impl Render for Releases {
         if self.of.aired {
             card = card.child(line()).child(self.list(&theme, cx));
         }
-        if follows {
-            card = card.child(line()).child(self.offset_row(&theme, cx));
-        }
-        // As `menu::float`, beside an episode instead of under a button.
+        // As `menu::float`, but it closes through an event.
         let scrim = anchored().position(Point::default()).child(
             div()
                 .id("releases-scrim")
@@ -740,7 +760,7 @@ impl Render for Releases {
 }
 
 impl Shell {
-    /// Show the releases of an episode beside `at`.
+    /// Show the releases of an episode below `at`.
     pub(crate) fn open_releases(
         &mut self,
         of: EpisodeRef,
@@ -768,75 +788,89 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_slider_doubles_outward_and_rests_at_zero() {
-        assert_eq!([-0.49, 0.0, 0.49].map(hours_at), [0; 3]);
-        assert_eq!([0.6, 1.0, 2.0, 3.0, 5.0].map(hours_at), [1, 1, 2, 4, 16]);
-        assert_eq!([-3.0, 8.0, -8.0, 99.0].map(hours_at), [-4, 128, -128, 128]);
-        // It sticks to the doublings, and rounds in between.
-        assert_eq!(hours_at(6.08), 32);
-        assert_eq!(hours_at(6.3), 40);
-    }
-
-    #[test]
-    fn every_stop_keeps_its_place() {
-        let mut h = 0;
-        let mut stops = vec![0];
-        while h < MAX_OFFSET_HOURS {
-            h = step_hours(h, true);
-            stops.push(h);
-        }
-        assert_eq!(stops[24..28], [24, 28, 32, 36]);
-        assert_eq!(stops[29..33], [44, 48, 56, 64]);
-        for h in &stops {
-            assert_eq!(hours_at(position_of(*h)), *h);
-            assert_eq!(hours_at(position_of(-h)), -h);
-        }
-        // And back, over 0 to the other end.
-        for want in stops.iter().rev().skip(1) {
-            h = step_hours(h, false);
-            assert_eq!(h, *want);
-        }
-        for want in &stops[1..] {
-            h = step_hours(h, false);
-            assert_eq!(h, -want);
-        }
-        assert_eq!(step_hours(-MAX_OFFSET_HOURS, false), -MAX_OFFSET_HOURS);
-        assert_eq!(step_hours(-28, true), -24);
-    }
-
-    #[test]
-    fn offsets_read_in_days_and_hours() {
+    fn the_card_opens_below_the_button_inside_the_window() {
+        let btn = |x: f32| Bounds {
+            origin: point(px(x), px(200.0)),
+            size: gpui::size(px(120.0), px(32.0)),
+        };
+        // Right-aligned under the button: 600 + 120 - 400 = 320, y = 200 + 32 + 6 = 238.
         assert_eq!(
-            [0, 4, -4, 24, 128].map(offset_label),
-            ["0 h", "+4 h", "\u{2212}4 h", "+1 d", "+5 d 8 h"]
+            card_position(btn(600.0), px(1320.0)),
+            point(px(320.0), px(238.0))
+        );
+        // Near left edge: clamped to 8 px margin.
+        assert_eq!(
+            card_position(btn(40.0), px(1320.0)),
+            point(px(8.0), px(238.0))
+        );
+        // Near right edge: clamped so right edge stays 8 px inside window.
+        assert_eq!(
+            card_position(btn(1300.0), px(1320.0)),
+            point(px(1320.0 - CARD_W - 8.0), px(238.0))
+        );
+        // Zero-size anchor (context menu): starts at click x, clamped to window.
+        let click = Bounds::new(point(px(1200.0), px(300.0)), Default::default());
+        assert_eq!(
+            card_position(click, px(1320.0)),
+            point(px(1320.0 - CARD_W - 8.0), px(306.0))
         );
     }
 
     #[test]
-    fn the_card_stays_beside_its_episode() {
-        let at = |x: f32| Bounds {
-            origin: point(px(x), px(100.0)),
-            size: gpui::size(px(84.0), px(118.0)),
+    fn a_button_scrolled_away_is_not_in_view() {
+        let view = Bounds::new(
+            point(px(240.0), px(40.0)),
+            gpui::size(px(1000.0), px(800.0)),
+        );
+        let btn =
+            |x: f32, y: f32| Bounds::new(point(px(x), px(y)), gpui::size(px(120.0), px(32.0)));
+        assert!(in_view(btn(600.0, 400.0), view));
+        // Under the title bar, below the foot, and behind the sidebar.
+        assert!(!in_view(btn(600.0, 10.0), view));
+        assert!(!in_view(btn(600.0, 900.0), view));
+        assert!(!in_view(btn(60.0, 400.0), view));
+        assert!(!in_view(Bounds::default(), view));
+    }
+
+    fn release(name: &str, hash: u32) -> TorrentPreview {
+        let mut t = job_release(&DownloadRequest {
+            title: name.into(),
+            ..Default::default()
+        });
+        t.torrent.info_hash = format!("{hash:040x}");
+        t
+    }
+
+    /// The release that downloads is compared with the others, also when the search did not
+    /// find it.
+    #[test]
+    fn the_download_is_told_apart_from_the_list() {
+        let avc = "[Erai-raws] Show - 05 [1080p CR WEB-DL AVC AAC]";
+        let hevc = "[Erai-raws] Show - 05 [1080p CR WEBRip HEVC AAC]";
+        let list = || vec![release(avc, 1), release("[A] Show - 05 (1080p)", 2)];
+        let job = |title: &str, hash: u32| DownloadRequest {
+            title: title.into(),
+            info_hash: Some(format!("{hash:040x}")),
+            ..Default::default()
         };
-        assert_eq!(card_position(at(300.0), px(1320.0)).x, px(394.0));
-        assert_eq!(card_position(at(1000.0), px(1320.0)).x, px(646.0));
-        // No room on either side: right, and the window keeps it in view.
-        assert_eq!(card_position(at(200.0), px(600.0)).x, px(294.0));
+        assert_eq!(Rows::new(list(), None).labels, ["", ""]);
+        let rows = Rows::new(list(), Some(&job(hevc, 3)));
+        assert_eq!((rows.list.len(), rows.labels.len()), (2, 3));
+        assert_eq!(rows.labels, ["H.264", "", "HEVC"]);
+        let t = &rows.job.unwrap().torrent;
+        assert_eq!(
+            (t.release_group.as_str(), t.resolution.as_str()),
+            ("Erai-raws", "1080p")
+        );
+        // It is one of the list.
+        let rows = Rows::new(list(), Some(&job(avc, 1)));
+        assert!(rows.job.is_none());
+        assert_eq!(rows.labels, ["", ""]);
     }
 
     #[test]
-    fn the_star_is_the_group_and_the_quality() {
-        let release = |group: &str, quality: &str| Release {
-            group: group.into(),
-            quality: quality.into(),
-        };
-        let mut show = Show::default();
-        assert!(!release("Judas", "1080p").is_wish_of(&show));
-        show.wishes.groups = vec!["judas".into()];
-        show.wishes.quality = "1080p".into();
-        assert!(release("Judas", "1080p").is_wish_of(&show));
-        assert!(!release("Judas", "720p").is_wish_of(&show));
-        show.wishes.groups.push("Ember".into());
-        assert!(!release("Judas", "1080p").is_wish_of(&show));
+    fn only_a_release_with_a_group_has_a_star() {
+        assert!(can_star(&release("[A] Show - 05 (1080p)", 1).torrent));
+        assert!(!can_star(&release("Show 05", 1).torrent));
     }
 }

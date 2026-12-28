@@ -17,4 +17,4 @@ tokio = { workspace = true, features = ["rt", "net", "io-util", "time", "macros"
 
 [dev-dependencies]
 tempfile.workspace = true
-tokio = { workspace = true, features = ["rt", "net", "io-util", "time", "macros", "process", "sync"] }
+tokio = { workspace = true, features = ["rt", "net", "io-util", "time", "macros", "process", "sync", "test-util"] }

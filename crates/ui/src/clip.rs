@@ -3,7 +3,10 @@
 //! child that reaches a rounded corner must carry the radius itself. These helpers do
 //! that, so a new layer cannot forget it.
 
-use gpui::{Bounds, Corners, Div, Pixels, Styled, div, px};
+use gpui::{
+    BorderStyle, Bounds, Corners, Div, Edges, Hsla, IntoElement, Pixels, Styled, canvas, div, px,
+    quad,
+};
 
 /// The radius for a child inside a parent rounded to `outer` with a `border` wide border:
 /// children sit inside the border, where the curve is tighter.
@@ -18,11 +21,69 @@ pub fn layer(radius: f32) -> Div {
     div().absolute().inset_0().rounded(px(radius))
 }
 
+/// A rounded, opaque fill over its parent, grown by `outset` on each side, that stays even in a
+/// scroll fade (UI-08). The fork's quad shader fades the middle of a rounded fill once and its
+/// corners twice, which shows as dark corners on a bright button. With borders as tall as the
+/// quad every pixel takes the border's path through the shader, and is faded once.
+pub fn even_fill(radius: f32, outset: f32, color: Hsla) -> impl IntoElement {
+    canvas(
+        |_, _, _| (),
+        move |bounds, (), window, _| {
+            let height = bounds.size.height;
+            let borders = Edges {
+                top: height,
+                bottom: height,
+                left: px(0.0),
+                right: px(0.0),
+            };
+            window.paint_quad(quad(
+                bounds,
+                px(radius),
+                color,
+                borders,
+                color,
+                BorderStyle::Solid,
+            ));
+        },
+    )
+    .absolute()
+    .top(px(-outset))
+    .bottom(px(-outset))
+    .left(px(-outset))
+    .right(px(-outset))
+}
+
 /// Segment `i` of `n` in a row of segments that fills a pill (`rounded_full`) track:
 /// the first rounds its left end, the last its right end.
 pub fn pill_segment<E: Styled>(el: E, i: usize, n: usize) -> E {
     let el = if i == 0 { el.rounded_l_full() } else { el };
     if i + 1 == n { el.rounded_r_full() } else { el }
+}
+
+/// Segment `i` of `n` in a row of segments inside a box rounded to `radius`:
+/// the first rounds its left corners, the last its right corners.
+pub fn rounded_segment<E: Styled>(el: E, i: usize, n: usize, radius: f32) -> E {
+    let el = if i == 0 { el.rounded_l(px(radius)) } else { el };
+    if i + 1 == n {
+        el.rounded_r(px(radius))
+    } else {
+        el
+    }
+}
+
+/// Corner radii for segment `i` of `n` inside a box with inner radius `radius`:
+/// the first rounds its left corners, the last its right corners.
+pub fn segment_corners(i: usize, n: usize, radius: f32) -> Corners<Pixels> {
+    let r = px(radius);
+    let zero = px(0.0);
+    let left = if i == 0 { r } else { zero };
+    let right = if i + 1 == n { r } else { zero };
+    Corners {
+        top_left: left,
+        bottom_left: left,
+        top_right: right,
+        bottom_right: right,
+    }
 }
 
 /// The corners for a picture painted at `at` (with `window.paint_image`) inside a box of
@@ -86,5 +147,29 @@ mod tests {
         };
         let c = corners_at(card, card, round);
         assert_eq!(c, round);
+    }
+
+    #[test]
+    fn segment_corners_only_round_outer_ends() {
+        let left = segment_corners(0, 2, 7.0);
+        assert_eq!(
+            left,
+            Corners {
+                top_left: px(7.0),
+                bottom_left: px(7.0),
+                top_right: px(0.0),
+                bottom_right: px(0.0),
+            }
+        );
+        let right = segment_corners(1, 2, 7.0);
+        assert_eq!(
+            right,
+            Corners {
+                top_left: px(0.0),
+                bottom_left: px(0.0),
+                top_right: px(7.0),
+                bottom_right: px(7.0),
+            }
+        );
     }
 }

@@ -298,6 +298,16 @@ from `seiton_ui::tabs`.
 - **Now Playing bar**: slide up from the bottom of the main column and grow its height over
   `SLOW`, so the content card shrinks smoothly. On hide, reverse it over `BASE`. The candidate
   picker (NP-12) expands with `COLLAPSE`.
+- **Now Playing's carousel** (NP-01): moves with the Schedule's spring, by dragging, wheel, touchpad
+  and arrow keys, and always comes to rest on an episode. Size, darkness and place of a card follow
+  its distance from the middle, so nothing is animated apart from that. When the episode is over it
+  glides on by one. With reduced motion it jumps. Nothing else on the page moves: the bar and the
+  buttons keep their place when they have nothing to show, and the line with the episode fades (`FAST`).
+- **The picture behind Now Playing**: crossfades over 500 ms when another episode comes to the
+  middle; with reduced motion it is replaced at once.
+- **Countdown to the next episode** (NP-01): the accent bar under the carousel fills evenly over
+  10 s, drawn from the time the countdown started, so drawing it again never restarts it. Frames are
+  asked for only while it runs. With reduced motion the bar moves on with the seconds.
 - **Status strip**: the old message fades out and the new one fades in (`FAST`), with a 2 px rise
   for higher-priority messages. The progress percentage text doesn't animate.
 - The sidebar collapse already animates and stays as it is.
@@ -306,9 +316,14 @@ from `seiton_ui::tabs`.
 
 - **Show more / Show less**: animate the height (`COLLAPSE`) with an edge fade at the clamp line
   (`with_edge_fade`), so the cut-off text dissolves instead of being sliced.
-- **Episode pager**: the outgoing page doesn't stay. The incoming grid enters with a 12 px offset
-  in the paging direction plus a fade (`BASE`). The minimap's current segment and the range
-  chip's selected wash slide (`MOVE`).
+- **Episode pager**: the outgoing page glides out while the incoming page glides in over the
+  full grid width, clipped to the grid, with the Schedule's critically damped spring at twice its
+  speed (`GLIDE_SPRING`: ~0.4 s to rest, 13 pages a second on a held key), keeping velocity on
+  repeated presses and gliding evenly on held Left/Right arrow keys. Jumps across several pages
+  (chips, minimap, First/Last, Up next, Go to episode) glide one page width straight to the
+  target page. Opening an anime, progress-driven page changes and reduced motion snap with no
+  movement. While gliding, only two pages are built (one at rest), cards do
+  not react to the pointer, and the grid holds the taller of the two heights until at rest.
 - **Go to episode** smooth-scrolls to the card, then flashes it (the flash exists already).
 - Optional (★, M): subtle **banner parallax**, where the banner scrolls at 0.6× and dims as the
   page scrolls. It looks great on anime art, but the anime page view has to re-render on every

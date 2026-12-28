@@ -70,6 +70,8 @@ pub struct Job {
     pub cached: Option<PathBuf>,
     /// Decoded small and blurred (stills of unwatched episodes, #145).
     pub blur: bool,
+    /// Decoded twice as wide, for one large picture instead of a grid of cards.
+    pub large: bool,
 }
 
 enum Entry {
@@ -151,6 +153,7 @@ impl PosterCache {
             url: Some(url),
             cached,
             blur: false,
+            large: false,
         });
     }
 

@@ -1,105 +1,162 @@
-//! Now Playing page (NAV-12): what mpv is playing, in the anime page's visual language. A
-//! hero with the blurred cover, poster, episode and playback (the update point marked on the
-//! bar), a panel with the list update it will cause and its actions, and candidates when the
-//! media was not recognized (NP-12). The bar under the content stays the compact view.
+//! Now Playing page (NAV-12, NP-01): one column that stays the same whatever happens: the name of
+//! the anime, the episode in the middle of the carousel below it, the bar with how far that one
+//! is, and one row of buttons. When the episode is over the carousel glides on to the next one,
+//! which starts by itself. For media that was not recognized the cards are the anime it can be
+//! (NP-12).
 //!
 //! The page is its own view (#299): it asks the [`Shell`] for app-wide things (the anime page,
 //! the search, off-list anime) through [`NowPlayingEvent`]s.
 
+mod carousel;
+mod player;
+mod wash;
+mod watched;
+
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use gpui::{
-    AnyElement, App, Context, Div, Entity, EventEmitter, ImageSource, InteractiveElement as _,
-    IntoElement, ObjectFit, ParentElement as _, Render, ScrollHandle, SharedString,
-    StatefulInteractiveElement as _, Styled as _, StyledImage as _, Window, div, img,
-    linear_color_stop, linear_gradient, prelude::FluentBuilder as _, px,
+    AnyElement, App, Bounds, Context, CursorStyle, DispatchPhase, Div, Entity, EventEmitter,
+    FontWeight, Hsla, InteractiveElement as _, IntoElement, MouseButton, MouseDownEvent,
+    MouseMoveEvent, MouseUpEvent, ParentElement as _, Pixels, Point, Render, ScrollDelta,
+    ScrollHandle, ScrollWheelEvent, SharedString, StatefulInteractiveElement as _, Styled as _,
+    TextRun, Window, canvas, div, prelude::FluentBuilder as _, px,
 };
-use seiton_core::format::{format_name, list_status_name};
-use seiton_core::{Anime, AnimeId};
+use seiton_core::episodes::{Airing, airing, episode_count};
+use seiton_core::{Anime, AnimeId, FuzzyDate, ListStatus};
 use seiton_mapping::AnimeMapping;
-use seiton_player::{DenyReason, Phase};
-use seiton_store::QueueItem;
-use seiton_ui::button::{btn_ghost, btn_primary};
 use seiton_ui::cut_text::cut_text;
-use seiton_ui::frost::faded_out;
-use seiton_ui::icons::{Icon, icon};
-use seiton_ui::poster::poster;
-use seiton_ui::theme::{Theme, ink, layout};
-use seiton_ui::typography::{MONO_FONT, ui_size};
+use seiton_ui::episode::{
+    CAROUSEL_RING, CardMark, CarouselCardModel, EpisodeAction, EpisodeArt, action_ring,
+    carousel_card,
+};
+use seiton_ui::focus;
+use seiton_ui::frost::sides_faded;
+use seiton_ui::motion::fade_quick;
+use seiton_ui::theme::{Theme, grey, layout, mix};
+use seiton_ui::typography::ui_size;
 
-use super::anime_item::{Collections, ItemHost};
+use self::carousel::{About, Centre, Go, Place, Stage, two_lines};
+use self::player::{PendingSeek, SeekDrag};
+use self::wash::Wash;
+use self::watched::{Bar, Standing, download_text, is_shown};
+use super::anime_episodes::{episode_caption, episode_ref};
+use super::anime_item::{Collections, ItemHost, Step};
 use super::cards::CardHost as _;
-use super::play_menu::Confidence;
-use super::section_title;
+use super::releases::EpisodeRef;
+use super::schedule::strip::Strip;
+use super::slider::Slot;
+use crate::episode_downloads::{EpisodeClick, EpisodeOffer};
 use crate::playing::Recognized;
 use crate::shell::{ContextMenu, Shell};
 use crate::state::AppState;
+use crate::stills::{EpisodeImage, anime_image, episode_image};
 
-/// How many matcher candidates the page lists (NP-12).
+/// How many anime an unrecognized file can choose from (NP-12).
 const CANDIDATES: usize = 10;
-/// Poster width of the hero (the largest size posters are decoded at).
-const POSTER_W: f32 = crate::posters::MAX_POSTER_W;
-/// Height of the blurred cover behind the hero.
-const WASH_H: f32 = 250.0;
-/// Width of the list update panel.
-const PANEL_W: f32 = 320.0;
-/// Side margin of the page.
-const PAGE_PAD: f32 = layout::PAGE_GUTTER;
-/// Cover width in the candidate rows.
-const THUMB_W: f32 = 30.0;
+/// Width of the player, and the most of the line above the carousel.
+const COLUMN_W: f32 = 720.0;
+/// A card beside the middle under the pointer.
+const HOVER_OPACITY: f32 = 0.85;
+/// A sideways scroll of this much at once is a notch of a wheel: one episode.
+const NOTCH: f32 = 60.0;
+/// Between two notches, so one turn of the wheel is not five episodes.
+const NOTCH_PAUSE: Duration = Duration::from_millis(70);
+/// The fingers have left the touchpad: the carousel comes to rest on an episode.
+const PAN_IDLE: Duration = Duration::from_millis(130);
 
-/// Plain-language session phase.
-pub fn phase_text(phase: Phase) -> String {
-    match phase {
-        Phase::Idle => "Waiting".into(),
-        Phase::Watching { percent } => format!("Updates at {percent}% watched"),
-        Phase::Confirming { .. } => "Skips ahead \u{2014} confirm update".into(),
-        Phase::Committed => "List updated".into(),
-        Phase::Cancelled => "Update cancelled".into(),
-        Phase::Denied(r) => match r {
-            DenyReason::AlreadyWatched => "Already watched",
-            DenyReason::InvalidEpisode => "Not a numbered episode",
-            DenyReason::OutsideLibrary => "Outside library folders",
-            DenyReason::SkipsAhead => "Skips ahead",
-        }
-        .into(),
-    }
-}
+/// An episode, and where its releases open.
+type ReleaseAnchor = (EpisodeRef, Bounds<Pixels>);
 
-/// `m:ss`, or `h:mm:ss` from an hour.
-pub fn clock(secs: f64) -> String {
-    let s = secs.max(0.0) as u64;
-    if s >= 3600 {
-        format!("{}:{:02}:{:02}", s / 3600, s / 60 % 60, s % 60)
-    } else {
-        format!("{}:{:02}", s / 60, s % 60)
-    }
-}
-
-/// The episodes an update to `to` marks watched on the way, from `progress`: "Episode 12",
-/// "Episodes 12 and 13", "Episodes 12 to 15". `None` when nothing is skipped.
-pub fn skipped_text(progress: u32, to: u32) -> Option<String> {
-    let (first, last) = (progress + 1, to.checked_sub(1)?);
-    match last.checked_sub(first)? {
-        0 => Some(format!("Also marks episode {first} watched.")),
-        1 => Some(format!("Also marks episodes {first} and {last} watched.")),
-        _ => Some(format!(
-            "Also marks episodes {first}\u{2013}{last} watched."
-        )),
-    }
-}
+type MediaKey = Option<(Option<String>, Option<String>)>;
 
 /// What the page shows, read from the state once per frame.
 struct Playing {
-    /// mpv still has the file open (the session can outlive it, #120).
+    /// mpv has the file open and it is not over: the player controls are there.
+    live: bool,
+    /// mpv still has it open, also at its end.
     open: bool,
     paused: bool,
-    phase: Phase,
     recognized: Option<Recognized>,
-    unrecognized: bool,
     position: Option<(f64, f64)>,
+    media: MediaKey,
     /// File name, else mpv's media title.
     name: String,
+    /// The countdown waits for the window to be looked at.
+    waits: bool,
+    standing: Standing,
+    /// Seconds left of the countdown, and how far it is.
+    starts: Option<(u64, f32)>,
+}
+
+impl Playing {
+    /// Whether `n` is in the file that plays, or that is over.
+    fn is_current(&self, n: u32) -> bool {
+        let (first, last) = self.standing.episodes;
+        (first..=last).contains(&n)
+    }
+}
+
+/// What the carousel knows about the anime: read once per draw, from memory only (#125).
+struct Show {
+    id: AnimeId,
+    anime: Option<Anime>,
+    mapping: Option<Arc<AnimeMapping>>,
+    /// The first and last episode; an opening or special stands alone as 0.
+    episodes: (u32, u32),
+    /// Watched up to here.
+    progress: u32,
+    available: Vec<u32>,
+    away: Vec<u32>,
+    today: FuzzyDate,
+}
+
+impl Show {
+    fn meta(&self, n: u32) -> Option<&seiton_mapping::EpisodeMeta> {
+        self.mapping.as_deref()?.episode(n)
+    }
+}
+
+/// One episode of it.
+struct Episode {
+    n: u32,
+    file: bool,
+    away: bool,
+    current: bool,
+    aired: Airing,
+    offer: EpisodeOffer,
+}
+
+impl Episode {
+    /// There is no file, though it may be playing from somewhere else.
+    fn missing(&self) -> bool {
+        !self.file && !self.current
+    }
+}
+
+/// What a card of the carousel shows.
+struct Face {
+    tag: SharedString,
+    mark: Option<CardMark>,
+    art: EpisodeArt,
+    missing: bool,
+    ring: Option<EpisodeAction>,
+    /// A click on it in the middle does something.
+    acts: bool,
+}
+
+/// The parts of the page around the carousel.
+struct Column {
+    head: AnyElement,
+    cards: AnyElement,
+    bar: Bar,
+    /// Where on the bar the episode is marked by itself, in percent.
+    mark: Option<u8>,
+    /// The button for the list.
+    list: Option<AnyElement>,
+    buttons: Div,
 }
 
 /// What Now Playing asks of the [`Shell`] (#299). Emitted rather than called, so the page
@@ -116,6 +173,8 @@ pub enum NowPlayingEvent {
     Picked,
     /// Read these off-list anime into `AppState` (#125).
     WantAnime(Vec<AnimeId>),
+    /// Show the releases of an episode below these bounds.
+    Releases(EpisodeRef, Bounds<Pixels>),
 }
 
 /// The Now Playing page as its own view (#299, like Torrents in #126).
@@ -124,13 +183,32 @@ pub struct NowPlayingPage {
     /// The Shell's page scroll, shared so its Back/Forward scroll restore (UX.md N3) covers
     /// this page.
     scroll: ScrollHandle,
-    /// AniZip episode titles of the anime playing (`None` while loading or when there is no
-    /// mapping).
+    /// AniZip episodes of the anime playing (`None` while loading or when there is no mapping).
     mapping: Option<(AnimeId, Option<Arc<AnimeMapping>>)>,
+    /// The anime an unrecognized file can be, best first.
+    candidates: Option<(MediaKey, Vec<(AnimeId, SharedString)>)>,
     /// For the shared item helpers; a plain page never has a selection.
     items: Collections,
     /// The anime whose context menu the Shell shows, as it last handed it over.
     menu_anime: Option<AnimeId>,
+    /// The carousel, with episode numbers for days.
+    strip: Strip,
+    centre: Centre,
+    /// The last notch of the wheel.
+    notch: Option<Instant>,
+    /// When a pan on the touchpad counts as over.
+    settle_at: Option<Instant>,
+    wash: Wash,
+    /// The page in the window, measured while painting.
+    page: Rc<Cell<Bounds<Pixels>>>,
+    /// The card of an episode without a file: its releases open below it.
+    anchor: Rc<RefCell<Option<ReleaseAnchor>>>,
+    /// Bounds of the playback seek bar, recorded on paint.
+    seek_slot: Slot,
+    /// Active drag on the playback seek bar.
+    seek_drag: Option<SeekDrag>,
+    /// Last seek sent to mpv, held until mpv reports the new position.
+    pending_seek: Option<PendingSeek>,
 }
 
 impl EventEmitter<NowPlayingEvent> for NowPlayingPage {}
@@ -177,8 +255,8 @@ impl ItemHost for NowPlayingPage {
 }
 
 impl Render for NowPlayingPage {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        self.page(cx)
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.page(window, cx)
     }
 }
 
@@ -212,6 +290,7 @@ impl Shell {
             }
             // Not a redraw: the page draws again when `AppState` has them.
             NowPlayingEvent::WantAnime(ids) => self.want_anime(ids.iter().copied(), cx),
+            NowPlayingEvent::Releases(of, at) => self.open_releases(of.clone(), *at, window, cx),
         }
     }
 
@@ -232,12 +311,28 @@ impl NowPlayingPage {
             cx.notify()
         })
         .detach();
+        cx.subscribe(
+            &state,
+            |_, _, _: &crate::stills::EpisodeImagesChanged, cx| cx.notify(),
+        )
+        .detach();
         Self {
             state,
             scroll,
             mapping: None,
+            candidates: None,
             items: Collections::default(),
             menu_anime: None,
+            strip: Strip::new(),
+            centre: Centre::default(),
+            notch: None,
+            settle_at: None,
+            wash: Wash::default(),
+            page: Rc::default(),
+            anchor: Rc::default(),
+            seek_slot: Slot::default(),
+            seek_drag: None,
+            pending_seek: None,
         }
     }
 
@@ -262,9 +357,22 @@ impl NowPlayingPage {
         }
     }
 
-    /// The whole page; drawn without the usual title header, like the anime page.
-    fn page(&mut self, cx: &mut Context<Self>) -> AnyElement {
-        let theme = Theme::of(cx).clone();
+    /// The page is shown anew: it starts at the episode it is about.
+    pub(crate) fn opened(&mut self, cx: &mut Context<Self>) {
+        self.centre.forget();
+        self.candidates = None;
+        self.wash = Wash::default();
+        self.settle_at = None;
+        cx.notify();
+    }
+
+    /// Where the releases of episode `n` can open, while its card is in the middle.
+    pub(crate) fn visible_episode_anchor(&self, id: AnimeId, n: u32) -> Option<ReleaseAnchor> {
+        let anchor = self.anchor.borrow();
+        anchor.clone().filter(|(of, _)| of.id == id && of.n == n)
+    }
+
+    fn playing(&self, cx: &App) -> Playing {
         let state = self.state.read(cx);
         let now = &state.now;
         let (path, media_title) = now.media.clone().unwrap_or((None, None));
@@ -274,532 +382,652 @@ impl NowPlayingPage {
             .map(|n| n.to_string_lossy().into_owned())
             .or(media_title)
             .unwrap_or_default();
-        let p = Playing {
-            open: now.media.is_some(),
+        let done = now.finished();
+        // The update is gone 30 seconds after mpv closed; the episode stays.
+        let recognized = now
+            .recognized
+            .clone()
+            .or_else(|| Some(done.as_ref()?.recognized.clone()));
+        let numbers = match (&done, now.session.episode()) {
+            (Some(done), _) => done.numbers.as_slice(),
+            (None, Some(e)) => e.numbers.as_slice(),
+            (None, None) => &[],
+        };
+        let n = recognized.as_ref().map_or(0, |r| r.number);
+        let first = numbers.iter().copied().filter(|n| *n > 0).min();
+        let entry = recognized
+            .as_ref()
+            .and_then(|r| Some(&state.row(r.anime_id)?.entry));
+        let at = Instant::now();
+        let left = now.countdown.seconds_left(at);
+        // With reduced motion the bar goes on with the seconds.
+        let far = match left {
+            Some(left) if cx.reduce_motion() => {
+                let all = seiton_player::countdown::LENGTH.as_secs() as f32;
+                Some(1.0 - left as f32 / all)
+            }
+            _ => now.countdown.progress(at),
+        };
+        let open = now.media.is_some();
+        Playing {
+            // Seeking back from the end in mpv brings the controls back.
+            live: open && done.is_none(),
+            open,
             paused: now.paused,
-            phase: now.phase(),
-            recognized: now.recognized.clone(),
-            unrecognized: now.unrecognized.is_some(),
+            waits: now.countdown.is_on() && left.is_none(),
+            standing: Standing {
+                phase: now.phase(),
+                episodes: (first.unwrap_or(n), n),
+                total: recognized.as_ref().and_then(|r| r.total),
+                progress: entry.map_or(0, |e| e.progress),
+                completed: entry.is_some_and(|e| e.status == ListStatus::Completed),
+                over: done.is_some(),
+                undo: now.commit_undo.is_some(),
+            },
+            recognized,
             position: now.position,
+            media: now.media.clone(),
             name,
-        };
-
-        if p.recognized.is_none() && !p.unrecognized {
-            return div().into_any_element();
+            starts: left.zip(far),
         }
-        let hero = match p.recognized.clone() {
-            Some(r) => self.np_hero(&theme, &p, &r, cx),
-            None => self.np_unrecognized_hero(&theme, &p, cx),
-        };
-        let content = div()
-            .flex()
-            .flex_col()
-            .child(hero)
-            .when(p.unrecognized, |el| {
-                el.child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap(px(layout::SPACE_2XL))
-                        .px(px(PAGE_PAD))
-                        .pt(px(layout::SPACE_2XL))
-                        .pb(px(layout::SPACE_2XL))
-                        .child(self.np_candidates(&theme, cx)),
-                )
-            });
-        seiton_ui::scroll::scroll_column("np-scroll", &self.scroll, content).into_any_element()
     }
 
-    /// Poster, title, episode and playback, with the list update panel on the right.
-    fn np_hero(
+    /// The whole page; drawn without the usual title header, like the anime page.
+    fn page(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let theme = Theme::of(cx).clone();
+        self.state.update(cx, |s, cx| s.poll_transfers(cx));
+        self.anchor.take();
+        let p = self.playing(cx);
+        self.forget_old_seeks(&p);
+        if p.recognized.is_none() && !p.open {
+            return div().into_any_element();
+        }
+        let page = div()
+            .id("np-page")
+            .relative()
+            .size_full()
+            .overflow_hidden()
+            .child(self.measured(cx));
+        let w = f32::from(self.page.get().size.width);
+        if w <= 0.0 {
+            return page.into_any_element();
+        }
+        let stage = Stage::new(w, f32::from(window.viewport_size().width));
+        let c = match p.recognized.clone() {
+            Some(r) => self.np_episodes(&theme, &p, &r, &stage, window, cx),
+            None => self.np_candidates(&theme, &p, &stage, window, cx),
+        };
+        let (above, below, gap) = if stage.wide {
+            (32.0, 36.0, 20.0)
+        } else {
+            (20.0, 20.0, layout::SPACE_MD)
+        };
+        let player = div()
+            .w_full()
+            .max_w(px(COLUMN_W + 2.0 * layout::SPACE_XL))
+            .mx_auto()
+            .px(px(layout::SPACE_XL))
+            .flex()
+            .flex_col()
+            .gap(px(gap))
+            .child(self.np_bar(&theme, &p, &c.bar, c.mark, cx))
+            .child(self.np_controls(&theme, c.list, c.buttons, cx));
+        let column = div()
+            .relative()
+            .w_full()
+            .min_h_full()
+            .py(px(layout::SPACE_LG))
+            .flex()
+            .flex_col()
+            .justify_center()
+            .child(c.head)
+            .child(
+                div()
+                    .relative()
+                    .w_full()
+                    .h(px(stage.card_h))
+                    .flex_none()
+                    .mt(px(above))
+                    .mb(px(below))
+                    .child(c.cards),
+            )
+            .child(player);
+        page.child(self.wash.layer(theme.panel(), cx.reduce_motion()))
+            .child(seiton_ui::scroll::scroll_column(
+                "np-scroll",
+                &self.scroll,
+                column,
+            ))
+            .into_any_element()
+    }
+
+    // ---- what plays, and its episodes (NP-01) ----------------------------------------------
+
+    fn np_episodes(
         &mut self,
         theme: &Theme,
         p: &Playing,
         r: &Recognized,
+        stage: &Stage,
+        window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> Div {
-        let id = r.anime_id;
-        self.want_anime([id], cx);
-        let anime = self.state.read(cx).anime(id).cloned();
-        let source = anime
-            .as_ref()
-            .and_then(|a| crate::posters::poster_for(&self.state, a, cx));
-        let wash = anime.as_ref().and_then(|a| self.np_cover_wash(a, cx));
-        let episode_title = self.np_episode_title(id, r.number, &p.name, cx);
-        // The update point is only a place on the bar in percent mode (NP-09).
-        let marker = match p.phase {
-            Phase::Watching { percent } => Some(percent),
-            _ => None,
+    ) -> Column {
+        self.want_anime([r.anime_id], cx);
+        let show = self.show(p, r, cx);
+        let about = About {
+            n: r.number,
+            next: self.np_next(&show, p, cx),
+            waits: p.waits,
         };
-        let total = r.total.map_or("?".to_string(), |t| t.to_string());
-
-        // #109: the shared click rules (open, right-click menu) and hover preview.
-        let poster_el = div()
-            .id("np-page-poster")
-            .flex_none()
-            .rounded(px(layout::PANEL_RADIUS))
-            .shadow_lg()
-            .child(poster(
-                theme,
-                ("np-page-poster-img", id.0 as usize),
-                source,
-                POSTER_W,
-            ));
-        let poster_el = Self::item_events(
-            seiton_ui::anime::with_preview(poster_el, Some(self.preview_fn(id, cx))),
+        let counts = p.starts.is_some();
+        self.move_strip(
+            show.id,
+            show.episodes,
+            about.centre(),
+            stage,
+            counts,
+            window,
+            cx,
+        );
+        let mid = self.episode(&show, p, self.strip.day().max(0) as u32, cx);
+        if !self.strip.is_rushing() {
+            self.wash.show(self.np_image(&show, &mid, true, cx));
+        }
+        let lead = (mid.n > 0).then(|| format!("Episode {}", mid.n));
+        let id = r.anime_id;
+        let name = np_name(&r.title, stage, window)
+            .hover(|s| s.underline())
+            .child(cut_text(r.title.clone()));
+        // #109: the shared click rules (open, right-click menu, drag) and hover preview.
+        let name = Self::item_events(
+            seiton_ui::anime::with_preview(name, Some(self.preview_fn(id, cx))),
             id,
             super::anime_item::ItemScope::Plain,
             cx,
         );
-        let ident = ident_column()
-            .child(live_line(theme, p.open, p.paused))
-            .child(
-                div()
-                    .id("np-page-title")
-                    .cursor_pointer()
-                    .text_size(ui_size(layout::TEXT_PAGE_TITLE + 6.0))
-                    .line_height(ui_size(32.0))
-                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                    .child(r.title.clone())
-                    .on_click(cx.listener(move |this, _, _, cx| this.open_details(id, cx))),
-            )
-            .child(episode_line(theme, r.number, &total, episode_title))
-            .children(p.position.map(|(t, d)| playback(theme, t, d, marker)));
-        let panel = self.np_update_panel(theme, p, r, cx);
-        hero_frame(theme, wash, poster_el.into_any_element(), ident, panel)
+        let title = np_title(p, &show, mid.n);
+        let download = mid.offer.download.as_ref();
+        let button = p.standing.button();
+        Column {
+            head: np_head(theme, name, mid.n, lead, title, cx),
+            cards: self.np_cards(theme, stage, show.episodes, window, cx, |this, n, cx| {
+                this.np_face(p, &show, n, cx)
+            }),
+            bar: Bar::of(p.live, p.position, p.starts, download),
+            mark: p.standing.marked_at(),
+            list: button.map(|b| self.np_watched(theme, b, cx)),
+            buttons: self.np_buttons(theme, p, Some((&show, &mid)), cx),
+        }
     }
 
-    /// The hero for media that was not recognized: the file name and how to pick the anime.
-    fn np_unrecognized_hero(&mut self, theme: &Theme, p: &Playing, cx: &mut Context<Self>) -> Div {
-        let placeholder = div()
-            .flex_none()
-            .w(px(POSTER_W))
-            .h(px(POSTER_W * 1.5))
-            .rounded(px(layout::PANEL_RADIUS))
-            .border_1()
-            .border_color(theme.border_strong)
-            .bg(ink(0.04))
-            .flex()
-            .items_center()
-            .justify_center()
-            .child(
-                icon(Icon::Search)
-                    .size(px(28.0))
-                    .text_color(theme.text_faint),
-            );
-        let ident = ident_column()
-            .child(live_line(theme, p.open, p.paused))
-            .child(
-                div()
-                    .text_size(ui_size(layout::TEXT_PAGE_TITLE + 6.0))
-                    .line_height(ui_size(32.0))
-                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                    .child("Not recognized"),
-            )
-            .child(
-                div()
-                    .font_family(MONO_FONT)
-                    .text_size(ui_size(layout::TEXT_SMALL))
-                    .text_color(theme.text_muted)
-                    .child(SharedString::from(p.name.clone())),
-            )
-            .children(p.position.map(|(t, d)| playback(theme, t, d, None)));
-        let panel = panel_frame(theme)
-            .child(panel_head(theme, "Which anime is this?", None))
-            .child(
-                div().flex().flex_row().child(
-                    outline(theme, "Search AniList")
-                        .id("np-page-search-more")
-                        .on_click(cx.listener(|_, _, _, cx| {
-                            cx.emit(NowPlayingEvent::SearchForMore);
-                        })),
-                ),
-            );
-        hero_frame(theme, None, placeholder.into_any_element(), ident, panel)
-    }
-
-    /// The list update this episode causes (NP-02/05): the change, when it happens and the
-    /// actions; after it, the sync state and the next episode in the library.
-    fn np_update_panel(
-        &mut self,
-        theme: &Theme,
-        p: &Playing,
-        r: &Recognized,
-        cx: &mut Context<Self>,
-    ) -> Div {
+    fn show(&mut self, p: &Playing, r: &Recognized, cx: &mut Context<Self>) -> Show {
         let id = r.anime_id;
-        let n = r.number;
-        let row = self.state.read(cx).row(id).cloned();
-        let total = r.total.map_or("?".to_string(), |t| t.to_string());
-        let progress = row.as_ref().map(|row| row.entry.progress);
-        // NP-10: the status this episode moves the entry to, when it changes.
-        let new_status = row.as_ref().and_then(|row| {
-            let e = seiton_core::edit::entry_with_episode_watched(
-                &row.anime,
-                Some(&row.entry),
-                n,
-                AppState::today(),
-            );
-            (e.status != row.entry.status).then(|| list_status_name(e.status))
-        });
-        let stays = match progress {
-            Some(at) => format!("Progress: {at} / {total}"),
-            None => "Not on your list".to_string(),
-        };
-
-        let panel = panel_frame(theme);
-        match p.phase {
-            Phase::Watching { .. } => panel
-                .child(panel_head(theme, "List update", None))
-                .child(change_line(theme, progress, n, &total, new_status))
-                .child(when_line(theme, Icon::History, phase_text(p.phase)))
-                .child(
-                    button_row()
-                        .child(
-                            btn_primary(theme, "Update now")
-                                .flex_1()
-                                .id("np-page-update")
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.state.update(cx, |s, cx| s.accept_update(cx))
-                                })),
-                        )
-                        .child(btn_ghost(theme, "Cancel").id("np-page-cancel").on_click(
-                            cx.listener(|this, _, _, cx| {
-                                this.state.update(cx, |s, cx| s.cancel_update(cx))
-                            }),
-                        )),
-                ),
-            Phase::Confirming { .. } => {
-                // A question for the user, not a warning (NP-03).
-                let detail = progress.and_then(|at| skipped_text(at, n));
-                panel
-                    .child(panel_head(theme, "List update", None))
-                    .child(change_line(theme, progress, n, &total, new_status))
-                    .child(ask_box(theme, "Skips ahead".to_string(), detail))
-                    .child(
-                        button_row()
-                            .child(
-                                btn_primary(theme, format!("Update to {n}"))
-                                    .flex_1()
-                                    .id("np-page-confirm")
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.state.update(cx, |s, cx| s.accept_update(cx))
-                                    })),
-                            )
-                            .child(btn_ghost(theme, "Cancel").id("np-page-ignore").on_click(
-                                cx.listener(|this, _, _, cx| {
-                                    this.state.update(cx, |s, cx| s.cancel_update(cx))
-                                }),
-                            )),
-                    )
-            }
-            Phase::Committed => {
-                let (queued, next_file, can_undo) = {
-                    let state = self.state.read(cx);
-                    (
-                        state.queue_item(id).cloned(),
-                        state
-                            .library()
-                            .is_some_and(|l| l.find_episode(id, n + 1).is_some()),
-                        state.now.commit_undo.is_some(),
-                    )
-                };
-                let has_next = next_file && r.total.is_none_or(|t| n < t);
-                let status = row.as_ref().map(|row| {
-                    format!(
-                        "{} · {} / {total}",
-                        list_status_name(row.entry.status),
-                        row.entry.progress
-                    )
-                });
-                let next_caption = match self.np_mapped_title(id, n + 1) {
-                    Some(t) => format!("{t} \u{b7} on disk"),
-                    None => "On disk".to_string(),
-                };
-                panel
-                    .child(panel_head(
-                        theme,
-                        "List update",
-                        // Signed out there is nothing to be in sync with.
-                        (queued.is_some() || self.state.read(cx).viewer.is_some())
-                            .then(|| sync_chip(theme, queued.as_ref())),
-                    ))
-                    .child(
-                        div()
-                            .flex()
-                            .flex_row()
-                            .items_center()
-                            .gap(px(layout::SPACE_SM))
-                            .text_size(ui_size(layout::TEXT_TITLE))
-                            .font_weight(gpui::FontWeight::MEDIUM)
-                            .child(icon(Icon::Check).size(px(16.0)).text_color(theme.success))
-                            .child(format!("Updated to episode {n}")),
-                    )
-                    .children(status.map(|s| quiet(theme, s)))
-                    .when(can_undo, |el| {
-                        el.child(
-                            button_row().child(outline(theme, "Undo").id("np-page-undo").on_click(
-                                cx.listener(|this, _, _, cx| {
-                                    this.state.update(cx, |s, cx| s.undo_commit(cx))
-                                }),
-                            )),
-                        )
-                    })
-                    .when(has_next, |el| {
-                        el.child(
-                            div()
-                                .pt(px(14.0))
-                                .border_t_1()
-                                .border_color(theme.border)
-                                .flex()
-                                .flex_row()
-                                .items_center()
-                                .gap(px(10.0))
-                                .child(
-                                    div()
-                                        .flex_1()
-                                        .min_w_0()
-                                        .flex()
-                                        .flex_col()
-                                        .child(
-                                            div()
-                                                .text_size(ui_size(layout::TEXT_BODY))
-                                                .font_weight(gpui::FontWeight::MEDIUM)
-                                                .child(format!("Up next: Ep {}", n + 1)),
-                                        )
-                                        .child(
-                                            div()
-                                                .truncate()
-                                                .text_size(ui_size(layout::TEXT_SMALL))
-                                                .text_color(theme.text_faint)
-                                                .child(cut_text(next_caption)),
-                                        ),
-                                )
-                                // LIBR-04: the same as Play next on the list.
-                                .child(
-                                    div()
-                                        .id("np-page-play-next")
-                                        .flex_none()
-                                        .size(px(30.0))
-                                        .rounded_full()
-                                        .flex()
-                                        .items_center()
-                                        .justify_center()
-                                        .cursor_pointer()
-                                        .bg(theme.solid)
-                                        .hover(|s| s.opacity(0.9))
-                                        .child(
-                                            icon(Icon::Play)
-                                                .size(px(12.0))
-                                                .text_color(theme.on_solid),
-                                        )
-                                        .on_click(cx.listener(move |this, _, _, cx| {
-                                            this.state.update(cx, |s, cx| s.play_next(id, cx))
-                                        })),
-                                ),
-                        )
-                    })
-            }
-            // Cancelled from here or the now bar: still possible to update.
-            Phase::Cancelled => panel
-                .child(panel_head(theme, "List update", None))
-                .child(when_line(
-                    theme,
-                    Icon::Close,
-                    "Update cancelled".to_string(),
-                ))
-                .child(quiet(theme, stays))
-                .child(
-                    button_row().child(
-                        outline(theme, format!("Update to {n}"))
-                            .id("np-page-update-late")
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.state.update(cx, |s, cx| s.accept_update(cx))
-                            })),
-                    ),
-                ),
-            Phase::Denied(reason) => panel
-                .child(panel_head(theme, "List update", None))
-                .child(when_line(
-                    theme,
-                    if reason == DenyReason::AlreadyWatched {
-                        Icon::Check
-                    } else {
-                        Icon::Info
-                    },
-                    phase_text(p.phase),
-                ))
-                .child(quiet(theme, stays)),
-            Phase::Idle => panel
-                .child(panel_head(theme, "List update", None))
-                .child(quiet(theme, "Waiting")),
-        }
-    }
-
-    /// NP-12: matcher candidates with their cover, list state and confidence.
-    fn np_candidates(&mut self, theme: &Theme, cx: &mut Context<Self>) -> Div {
-        let candidates = self
-            .state
-            .update(cx, |s, _| s.unrecognized_candidates(CANDIDATES));
-        let mut list = div()
-            .flex()
-            .flex_col()
-            .rounded(px(layout::PANEL_RADIUS))
-            .border_1()
-            .border_color(theme.border)
-            .bg(theme.surface_card)
-            .overflow_hidden();
-        if candidates.is_empty() {
-            list = list.child(
-                div()
-                    .px(px(14.0))
-                    .py(px(14.0))
-                    .text_size(ui_size(layout::TEXT_BODY))
-                    .text_color(theme.text_muted)
-                    .child("No close matches in your list."),
-            );
-        }
-        self.want_anime(candidates.iter().map(|c| c.0), cx);
-        for (i, (id, title, score)) in candidates.into_iter().enumerate() {
-            let (anime, caption) = {
-                let state = self.state.read(cx);
-                match state.row(id) {
-                    Some(row) => {
-                        let total = row
-                            .anime
-                            .total_episodes()
-                            .map_or("?".to_string(), |t| t.to_string());
-                        let status = format!(
-                            "{} \u{b7} {} / {total}",
-                            list_status_name(row.entry.status),
-                            row.entry.progress
-                        );
-                        (Some(row.anime.clone()), status)
-                    }
-                    None => (state.anime(id).cloned(), "Not on your list".to_string()),
-                }
-            };
-            let format = anime
-                .as_ref()
-                .map(|a| format_name(a.format))
-                .filter(|f| !f.is_empty() && *f != "Unknown");
-            let caption = match format {
-                Some(f) => format!("{f} · {caption}"),
-                None => caption,
-            };
-            let source = anime
-                .as_ref()
-                .and_then(|a| crate::posters::poster_for(&self.state, a, cx));
-            // The best guess is the filled button.
-            let pick = if i == 0 {
-                btn_primary(theme, "This is it")
-            } else {
-                outline(theme, "This is it")
-            };
-            list = list.child(
-                div()
-                    .id(("np-page-cand-row", i))
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .gap(px(16.0))
-                    .px(px(14.0))
-                    .py(px(10.0))
-                    .when(i > 0, |el| el.border_t_1().border_color(theme.border))
-                    .hover(|s| s.bg(ink(0.04)))
-                    .child(div().flex_none().child(poster(
-                        theme,
-                        ("np-page-cand-img", i),
-                        source,
-                        THUMB_W,
-                    )))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .flex()
-                            .flex_col()
-                            .child(
-                                div()
-                                    .truncate()
-                                    .text_size(ui_size(layout::TEXT_BODY))
-                                    .font_weight(gpui::FontWeight::MEDIUM)
-                                    .child(cut_text(title)),
-                            )
-                            .child(
-                                div()
-                                    .truncate()
-                                    .text_size(ui_size(layout::TEXT_SMALL))
-                                    .text_color(theme.text_faint)
-                                    .child(cut_text(caption)),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .flex_none()
-                            .w(px(82.0))
-                            .text_size(ui_size(layout::TEXT_SMALL))
-                            .text_color(theme.text_faint)
-                            .child(Confidence::of(score).label()),
-                    )
-                    .child(
-                        pick.py(px(4.0))
-                            .id(("np-page-cand", i))
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                cx.emit(NowPlayingEvent::Picked);
-                                this.state.update(cx, |s, cx| s.set_now_playing(id, cx));
-                            })),
-                    ),
-            );
-        }
-        div()
-            .flex()
-            .flex_col()
-            .gap(px(12.0))
-            .child(section_title(theme, "Possible matches"))
-            .child(list)
-    }
-
-    /// The cover, blurred, for the wash behind the hero; requested after this frame.
-    fn np_cover_wash(&self, anime: &Anime, cx: &mut Context<Self>) -> Option<ImageSource> {
-        let url = anime.cover_url.clone()?;
-        if let Some(source) = self.state.read(cx).banner.get(&url, true) {
-            return Some(source);
-        }
-        let state = self.state.clone();
-        cx.defer(move |cx| state.update(cx, |s, cx| s.request_banner(&url, true, cx)));
-        None
-    }
-
-    /// Title of episode `n`: AniZip's (cached mapping), else the one in the file name.
-    fn np_episode_title(
-        &mut self,
-        id: AnimeId,
-        n: u32,
-        file: &str,
-        cx: &mut Context<Self>,
-    ) -> Option<SharedString> {
         if !matches!(self.mapping, Some((shown, _)) if shown == id) {
             self.mapping = Some((id, None));
             self.np_load_mapping(id, cx);
         }
-        self.np_mapped_title(id, n)
-            .or_else(|| {
-                let parsed = seiton_matching::ParsedData::parse(file).episode_title;
-                (!parsed.is_empty()).then_some(parsed)
-            })
-            .map(SharedString::from)
+        let mapping = self.mapping.as_ref().and_then(|(_, m)| m.clone());
+        let state = self.state.read(cx);
+        let anime = state.anime(id).cloned();
+        let progress = p.standing.progress;
+        let (available, away) = state
+            .library()
+            .map_or_else(Default::default, |l| (l.episodes(id).to_vec(), l.away(id)));
+        let known = mapping.as_ref().map_or(0, |m| m.main_episode_count());
+        let known = known.max(available.iter().copied().max().unwrap_or(0));
+        let count = anime
+            .as_ref()
+            .map_or(known, |a| episode_count(a, progress, known));
+        Show {
+            id,
+            anime,
+            mapping,
+            episodes: match r.number {
+                0 => (0, 0),
+                n => (1, count.max(n)),
+            },
+            progress,
+            available,
+            away,
+            today: AppState::today(),
+        }
     }
 
-    /// Episode `n`'s title from the loaded AniZip mapping of `id`.
-    fn np_mapped_title(&self, id: AnimeId, n: u32) -> Option<String> {
-        match &self.mapping {
-            Some((shown, Some(m))) if *shown == id => m
-                .episode(n)
-                .and_then(|e| e.best_title())
-                .map(str::to_string),
-            _ => None,
+    fn episode(&self, show: &Show, p: &Playing, n: u32, cx: &App) -> Episode {
+        let current = p.is_current(n);
+        let file = show.available.contains(&n);
+        let away = show.away.contains(&n);
+        let date = show.meta(n).and_then(|m| m.air_date.as_deref());
+        let aired = match &show.anime {
+            Some(a) if !current => airing(a, n, date.map(FuzzyDate::parse), show.today),
+            _ => Airing::Unknown,
+        };
+        let upcoming = matches!(aired, Airing::Upcoming { .. });
+        let state = self.state.read(cx);
+        Episode {
+            n,
+            file,
+            away,
+            current,
+            aired,
+            offer: state.episode_offer(show.id, n, file, away, upcoming),
         }
+    }
+
+    /// The one after the episode that is over: to play, or to download. Not one that has yet to
+    /// air: there is nothing to do with it.
+    fn np_next(&self, show: &Show, p: &Playing, cx: &App) -> Option<u32> {
+        let n = p.standing.episodes.1 + 1;
+        let there = p.standing.over && n > 1 && n <= show.episodes.1;
+        let e = there.then(|| self.episode(show, p, n, cx))?;
+        (e.file || !matches!(e.aired, Airing::Upcoming { .. })).then_some(n)
+    }
+
+    fn np_face(&self, p: &Playing, show: &Show, n: u32, cx: &mut Context<Self>) -> Face {
+        let e = self.episode(show, p, n, cx);
+        let plays = p.live && e.current;
+        let missing = e.missing();
+        let mid = self.strip.day() == n as i32;
+        let why = (missing && mid).then(|| missing_text(&e, p.live)).flatten();
+        Face {
+            tag: match (n, why) {
+                (0, _) => SharedString::default(),
+                (n, Some(why)) => format!("{n} \u{b7} {why}").into(),
+                (n, None) => n.to_string().into(),
+            },
+            mark: if plays {
+                Some(CardMark::Playing)
+            } else {
+                (n > 0 && n <= show.progress).then_some(CardMark::Watched)
+            },
+            art: self
+                .np_image(show, &e, false, cx)
+                .map_or(EpisodeArt::Empty, EpisodeArt::Still),
+            missing,
+            // Else the round button below it does the same.
+            ring: (p.live && mid && !plays && !(e.away && !e.file)).then_some(e.offer.action),
+            acts: !plays && e.offer.click != EpisodeClick::Nothing,
+        }
+    }
+
+    /// The picture of an episode: a frame of its file, the still, or the anime's own. `wash`: the
+    /// blurred copy for behind the page.
+    fn np_image(
+        &self,
+        show: &Show,
+        e: &Episode,
+        wash: bool,
+        cx: &mut Context<Self>,
+    ) -> Option<gpui::ImageSource> {
+        let unseen = !e.current && e.n > show.progress;
+        let look = &self.state.read(cx).settings.appearance;
+        let still = EpisodeImage {
+            id: show.id,
+            n: e.n,
+            still_url: show
+                .meta(e.n)
+                .and_then(|m| m.image.as_deref())
+                .filter(|u| !u.is_empty()),
+            has_file: e.file,
+            blur: wash || (look.blur_unwatched_stills && unseen),
+            large: true,
+        };
+        episode_image(&self.state, still, cx)
+            .or_else(|| anime_image(&self.state, show.anime.as_ref()?, wash, cx))
+    }
+
+    // ---- a file that was not recognized (NP-12) --------------------------------------------
+
+    fn np_candidates(
+        &mut self,
+        theme: &Theme,
+        p: &Playing,
+        stage: &Stage,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Column {
+        if !matches!(&self.candidates, Some((of, _)) if *of == p.media) {
+            let found = self
+                .state
+                .update(cx, |s, _| s.unrecognized_candidates(CANDIDATES));
+            let found = found.into_iter().map(|(id, title, _)| (id, title));
+            self.candidates = Some((p.media.clone(), found.collect()));
+            self.centre.forget();
+        }
+        let found = self
+            .candidates
+            .as_ref()
+            .map_or_else(Vec::new, |c| c.1.clone());
+        self.want_anime(found.iter().map(|c| c.0), cx);
+        // Without any, one plain card.
+        let range = (0, found.len().saturating_sub(1) as u32);
+        self.move_strip(AnimeId(0), range, 0, stage, false, window, cx);
+        let image = |this: &Self, n: usize, blur, cx: &mut Context<Self>| {
+            let anime = this.state.read(cx).anime(found.get(n)?.0).cloned()?;
+            anime_image(&this.state, &anime, blur, cx)
+        };
+        let mid = self.strip.day().max(0) as usize;
+        if !self.strip.is_rushing() {
+            self.wash.show(image(self, mid, true, cx));
+        }
+        const ASK: &str = "Which anime is this?";
+        let name = np_name(ASK, stage, window).child(ASK);
+        Column {
+            head: np_head(theme, name, 0, None, Some(p.name.clone().into()), cx),
+            cards: self.np_cards(theme, stage, range, window, cx, |this, n, cx| Face {
+                tag: found
+                    .get(n as usize)
+                    .map_or_else(Default::default, |c| c.1.clone()),
+                mark: None,
+                art: image(this, n as usize, false, cx)
+                    .map_or(EpisodeArt::Empty, EpisodeArt::Still),
+                missing: false,
+                ring: None,
+                acts: false,
+            }),
+            bar: Bar::of(true, p.position, None, None),
+            mark: None,
+            list: Some(self.np_choose(theme, found.get(mid).map(|c| c.0), cx)),
+            buttons: self.np_buttons(theme, p, None, cx),
+        }
+    }
+
+    // ---- the carousel ----------------------------------------------------------------------
+
+    fn np_cards(
+        &self,
+        theme: &Theme,
+        stage: &Stage,
+        (first, last): (u32, u32),
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        face: impl Fn(&Self, u32, &mut Context<Self>) -> Face,
+    ) -> AnyElement {
+        let (at, reach) = (self.strip.at(), stage.reach());
+        let mut near: Vec<(u32, f32)> = (first..=last)
+            .map(|n| (n, n as f32 - at))
+            .filter(|(_, d)| d.abs() < reach)
+            .collect();
+        // The one in the middle is drawn last: its shadow falls on the others.
+        near.sort_by(|a, b| b.1.abs().total_cmp(&a.1.abs()));
+        let cards: Vec<AnyElement> = near
+            .into_iter()
+            .map(|(n, d)| {
+                let face = face(self, n, cx);
+                self.np_card(theme, face, n, stage.place(d), window, cx)
+            })
+            .collect();
+        let cards = div()
+            .id("np-cards")
+            .absolute()
+            .inset_0()
+            .on_mouse_down(MouseButton::Left, cx.listener(Self::on_press))
+            .on_scroll_wheel(cx.listener(Self::on_wheel))
+            .children(cards)
+            .child(self.strip_pointer(cx))
+            // Over the cards while dragging: they neither light up nor take the click.
+            .when(self.strip.is_dragging(), |el| {
+                el.child(
+                    div()
+                        .absolute()
+                        .inset_0()
+                        .occlude()
+                        .cursor(CursorStyle::ClosedHand),
+                )
+            });
+        sides_faded(stage.fade(), cards).into_any_element()
+    }
+
+    fn np_card(
+        &self,
+        theme: &Theme,
+        face: Face,
+        n: u32,
+        at: Place,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let mid = self.strip.day() == n as i32;
+        let ring = face.ring.filter(|_| at.near > 0.0).and_then(|action| {
+            let id = ("np-ring", n as usize);
+            let ring = action_ring(theme, id, action, CAROUSEL_RING, 0.0)?;
+            Some(ring.bg(grey(0).opacity(0.6)).opacity(at.near))
+        });
+        // The releases of an episode without a file open under its card.
+        let anchor = (mid && face.missing).then(|| {
+            let id = self.mapping.as_ref().map(|(id, _)| *id);
+            let anime = id.and_then(|id| self.state.read(cx).anime(id));
+            let (of, slot) = (anime.map(|a| episode_ref(a, n)), self.anchor.clone());
+            canvas(
+                move |at, _, _| {
+                    slot.replace(of.map(|of| (of, at)));
+                },
+                |_, _, _, _| {},
+            )
+            .absolute()
+            .inset_0()
+        });
+        let model = CarouselCardModel {
+            tag: face.tag,
+            mark: face.mark,
+            art: face.art,
+            width: at.w,
+            scale: at.scale,
+            near: at.near,
+            missing: face.missing,
+            tag_right: at.number_right,
+            tag_opacity: at.number_opacity,
+        };
+        let card = carousel_card(theme, &model, ring);
+        let card = if mid && face.acts {
+            focus::control(card, theme)
+        } else {
+            card
+        };
+        // On whole device pixels, so the lines and the text of a card move as one.
+        let scale = window.scale_factor();
+        let snap = |v: f32| px((v * scale).round() / scale);
+        card.id(("np-ep", n as usize))
+            .absolute()
+            .left(snap(at.x))
+            .top(snap(at.y))
+            .opacity(at.opacity)
+            .children(anchor)
+            .when(!mid, |el| el.hover(|s| s.opacity(HOVER_OPACITY)))
+            .when(!mid || face.acts, |el| {
+                el.cursor_pointer()
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        if this.strip.day() == n as i32 {
+                            this.act(n, cx);
+                        } else {
+                            this.look_at(n, cx);
+                        }
+                    }))
+            })
+            .into_any_element()
+    }
+
+    /// Stores where its parent is and draws the page again when it changed.
+    fn measured(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
+        let (page_at, page) = (self.page.clone(), cx.entity().entity_id());
+        canvas(
+            move |at, _, cx| {
+                if page_at.replace(at) != at {
+                    cx.defer(move |cx| cx.notify(page));
+                }
+            },
+            |_, _, _, _| {},
+        )
+        .absolute()
+        .inset_0()
+    }
+
+    /// Bring the carousel to the card it belongs on when that changed, and move it on. `counts`:
+    /// the countdown runs.
+    #[allow(clippy::too_many_arguments)]
+    fn move_strip(
+        &mut self,
+        id: AnimeId,
+        (first, last): (u32, u32),
+        to: u32,
+        stage: &Stage,
+        counts: bool,
+        window: &mut Window,
+        cx: &App,
+    ) {
+        let now = Instant::now();
+        self.strip
+            .set_range(stage.step(), first as i32, last as i32);
+        match self.centre.follow(id, to) {
+            Go::Stay => {}
+            Go::Jump => self.strip.jump(to as i32),
+            Go::Glide => {
+                self.settle_at = None;
+                self.strip.glide(to as i32, now);
+            }
+        }
+        if self.settle_at.is_some_and(|t| now >= t) {
+            self.settle_at = None;
+            self.strip.settle(now);
+        }
+        let reduced = cx.reduce_motion();
+        let moves = self.strip.tick(now, reduced);
+        // With reduced motion the countdown moves on each second.
+        if moves || self.settle_at.is_some() || (counts && !reduced) {
+            window.request_animation_frame();
+        }
+    }
+
+    /// The user looks around: nothing starts by itself any more.
+    fn browse(&mut self, cx: &mut Context<Self>) {
+        self.settle_at = None;
+        self.state.update(cx, |s, cx| s.stop_countdown(cx));
+        cx.notify();
+    }
+
+    fn look_at(&mut self, n: u32, cx: &mut Context<Self>) {
+        self.browse(cx);
+        self.strip.glide(n as i32, Instant::now());
+    }
+
+    /// Play the episode in the middle, or do what else there is to do with it.
+    fn act(&mut self, n: u32, cx: &mut Context<Self>) {
+        let p = self.playing(cx);
+        let Some(r) = p.recognized.clone() else {
+            return;
+        };
+        let show = self.show(&p, &r, cx);
+        let (id, e) = (show.id, self.episode(&show, &p, n, cx));
+        match e.offer.click {
+            EpisodeClick::Play => self.state.update(cx, |s, cx| s.play_episode(id, n, cx)),
+            EpisodeClick::Pick => {
+                if let Some((of, at)) = self.visible_episode_anchor(id, n) {
+                    cx.emit(NowPlayingEvent::Releases(of, at));
+                }
+            }
+            EpisodeClick::Download => self
+                .state
+                .update(cx, |s, cx| s.click_download(id, n, None, cx)),
+            EpisodeClick::Nothing => {}
+        }
+        cx.notify();
+    }
+
+    /// Left and Right move the carousel by an episode.
+    pub(crate) fn key(&mut self, step: Step, cx: &mut Context<Self>) {
+        let by = match step {
+            Step::Left => -1,
+            Step::Right => 1,
+            Step::Up | Step::Down => return,
+        };
+        self.browse(cx);
+        self.strip.key(by, Instant::now());
+    }
+
+    fn on_press(&mut self, ev: &MouseDownEvent, _: &mut Window, cx: &mut Context<Self>) {
+        self.settle_at = None;
+        self.strip.press(at(ev.position), 0.0, Instant::now());
+        cx.notify();
+    }
+
+    fn on_move(&mut self, ev: &MouseMoveEvent, cx: &mut Context<Self>) {
+        if !self.strip.is_held() {
+            return;
+        }
+        if ev.pressed_button != Some(MouseButton::Left) {
+            // The button came up where the window did not see it.
+            self.on_release(cx);
+        } else if self.strip.drag(at(ev.position), Instant::now()) {
+            self.browse(cx);
+        }
+    }
+
+    /// True when the click must not reach a card.
+    fn on_release(&mut self, cx: &mut Context<Self>) -> bool {
+        if !self.strip.is_held() {
+            return false;
+        }
+        cx.notify();
+        self.strip
+            .release_to_day(Instant::now(), cx.reduce_motion())
+    }
+
+    /// A wheel goes one episode per notch, a touchpad moves the carousel with the fingers.
+    fn on_wheel(&mut self, ev: &ScrollWheelEvent, _: &mut Window, cx: &mut Context<Self>) {
+        cx.stop_propagation();
+        let longest = |x: f32, y: f32| if x.abs() > y.abs() { -x } else { -y };
+        let now = Instant::now();
+        let (by, notch) = match ev.delta {
+            ScrollDelta::Lines(l) => (longest(l.x, l.y), true),
+            ScrollDelta::Pixels(d) => {
+                let by = longest(f32::from(d.x), f32::from(d.y));
+                (by, by.abs() >= NOTCH)
+            }
+        };
+        if by == 0.0 {
+            return;
+        }
+        if !notch {
+            self.browse(cx);
+            self.strip.wheel(by, false, now);
+            self.settle_at = Some(now + PAN_IDLE);
+        } else if self
+            .notch
+            .is_none_or(|t| now.duration_since(t) >= NOTCH_PAUSE)
+        {
+            self.notch = Some(now);
+            self.browse(cx);
+            self.strip.step_days(by.signum() as i32, now);
+        }
+    }
+
+    /// Follows the pointer anywhere in the window while the button is down.
+    fn strip_pointer(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let page = cx.weak_entity();
+        canvas(
+            |_, _, _| {},
+            move |_, _, window, _| {
+                let moved = page.clone();
+                window.on_mouse_event(move |ev: &MouseMoveEvent, phase, _, cx| {
+                    if phase == DispatchPhase::Capture {
+                        let _ = moved.update(cx, |this, cx| this.on_move(ev, cx));
+                    }
+                });
+                // Bubbling reaches this before the cards, which were drawn earlier.
+                window.on_mouse_event(move |ev: &MouseUpEvent, phase, _, cx| {
+                    if phase == DispatchPhase::Bubble
+                        && ev.button == MouseButton::Left
+                        && page
+                            .update(cx, |this, cx| this.on_release(cx))
+                            .unwrap_or(false)
+                    {
+                        cx.stop_propagation();
+                    }
+                });
+            },
+        )
+        .absolute()
+        .inset_0()
     }
 
     /// Episode titles (AniZip): from the cache, fetched when stale and online.
@@ -820,369 +1048,137 @@ impl NowPlayingPage {
     }
 }
 
-/// The blurred cover at the top of the page, fading to transparent over a frosted page (#137)
-/// or the glow (UI-27).
-fn cover_wash(theme: &Theme, wash: Option<ImageSource>) -> impl gpui::IntoElement {
-    // Opaque scrim for legibility; `faded_out` lets a translucent page or the glow show through.
-    let bg = theme.bg;
-    faded_out(
-        div()
-            .absolute()
-            .top_0()
-            .left_0()
-            .w_full()
-            .h(px(WASH_H))
-            .overflow_hidden()
-            .when_some(wash, |el, source| {
-                el.child(
-                    img(source)
-                        .absolute()
-                        .size_full()
-                        .object_fit(ObjectFit::Cover)
-                        .opacity(0.6),
-                )
-            })
-            .child(div().absolute().size_full().bg(linear_gradient(
-                180.0,
-                linear_color_stop(bg.opacity(0.2), 0.0),
-                linear_color_stop(bg, 1.0),
-            ))),
-    )
+/// Why episode `e` cannot play, unless the bar tells how its download is getting on.
+fn missing_text(e: &Episode, live: bool) -> Option<SharedString> {
+    if e.away && !e.file {
+        return Some("Drive offline".into());
+    }
+    match e.offer.download.as_ref().filter(|d| is_shown(d)) {
+        Some(d) if live => Some(download_text(d).into()),
+        Some(_) => None,
+        None if matches!(e.aired, Airing::Upcoming { .. }) => {
+            Some(episode_caption(e.aired, None).into())
+        }
+        None => Some("Not in library".into()),
+    }
 }
 
-/// Blurred cover fading into the page, with the poster, the identity column and the panel
-/// on top. The panel wraps under the title in narrow windows.
-fn hero_frame(
-    theme: &Theme,
-    wash: Option<ImageSource>,
-    poster: AnyElement,
-    ident: Div,
-    panel: Div,
-) -> Div {
-    div()
-        .relative()
-        .flex()
-        .flex_col()
-        .child(cover_wash(theme, wash))
-        .child(
-            div()
-                .relative()
-                .px(px(PAGE_PAD))
-                .pt(px(80.0))
-                .flex()
-                .flex_row()
-                .flex_wrap()
-                .items_end()
-                .gap(px(36.0))
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w(px(420.0))
-                        .flex()
-                        .flex_row()
-                        .items_end()
-                        .gap(px(36.0))
-                        .child(poster)
-                        .child(ident),
-                )
-                .child(panel),
-        )
+/// Title of episode `n`: AniZip's, else the one in the name of the file that plays.
+fn np_title(p: &Playing, show: &Show, n: u32) -> Option<SharedString> {
+    if let Some(title) = show.meta(n).and_then(|m| m.best_title()) {
+        return Some(title.to_owned().into());
+    }
+    if !p.is_current(n) {
+        return None;
+    }
+    let named = seiton_matching::ParsedData::parse(&p.name).episode_title;
+    match named.is_empty() {
+        false => Some(named.into()),
+        true => (n == 0).then(|| p.name.clone().into()),
+    }
 }
 
-fn ident_column() -> Div {
-    div()
-        .flex_1()
-        .min_w(px(220.0))
-        .flex()
-        .flex_col()
-        .gap(px(14.0))
-}
-
-/// "Playing in mpv" with a live dot; grey while a countdown is paused (the only time the
-/// session knows mpv is paused) and once mpv closed the file.
-fn live_line(theme: &Theme, open: bool, paused: bool) -> Div {
-    let (dot, label) = if !open {
-        (theme.text_faint, "Closed in mpv")
-    } else if paused {
-        (theme.text_faint, "Paused in mpv")
+/// The box of the heading: large enough letters to stand above everything, on two lines of the
+/// same length before they get smaller.
+fn np_name(name: &str, stage: &Stage, window: &Window) -> gpui::Stateful<Div> {
+    let (large, small) = if stage.wide {
+        (layout::TEXT_DISPLAY, layout::TEXT_PAGE_TITLE)
     } else {
-        (theme.accent, "Playing in mpv")
+        (layout::TEXT_PAGE_TITLE, layout::TEXT_SECTION)
     };
-    div()
-        .flex()
-        .flex_row()
-        .items_center()
-        .gap(px(6.0))
-        .text_size(ui_size(layout::TEXT_SMALL))
-        .font_weight(gpui::FontWeight::MEDIUM)
-        .child(div().size(px(7.0)).rounded_full().bg(dot))
-        .child(label)
-}
-
-/// "Episode 12 / 28" and the episode title when known.
-fn episode_line(theme: &Theme, n: u32, total: &str, title: Option<SharedString>) -> Div {
-    div()
-        .flex()
-        .flex_row()
-        .flex_wrap()
-        .items_baseline()
-        .gap(px(12.0))
-        .child(
-            div()
-                .flex()
-                .flex_row()
-                .items_baseline()
-                .gap(px(4.0))
-                .child(
-                    div()
-                        .text_size(ui_size(layout::TEXT_TITLE + 2.0))
-                        .font_weight(gpui::FontWeight::SEMIBOLD)
-                        .child(format!("Episode {n}")),
-                )
-                .child(
-                    div()
-                        .text_size(ui_size(layout::TEXT_BODY))
-                        .text_color(theme.text_faint)
-                        .child(format!("/ {total}")),
-                ),
-        )
-        .when_some(title, |el, t| {
-            el.child(
-                div()
-                    .text_size(ui_size(layout::TEXT_BODY))
-                    .text_color(theme.text_muted)
-                    .child(t),
-            )
-        })
-}
-
-/// Playback bar with the time; `marker` marks the percent where the list updates (NP-09).
-fn playback(theme: &Theme, t: f64, d: f64, marker: Option<u8>) -> Div {
-    let ratio = if d > 0.0 {
-        (t / d).clamp(0.0, 1.0) as f32
-    } else {
-        0.0
+    let room = stage.w - 2.0 * layout::SPACE_2XL;
+    let mut font = window.text_style().font();
+    font.weight = FontWeight::SEMIBOLD;
+    let width = |size: f32| {
+        let (font, size) = (font.clone(), ui_size(size).to_pixels(window.rem_size()));
+        move |text: &str| {
+            let run = TextRun {
+                len: text.len(),
+                font: font.clone(),
+                ..Default::default()
+            };
+            let text = SharedString::from(text.replace('\n', " "));
+            let line = window.text_system().shape_line(text, size, &[run], None);
+            // gpui wraps by the width of each character, without kerning: a little more.
+            f32::from(line.width) * 1.03
+        }
     };
+    let fits = [large, small].into_iter().find_map(|size| {
+        let width = width(size);
+        let all = width(name);
+        let w = if all <= room {
+            all
+        } else {
+            two_lines(name, width)
+        };
+        (w <= room).then_some((size, w))
+    });
+    let (size, w) = fits.unwrap_or((small, room));
     div()
-        .max_w(px(620.0))
-        .flex()
-        .flex_col()
-        .gap(px(6.0))
-        .child(
-            div()
-                .relative()
-                .h(px(6.0))
-                .rounded_full()
-                .bg(ink(0.10))
-                .child(
-                    div()
-                        .h_full()
-                        .w(gpui::relative(ratio))
-                        .rounded_full()
-                        .bg(theme.solid),
-                )
-                .when_some(marker, |el, percent| {
-                    el.child(
-                        div()
-                            .absolute()
-                            .top(px(-5.0))
-                            .left(gpui::relative(percent.min(100) as f32 / 100.0))
-                            .w(px(2.0))
-                            .h(px(16.0))
-                            .rounded(px(1.0))
-                            .bg(theme.accent),
-                    )
-                }),
-        )
-        .child(
-            div()
-                .text_size(ui_size(layout::TEXT_SMALL))
-                .text_color(theme.text_faint)
-                .font_features(seiton_ui::typography::tabular())
-                .child(format!("{} / {}", clock(t), clock(d))),
-        )
+        .id("np-page-title")
+        .max_w(px(w.ceil()))
+        .text_size(ui_size(size))
+        .line_height(ui_size(size * 1.2))
+        .font_weight(FontWeight::SEMIBOLD)
+        .text_center()
+        .line_clamp(2)
+        .text_ellipsis()
 }
 
-/// The card on the right of the hero.
-fn panel_frame(theme: &Theme) -> Div {
-    div()
-        .flex_none()
-        .w(px(PANEL_W))
-        .flex()
-        .flex_col()
-        .gap(px(16.0))
-        .p(px(20.0))
-        .rounded(px(layout::CARD_RADIUS))
-        .border_1()
-        .border_color(theme.border)
-        .bg(theme.surface_card)
-        .shadow_lg()
-}
-
-fn panel_head(theme: &Theme, title: &str, right: Option<Div>) -> Div {
-    div()
-        .flex()
-        .flex_row()
-        .items_center()
-        .justify_between()
-        .gap(px(8.0))
-        .child(section_title(theme, title))
-        .children(right)
-}
-
-/// "11 → 12 of 28", plus the new status when the episode changes it.
-fn change_line(
+/// The name, and the line about card `n` in the middle.
+fn np_head(
     theme: &Theme,
-    from: Option<u32>,
-    to: u32,
-    total: &str,
-    new_status: Option<&str>,
-) -> Div {
-    let from = from.map_or("-".to_string(), |f| f.to_string());
-    div()
-        .flex()
-        .flex_row()
-        .flex_wrap()
-        .items_baseline()
-        .gap(px(8.0))
-        .child(
-            div()
-                .text_size(ui_size(layout::TEXT_TITLE))
-                .text_color(theme.text_faint)
-                .child(format!("{from} →")),
-        )
-        .child(
-            div()
-                .text_size(ui_size(layout::TEXT_PAGE_TITLE + 2.0))
-                .font_weight(gpui::FontWeight::SEMIBOLD)
-                .child(to.to_string()),
-        )
-        .child(
-            div()
-                .text_size(ui_size(layout::TEXT_BODY))
-                .text_color(theme.text_faint)
-                .child(format!("of {total}")),
-        )
-        .when_some(new_status, |el, status| {
-            el.child(
-                div()
-                    .text_size(ui_size(layout::TEXT_BODY))
-                    .text_color(theme.accent)
-                    .child(status.to_string()),
-            )
-        })
-}
-
-/// An icon and a short line: when the update happens, or what happened.
-fn when_line(theme: &Theme, glyph: Icon, text: String) -> Div {
-    div()
+    name: gpui::Stateful<Div>,
+    n: u32,
+    lead: Option<String>,
+    title: Option<SharedString>,
+    cx: &App,
+) -> AnyElement {
+    let line = div()
+        .w_full()
+        .max_w(px(COLUMN_W))
+        .h(ui_size(layout::SPACE_XL))
         .flex()
         .flex_row()
         .items_center()
-        .gap(px(8.0))
-        .text_size(ui_size(layout::TEXT_BODY))
-        .font_weight(gpui::FontWeight::MEDIUM)
-        .child(icon(glyph).size(px(14.0)).text_color(theme.text_faint))
-        .child(text)
-}
-
-/// A question the user answers with the buttons below it (accent, not warning).
-fn ask_box(theme: &Theme, title: String, detail: Option<String>) -> Div {
-    div()
-        .flex()
-        .flex_col()
-        .gap(px(4.0))
-        .p(px(12.0))
-        .rounded(px(layout::PANEL_RADIUS))
-        .bg(theme.accent_wash)
-        .border_1()
-        .border_color(theme.accent.opacity(0.4))
-        .child(
+        .justify_center()
+        .gap(px(layout::SPACE_SM_MD))
+        .text_size(ui_size(layout::TEXT_SECTION))
+        .children(lead.map(|lead| {
             div()
-                .text_size(ui_size(layout::TEXT_BODY))
-                .font_weight(gpui::FontWeight::MEDIUM)
-                .child(title),
-        )
-        .children(detail.map(|d| {
-            div()
-                .text_size(ui_size(layout::TEXT_SMALL))
-                .text_color(theme.text_muted)
-                .child(d)
+                .flex_none()
+                .font_weight(FontWeight::SEMIBOLD)
+                .child(lead)
         }))
-}
-
-fn quiet(theme: &Theme, text: impl Into<SharedString>) -> Div {
-    div()
-        .text_size(ui_size(layout::TEXT_SMALL))
-        .text_color(theme.text_muted)
-        .child(text.into())
-}
-
-fn button_row() -> Div {
-    div().flex().flex_row().items_center().gap(px(6.0))
-}
-
-/// Ghost button with bright text, for secondary actions.
-fn outline(theme: &Theme, label: impl Into<SharedString>) -> Div {
-    btn_ghost(theme, label).text_color(theme.text)
-}
-
-/// Whether the update reached AniList. Pending is a quiet grey "waiting": offline is normal.
-fn sync_chip(theme: &Theme, queued: Option<&QueueItem>) -> Div {
-    let (glyph, text, color) = match queued {
-        None => (Icon::Check, "Synced", theme.text_faint),
-        Some(q) if q.in_flight => (Icon::Sync, "Sending\u{2026}", theme.text_muted),
-        Some(_) => (Icon::Cloud, "Waiting to sync", theme.text_muted),
+        .children(title.map(|title| {
+            div()
+                .min_w_0()
+                .truncate()
+                .text_color(title_color(theme))
+                .child(cut_text(title))
+        }));
+    let line = if cx.reduce_motion() {
+        line.into_any_element()
+    } else {
+        fade_quick(("np-line", n as usize), line).into_any_element()
     };
     div()
+        .w_full()
+        .px(px(layout::SPACE_2XL))
         .flex()
-        .flex_row()
+        .flex_col()
         .items_center()
-        .gap(px(5.0))
-        .text_size(ui_size(layout::TEXT_SMALL))
-        .text_color(color)
-        .child(icon(glyph).size(px(12.0)).text_color(color))
-        .child(text)
+        .gap(px(layout::SPACE_SM))
+        .child(name)
+        .child(line)
+        .into_any_element()
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
+/// Muted, but readable on the picture behind the page.
+fn title_color(theme: &Theme) -> Hsla {
+    mix(theme.text_muted, theme.text, 0.5)
+}
 
-    #[test]
-    fn phases_read_plainly() {
-        assert_eq!(
-            phase_text(Phase::Watching { percent: 85 }),
-            "Updates at 85% watched"
-        );
-        assert!(phase_text(Phase::Confirming { due: true }).contains("Skips ahead"));
-        assert!(phase_text(Phase::Denied(DenyReason::OutsideLibrary)).contains("library"));
-    }
-
-    #[test]
-    fn clocks() {
-        assert_eq!(clock(754.9), "12:34");
-        assert_eq!(clock(5.0), "0:05");
-        assert_eq!(clock(3725.0), "1:02:05");
-        assert_eq!(clock(-3.0), "0:00");
-    }
-
-    #[test]
-    fn skipped_episodes() {
-        assert_eq!(skipped_text(11, 12), None);
-        assert_eq!(skipped_text(11, 11), None);
-        assert_eq!(skipped_text(0, 0), None);
-        assert_eq!(
-            skipped_text(11, 13).as_deref(),
-            Some("Also marks episode 12 watched.")
-        );
-        assert_eq!(
-            skipped_text(11, 14).as_deref(),
-            Some("Also marks episodes 12 and 13 watched.")
-        );
-        assert_eq!(
-            skipped_text(11, 17).as_deref(),
-            Some("Also marks episodes 12\u{2013}16 watched.")
-        );
-    }
+fn at(p: Point<Pixels>) -> (f32, f32) {
+    (f32::from(p.x), f32::from(p.y))
 }

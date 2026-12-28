@@ -99,12 +99,22 @@ impl IntoElement for Frosted {
 /// background glow of UI-27) instead of ending on an opaque fill.
 pub fn faded_out(child: impl IntoElement) -> FadedOut {
     FadedOut {
+        sides: None,
         child: child.into_any_element(),
     }
 }
 
-/// See [`faded_out`].
+/// Fade a child to transparent over `band` px at its left and right edge.
+pub fn sides_faded(band: f32, child: impl IntoElement) -> FadedOut {
+    FadedOut {
+        sides: Some(band),
+        ..faded_out(child)
+    }
+}
+
+/// See [`faded_out`] and [`sides_faded`].
 pub struct FadedOut {
+    sides: Option<f32>,
     child: AnyElement,
 }
 
@@ -154,13 +164,13 @@ impl Element for FadedOut {
     ) {
         let fade = Some(EdgeFade {
             bounds,
-            band: bounds.size.height,
+            band: self.sides.map_or(bounds.size.height, px),
             band_top: None,
             band_bottom: None,
             top: false,
-            bottom: true,
-            left: false,
-            right: false,
+            bottom: self.sides.is_none(),
+            left: self.sides.is_some(),
+            right: self.sides.is_some(),
         });
         window.with_edge_fade(fade, |window| self.child.paint(window, cx));
     }

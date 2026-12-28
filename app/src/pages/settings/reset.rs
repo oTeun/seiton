@@ -67,7 +67,8 @@ pub(crate) fn reset_torrents(t: &mut TorrentSettings) {
         automatic: automatic_defaults(&t.automatic),
         filter: t.filter.clone(),
         ..Default::default()
-    };
+    }
+    .validated();
 }
 
 #[cfg(test)]
@@ -137,7 +138,7 @@ mod tests {
         t.automatic.rules_migrated = true;
         t.automatic.filters_migrated = true;
         t.filter.filters_initialized = true;
-        t.discovery.search_source_id = "animetosho".into();
+        t.discovery.search_source_id = "nyaa".into();
         t.clients.qbittorrent.port = 1;
         t.download.client = seiton_torrent::ClientKind::Transmission;
         t.download.fallback_folder = "/x".into();
@@ -145,8 +146,11 @@ mod tests {
         assert!(t.automatic.migrated && t.automatic.rules_migrated && t.filter.filters_initialized);
         assert!(t.automatic.filters_migrated && !t.automatic.hidden_statuses.is_empty());
         assert!(t.automatic.wishes.quality.is_empty());
+        assert_eq!(t.discovery.search_source_id, "animetosho");
         t.automatic = Default::default();
         t.filter = Default::default();
-        assert_eq!(t, TorrentSettings::default());
+        let mut expected = TorrentSettings::default().validated();
+        expected.automatic = Default::default();
+        assert_eq!(t, expected);
     }
 }

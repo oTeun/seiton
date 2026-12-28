@@ -5,8 +5,12 @@ use crate::magnet::{build_magnet, extract_info_hash, normalize_hash};
 use crate::model::{
     FeedSource, RawFeed, RawItem, RssCategory, RssEnclosure, RssGuid, SourceKind, TorrentItem,
 };
-use crate::util::{between, decode_entities, is_safe_link, parse_rfc822, parse_size, sha1_hex};
+use crate::util::{
+    between, decode_entities, format_rfc3339, is_safe_link, parse_rfc822, parse_size, sha1_hex,
+    url_encode,
+};
 use crate::xml;
+use serde_json::Value;
 use std::collections::HashSet;
 
 /// Maximum items kept from one feed.
@@ -20,11 +24,17 @@ pub enum FeedError {
     NotRss,
     #[error("Did not return a valid RSS feed")]
     HtmlResponse,
+    #[error("Invalid JSON results")]
+    NotJson,
 }
 
 /// The RSS 2.0 feed of animetosho.net, which took over from animetosho.org: that one stopped
 /// getting releases in May 2026 and later answered `403 Feed disabled` (#453).
 pub const ANIMETOSHO_FEED: &str = "https://feed.animetosho.net/rss2";
+
+/// The same as JSON. It also says how many seed a torrent and where its `.torrent` is, which the
+/// RSS does not.
+pub const ANIMETOSHO_JSON: &str = "https://feed.animetosho.net/json";
 
 /// NekoBT's Torznab feed: the newest releases, or a search with `&q=`. 100 items is the most
 /// it returns (`t=caps`).
@@ -68,9 +78,8 @@ pub fn builtin_sources() -> Vec<FeedSource> {
             "animetosho",
             "AnimeTosho",
             SourceKind::AnimeTosho,
-            // The enclosure is the magnet, so results have a hash.
-            &format!("{ANIMETOSHO_FEED}?magnet_only=1"),
-            Some(&format!("{ANIMETOSHO_FEED}?magnet_only=1&q=%title%")),
+            ANIMETOSHO_JSON,
+            Some(&format!("{ANIMETOSHO_JSON}?q=%title%")),
             2,
         ),
         s(
@@ -113,6 +122,23 @@ pub fn upgrade_feed_url(url: &str) -> String {
         }
     }
     url.to_string()
+}
+
+/// [`upgrade_feed_url`] for a source that ships with Seiton: AnimeTosho's was saved as RSS.
+pub fn upgrade_builtin_url(url: &str) -> String {
+    let url = upgrade_feed_url(url);
+    let Some(query) = url.strip_prefix(ANIMETOSHO_FEED) else {
+        return url;
+    };
+    let kept: Vec<&str> = query
+        .trim_start_matches('?')
+        .split('&')
+        .filter(|p| !p.is_empty() && !p.starts_with("magnet_only=") && !p.starts_with("only_tor="))
+        .collect();
+    if kept.is_empty() {
+        return ANIMETOSHO_JSON.into();
+    }
+    format!("{ANIMETOSHO_JSON}?{}", kept.join("&"))
 }
 
 /// Extra SubsPlease resolution presets for "Search on" (11.1).
@@ -458,6 +484,93 @@ pub fn item_key(t: &TorrentItem) -> String {
     sha1_hex(format!("{}\n{id}", t.source_id).as_bytes())
 }
 
+/// The items in what `url` answered: RSS, or AnimeTosho's JSON.
+pub fn parse_items(
+    body: &str,
+    source: &FeedSource,
+    url: &str,
+    trackers: &[String],
+) -> Result<Vec<TorrentItem>, FeedError> {
+    if url.starts_with(ANIMETOSHO_JSON) {
+        return parse_tosho_json(body, &source.id, trackers);
+    }
+    Ok(extract_all(&parse_rss(body)?, source, url, trackers))
+}
+
+/// A count or time, whichever way it is written; `None` for anything else.
+fn json_number(v: &Value) -> Option<u64> {
+    v.as_u64()
+        .or_else(|| v.as_f64().filter(|n| *n >= 0.0).map(|n| n as u64))
+        .or_else(|| v.as_str()?.trim().parse().ok())
+}
+
+/// How long a torrent is up before nobody seeding it means something: the first count is of a
+/// minute after, when hardly anyone knows it.
+const FIRST_SEEDERS_SECS: u64 = 3600;
+
+/// AnimeTosho's JSON: a list of releases. A field that is missing or odd is unknown, and what has
+/// no name or nothing to download is left out.
+fn parse_tosho_json(
+    body: &str,
+    source_id: &str,
+    trackers: &[String],
+) -> Result<Vec<TorrentItem>, FeedError> {
+    if looks_like_html(body) {
+        return Err(FeedError::HtmlResponse);
+    }
+    let list: Vec<Value> = serde_json::from_str(body).map_err(|_| FeedError::NotJson)?;
+    let mut seen = HashSet::new();
+    Ok(list
+        .iter()
+        .take(MAX_ITEMS)
+        .filter_map(|v| tosho_item(v, source_id, trackers))
+        .filter(|t| seen.insert(t.key.clone()))
+        .collect())
+}
+
+fn tosho_item(v: &Value, source_id: &str, trackers: &[String]) -> Option<TorrentItem> {
+    let text = |key: &str| {
+        let s = v[key].as_str().map(str::trim);
+        s.filter(|s| !s.is_empty()).map(str::to_string)
+    };
+    let number = |key: &str| json_number(&v[key]).filter(|n| *n > 0);
+    let title = text("title").or_else(|| text("torrent_name"))?;
+    let magnet = text("magnet_uri").filter(|m| m.starts_with("magnet:"));
+    let info_hash = text("info_hash")
+        .and_then(|h| normalize_hash(&h))
+        .or_else(|| magnet.as_deref().and_then(extract_info_hash));
+    // Without a name in it a client shows the hash until it has the metadata.
+    let magnet = match (magnet, &info_hash) {
+        (Some(m), _) if m.contains("&dn=") || m.contains("?dn=") => Some(m),
+        (Some(m), _) => Some(format!("{m}&dn={}", url_encode(&title))),
+        (None, hash) => hash.as_ref().map(|h| build_magnet(h, &title, trackers)),
+    };
+    let link = text("torrent_url")
+        .filter(|l| is_safe_link(l))
+        .or_else(|| magnet.clone())?;
+    let posted = number("timestamp");
+    let count = |key: &str| json_number(&v[key]).and_then(|n| u32::try_from(n).ok());
+    let counted =
+        number("tracker_updated").is_some_and(|at| at >= posted.unwrap_or(0) + FIRST_SEEDERS_SECS);
+    let mut t = TorrentItem {
+        source_id: source_id.to_string(),
+        title,
+        link,
+        info_link: text("link").filter(|l| is_safe_link(l) && !l.starts_with("magnet:")),
+        magnet,
+        info_hash,
+        size: number("total_size").unwrap_or(0),
+        // 0 says nobody has it any more, but not before anyone could.
+        seeders: count("seeders").filter(|n| *n > 0 || counted),
+        leechers: count("leechers").filter(|n| *n > 0 || counted),
+        pub_date: posted.and_then(|n| i64::try_from(n).ok()),
+        ..Default::default()
+    };
+    t.pub_date_raw = t.pub_date.map(format_rfc3339).unwrap_or_default();
+    t.key = item_key(&t);
+    Some(t)
+}
+
 /// Extract every item of a parsed feed; duplicates by key are dropped (first kept). The NekoBT
 /// preset keeps the English-translated releases, as the Nyaa one does with its category; a
 /// custom NekoBT feed keeps everything.
@@ -667,6 +780,80 @@ mod tests {
     }
 
     /// The `?t` feed links to the `.torrent`; the base32 guid gives hash and magnet.
+    /// Real answers, captured on 2026-12-28.
+    #[test]
+    fn live_animetosho_json() {
+        let source = src("animetosho");
+        let url = "https://feed.animetosho.net/json?q=x";
+        let parse = |body: &str| parse_items(body, &source, url, &[]);
+        let items = parse(include_str!("../tests/fixtures/live/animetosho.json")).unwrap();
+        assert_eq!(items.len(), 5);
+        // A minute old: nobody seeding says nothing yet, somebody getting it does.
+        let new = &items[0];
+        assert!(new.title.starts_with("Black Clover S02E13"));
+        assert_eq!((new.seeders, new.leechers), (None, Some(2)));
+        assert_eq!(new.pub_date, Some(1798457549));
+        let t = &items[1];
+        assert_eq!(t.key, "acb22a0649b8b9aaea3237f51012b2a3aa73b9ce");
+        assert_eq!(t.info_hash.as_ref(), Some(&t.key));
+        assert!(
+            t.link.starts_with("https://storage.animetosho.net/") && t.link.contains(".torrent")
+        );
+        assert_eq!(
+            t.info_link.as_deref(),
+            Some("https://animetosho.net/view/576431")
+        );
+        assert_eq!((t.seeders, t.leechers), (Some(31), Some(0)));
+        assert_eq!(t.size, 206419296);
+        // The magnet gets the name it does not have.
+        let magnet = t.magnet.as_deref().unwrap();
+        assert_eq!(extract_info_hash(magnet).as_ref(), Some(&t.key));
+        assert!(magnet.ends_with("&dn=%5BASW%5D%20Spy%20x%20Family%20-%2042%20%5B1080p%20HEVC%20x265%2010Bit%5D%5BAAC%5D"), "{magnet}");
+        // Counted years after it came out: nobody has it.
+        assert_eq!(items[3].seeders, Some(0));
+        // No `.torrent` on the site.
+        assert_eq!(Some(&items[4].link), items[4].magnet.as_ref());
+
+        assert_eq!(parse("[]").unwrap(), []);
+        assert_eq!(parse("<!DOCTYPE html><html>"), Err(FeedError::HtmlResponse));
+        for bad in ["", "{\"error\": \"x\"}", "<rss/>"] {
+            assert_eq!(parse(bad), Err(FeedError::NotJson), "{bad}");
+        }
+    }
+
+    /// One odd release does not take the list with it.
+    #[test]
+    fn odd_values_in_json_are_unknown() {
+        let body = format!(
+            r#"[null, 5, "x", {{}}, {{"title": null, "info_hash": "{H}"}}, {{"title": "nothing to get"}},
+            {{"title": "A", "info_hash": "{H}", "seeders": "7", "leechers": -1, "total_size": 12.0,
+              "timestamp": "soon", "torrent_url": "javascript:alert(1)", "link": 5}},
+            {{"title": "A again", "info_hash": "{H}"}},
+            {{"title": null, "torrent_name": "B", "torrent_url": "https://x/b.torrent",
+              "info_hash": "zz", "magnet_uri": null, "seeders": null, "tracker_updated": null}},
+            {{"title": "C", "torrent_url": "https://x/c.torrent", "seeders": 0, "timestamp": 1000000,
+              "tracker_updated": 999999}},
+            {{"title": "D", "torrent_url": "https://x/d.torrent", "seeders": 0,
+              "tracker_updated": 0}}]"#
+        );
+        let items = parse_items(&body, &src("s"), ANIMETOSHO_JSON, &[]).unwrap();
+        let of = |t: &TorrentItem| (t.title.clone(), t.seeders, t.leechers, t.size, t.pub_date);
+        assert_eq!(
+            items.iter().map(of).collect::<Vec<_>>(),
+            [
+                ("A".into(), Some(7), None, 12, None),
+                ("B".into(), None, None, 0, None),
+                ("C".into(), None, None, 0, Some(1000000)),
+                ("D".into(), None, None, 0, None),
+            ]
+        );
+        assert!(items[0].link.starts_with("magnet:") && items[0].info_link.is_none());
+        assert_eq!(
+            (items[1].link.as_str(), &items[1].magnet),
+            ("https://x/b.torrent", &None)
+        );
+    }
+
     #[test]
     fn live_subsplease() {
         let items = all(include_str!("../tests/fixtures/live/subsplease.xml"));
@@ -796,7 +983,7 @@ mod tests {
             ["nyaa", "nekobt", "animetosho", "subsplease", "tokyotosho"]
         );
         let at = p.iter().find(|s| s.id == "animetosho").unwrap();
-        assert!(at.latest_url.starts_with(ANIMETOSHO_FEED));
+        assert!(at.latest_url.starts_with(ANIMETOSHO_JSON));
         assert_eq!(
             crate::search::search_url(at.search_url.as_deref().unwrap(), "a b"),
             crate::search::animetosho_url("a b")
@@ -823,6 +1010,25 @@ mod tests {
             upgrade_feed_url("http://feed.animetosho.org/rss2"),
             "https://feed.animetosho.net/rss2"
         );
+        // The built-in source goes on as JSON, wherever it was saved.
+        for (saved, now) in [
+            (
+                "https://feed.animetosho.org/rss2?only_tor=1",
+                ANIMETOSHO_JSON,
+            ),
+            (
+                "https://feed.animetosho.net/rss2?magnet_only=1",
+                ANIMETOSHO_JSON,
+            ),
+            (
+                "https://feed.animetosho.net/rss2?magnet_only=1&q=%title%",
+                "https://feed.animetosho.net/json?q=%title%",
+            ),
+            (ANIMETOSHO_JSON, ANIMETOSHO_JSON),
+            ("https://nyaa.si/?page=rss", "https://nyaa.si/?page=rss"),
+        ] {
+            assert_eq!(upgrade_builtin_url(saved), now);
+        }
         let nyaa = "https://nyaa.si/?page=rss&c=1_2&f=0";
         assert_eq!(upgrade_feed_url(nyaa), nyaa);
     }

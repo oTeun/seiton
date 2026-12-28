@@ -21,6 +21,38 @@ const OBSERVED: [(u64, &str); 6] = [
 /// Request id of the first [`Load`] of a connection.
 const FIRST_LOAD: u64 = 100;
 
+/// Commands sent to the connected mpv over JSON IPC.
+#[derive(Debug)]
+pub enum PlayerCommand {
+    /// Open a file (with reply on [`Load::done`]); connects at once if disconnected.
+    Load(Load),
+    /// Set `pause` directly (never toggle, so a late message cannot flip the state).
+    Pause(bool),
+    /// Seek to an absolute time in seconds.
+    Seek(f64),
+}
+
+/// JSON line to set mpv's `pause` property directly.
+fn pause_command(paused: bool) -> String {
+    format!(
+        "{}\n",
+        json!({ "command": ["set_property", "pause", paused] })
+    )
+}
+
+/// JSON line for an exact absolute seek to `seconds` (clamped to `>= 0`). Returns `None` for
+/// non-finite values.
+fn seek_command(seconds: f64) -> Option<String> {
+    if !seconds.is_finite() {
+        return None;
+    }
+    let at = seconds.max(0.0);
+    Some(format!(
+        "{}\n",
+        json!({ "command": ["seek", at, "absolute+exact"] })
+    ))
+}
+
 /// Open a file in the connected mpv (#431). `done` hears whether mpv took it; it is dropped
 /// when no mpv is connected.
 #[derive(Debug)]
@@ -212,7 +244,7 @@ pub fn observe_commands() -> String {
 async fn serve<S: AsyncRead + AsyncWrite + Unpin>(
     stream: S,
     first: &mut Option<Load>,
-    loads: &async_channel::Receiver<Load>,
+    commands: &async_channel::Receiver<PlayerCommand>,
     events: &async_channel::Sender<PlayerEvent>,
 ) -> std::io::Result<()> {
     let (read, mut write) = tokio::io::split(stream);
@@ -225,20 +257,39 @@ async fn serve<S: AsyncRead + AsyncWrite + Unpin>(
     let mut waiting = Vec::new();
     let mut request = FIRST_LOAD;
     let result = loop {
-        let mut load = first.take();
+        let mut cmd = first.take().map(PlayerCommand::Load);
         let mut line = Ok(None);
-        if load.is_none() {
+        if cmd.is_none() {
             tokio::select! {
                 next = lines.next_line() => line = next,
-                Ok(next) = loads.recv() => load = Some(next),
+                Ok(next) = commands.recv() => cmd = Some(next),
             }
         }
-        if let Some(load) = load {
-            request += 1;
-            if let Err(e) = write.write_all(load.commands(request).as_bytes()).await {
+        if let Some(cmd) = cmd {
+            match cmd {
+                PlayerCommand::Load(load) => {
+                    request += 1;
+                    if let Err(e) = write.write_all(load.commands(request).as_bytes()).await {
+                        break Err(e);
+                    }
+                    waiting.push((request, load.done));
+                }
+                PlayerCommand::Pause(paused) => {
+                    if let Err(e) = write.write_all(pause_command(paused).as_bytes()).await {
+                        break Err(e);
+                    }
+                }
+                PlayerCommand::Seek(seconds) => {
+                    if let Some(raw) = seek_command(seconds)
+                        && let Err(e) = write.write_all(raw.as_bytes()).await
+                    {
+                        break Err(e);
+                    }
+                }
+            }
+            if let Err(e) = write.flush().await {
                 break Err(e);
             }
-            waiting.push((request, load.done));
             continue;
         }
         match line {
@@ -266,22 +317,33 @@ async fn serve<S: AsyncRead + AsyncWrite + Unpin>(
 async fn connect_and_serve(
     path: &str,
     first: &mut Option<Load>,
-    loads: &async_channel::Receiver<Load>,
+    commands: &async_channel::Receiver<PlayerCommand>,
     events: &async_channel::Sender<PlayerEvent>,
 ) -> std::io::Result<()> {
     let pipe = tokio::net::windows::named_pipe::ClientOptions::new().open(path)?;
-    serve(pipe, first, loads, events).await
+    serve(pipe, first, commands, events).await
 }
 
 #[cfg(unix)]
 async fn connect_and_serve(
     path: &str,
     first: &mut Option<Load>,
-    loads: &async_channel::Receiver<Load>,
+    commands: &async_channel::Receiver<PlayerCommand>,
     events: &async_channel::Sender<PlayerEvent>,
 ) -> std::io::Result<()> {
     let sock = tokio::net::UnixStream::connect(path).await?;
-    serve(sock, first, loads, events).await
+    serve(sock, first, commands, events).await
+}
+
+/// Drop queued pause/seek commands while no mpv is connected, keeping any [`Load`].
+fn drain_disconnected(commands: &async_channel::Receiver<PlayerCommand>, load: &mut Option<Load>) {
+    while load.is_none() {
+        match commands.try_recv() {
+            Ok(PlayerCommand::Load(l)) => *load = Some(l),
+            Ok(PlayerCommand::Pause(_) | PlayerCommand::Seek(_)) => {}
+            Err(_) => break,
+        }
+    }
 }
 
 /// Where and how often [`watch`] looks for mpv: the IPC name (SET-MPV-01) and the poll
@@ -300,11 +362,13 @@ pub struct WatchConfig {
 /// so editing the IPC name applies without a restart (#239). A connection that
 /// is already open stays on the mpv it found until that mpv closes.
 ///
-/// `loads` go to the connected mpv. Without one the next attempt is made at once (mpv may have just
-/// started); when that fails too the load is dropped, and the sender can start an mpv instead.
+/// `commands` go to the connected mpv. A [`PlayerCommand::Load`] without one triggers a connect
+/// attempt at once (mpv may have just started); when that fails too the load is dropped, and the
+/// sender can start an mpv instead. [`PlayerCommand::Pause`] and [`PlayerCommand::Seek`] without
+/// a connected mpv are dropped at once and never kept for the next connection.
 pub async fn watch(
     mut config: tokio::sync::watch::Receiver<WatchConfig>,
-    loads: async_channel::Receiver<Load>,
+    commands: async_channel::Receiver<PlayerCommand>,
     events: async_channel::Sender<PlayerEvent>,
 ) {
     let mut load = None;
@@ -312,12 +376,15 @@ pub async fn watch(
         if events.is_closed() {
             return;
         }
+        drain_disconnected(&commands, &mut load);
         let WatchConfig { name, poll } = config.borrow_and_update().clone();
-        match connect_and_serve(&ipc_path(&name), &mut load, &loads, &events).await {
+        match connect_and_serve(&ipc_path(&name), &mut load, &commands, &events).await {
             Ok(()) => {}
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
             Err(e) => tracing::debug!("mpv ipc: {e}"),
         }
+        // Not taken: no mpv is listening.
+        load = None;
         let wait = async {
             tokio::select! {
                 () = tokio::time::sleep(poll) => {}
@@ -329,11 +396,22 @@ pub async fn watch(
                 }
             }
         };
-        // Not taken: no mpv is listening.
-        load = None;
-        tokio::select! {
-            () = wait => {}
-            Ok(next) = loads.recv() => load = Some(next),
+        tokio::pin!(wait);
+        loop {
+            tokio::select! {
+                () = &mut wait => break,
+                next = commands.recv() => match next {
+                    Ok(PlayerCommand::Load(l)) => {
+                        load = Some(l);
+                        break;
+                    }
+                    Ok(PlayerCommand::Pause(_) | PlayerCommand::Seek(_)) => {}
+                    Err(_) => {
+                        (&mut wait).await;
+                        break;
+                    }
+                },
+            }
         }
     }
 }
@@ -463,7 +541,7 @@ mod tests {
             start: 61.25,
             done,
         };
-        load_tx.send(load).await.unwrap();
+        load_tx.send(PlayerCommand::Load(load)).await.unwrap();
 
         let (read, mut write) = tokio::io::split(mpv);
         let mut lines = BufReader::new(read).lines();
@@ -492,12 +570,153 @@ mod tests {
             start: 0.0,
             done,
         };
-        load_tx.send(load).await.unwrap();
+        load_tx.send(PlayerCommand::Load(load)).await.unwrap();
         while !lines.next_line().await.unwrap().unwrap().contains("03.mkv") {}
         drop((lines, write));
         assert!(taken.await.is_err());
         let _ = served.await.unwrap();
         assert_eq!(events.recv().await, Ok(PlayerEvent::Disconnected));
+    }
+
+    #[test]
+    fn command_json_for_load_pause_and_seek() {
+        let (done, _taken) = tokio::sync::oneshot::channel();
+        let load = Load {
+            path: "/Show - 04.mkv".into(),
+            start: 90.25,
+            done,
+        };
+        let load_lines: Vec<Value> = load
+            .commands(101)
+            .lines()
+            .map(|l| serde_json::from_str(l).unwrap())
+            .collect();
+        assert_eq!(load_lines.len(), 3);
+        assert_eq!(load_lines[0]["command"]["name"], "loadfile");
+        assert_eq!(load_lines[0]["command"]["url"], "/Show - 04.mkv");
+        assert_eq!(load_lines[0]["command"]["flags"], "replace");
+        assert_eq!(load_lines[0]["command"]["options"]["start"], "90.2");
+        assert_eq!(load_lines[0]["request_id"], 101);
+        assert_eq!(
+            load_lines[1]["command"],
+            json!(["set_property", "pause", false])
+        );
+        assert_eq!(
+            load_lines[2]["command"],
+            json!(["set_property", "window-minimized", false])
+        );
+
+        let pause_on: Value = serde_json::from_str(&pause_command(true)).unwrap();
+        assert_eq!(
+            pause_on,
+            json!({ "command": ["set_property", "pause", true] })
+        );
+        let pause_off: Value = serde_json::from_str(&pause_command(false)).unwrap();
+        assert_eq!(
+            pause_off,
+            json!({ "command": ["set_property", "pause", false] })
+        );
+
+        let seek: Value = serde_json::from_str(&seek_command(123.5).unwrap()).unwrap();
+        assert_eq!(
+            seek,
+            json!({ "command": ["seek", 123.5, "absolute+exact"] })
+        );
+        let clamped: Value = serde_json::from_str(&seek_command(-10.0).unwrap()).unwrap();
+        assert_eq!(
+            clamped,
+            json!({ "command": ["seek", 0.0, "absolute+exact"] })
+        );
+        assert!(seek_command(f64::NAN).is_none());
+        assert!(seek_command(f64::INFINITY).is_none());
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn pause_and_seek_are_sent_to_the_connected_mpv() {
+        let (ours, mpv) = tokio::io::duplex(4096);
+        let (tx, events) = async_channel::unbounded();
+        let (cmd_tx, cmds) = async_channel::unbounded();
+        let served = tokio::spawn(async move { serve(ours, &mut None, &cmds, &tx).await });
+        assert_eq!(events.recv().await, Ok(PlayerEvent::Connected));
+
+        cmd_tx.send(PlayerCommand::Pause(true)).await.unwrap();
+        cmd_tx.send(PlayerCommand::Seek(42.5)).await.unwrap();
+        cmd_tx.send(PlayerCommand::Pause(false)).await.unwrap();
+
+        let (read, _write) = tokio::io::split(mpv);
+        let mut lines = BufReader::new(read).lines();
+        // Skip the 6 observe_property lines.
+        for _ in 0..OBSERVED.len() {
+            lines.next_line().await.unwrap().unwrap();
+        }
+        let first: Value =
+            serde_json::from_str(&lines.next_line().await.unwrap().unwrap()).unwrap();
+        let second: Value =
+            serde_json::from_str(&lines.next_line().await.unwrap().unwrap()).unwrap();
+        let third: Value =
+            serde_json::from_str(&lines.next_line().await.unwrap().unwrap()).unwrap();
+        assert_eq!(first["command"], json!(["set_property", "pause", true]));
+        assert_eq!(second["command"], json!(["seek", 42.5, "absolute+exact"]));
+        assert_eq!(third["command"], json!(["set_property", "pause", false]));
+
+        drop((lines, _write));
+        let _ = served.await.unwrap();
+    }
+
+    #[cfg(unix)]
+    #[tokio::test(flavor = "current_thread")]
+    async fn pause_without_a_connection_does_nothing_later() {
+        let id = std::process::id();
+        let name = format!("seiton-test-pause-drop-{id}");
+        let sock_path = ipc_path(&name);
+        let _ = std::fs::remove_file(&sock_path);
+        let (cfg, cfg_rx) = tokio::sync::watch::channel(WatchConfig {
+            name: name.clone(),
+            poll: Duration::from_secs(600),
+        });
+        let (tx, events) = async_channel::unbounded();
+        let (cmd_tx, cmds) = async_channel::unbounded();
+        let watcher = tokio::spawn(watch(cfg_rx, cmds, tx));
+        // Let the watcher miss once and enter its wait loop.
+        tokio::time::sleep(Duration::from_millis(50)).await;
+
+        // Sent while disconnected: must be dropped at once and never delivered later.
+        cmd_tx.send(PlayerCommand::Pause(true)).await.unwrap();
+        cmd_tx.send(PlayerCommand::Seek(30.0)).await.unwrap();
+        tokio::time::sleep(Duration::from_millis(50)).await;
+
+        // Now an mpv starts listening and the watcher connects.
+        let listener = tokio::net::UnixListener::bind(&sock_path).expect("bind test socket");
+        cfg.send_replace(WatchConfig {
+            name,
+            poll: Duration::from_secs(600),
+        });
+        let (stream, _) = tokio::time::timeout(Duration::from_secs(5), listener.accept())
+            .await
+            .expect("accepted")
+            .unwrap();
+        assert_eq!(
+            tokio::time::timeout(Duration::from_secs(5), events.recv())
+                .await
+                .unwrap(),
+            Ok(PlayerEvent::Connected)
+        );
+
+        let (read, _write) = tokio::io::split(stream);
+        let mut lines = BufReader::new(read).lines();
+        // Only the 6 observe_property lines should arrive, no buffered pause/seek.
+        for _ in 0..OBSERVED.len() {
+            let line = tokio::time::timeout(Duration::from_secs(5), lines.next_line())
+                .await
+                .unwrap()
+                .unwrap()
+                .unwrap();
+            assert!(line.contains("observe_property"), "unexpected line: {line}");
+        }
+        let extra = tokio::time::timeout(Duration::from_millis(150), lines.next_line()).await;
+        watcher.abort();
+        let _ = std::fs::remove_file(&sock_path);
+        assert!(extra.is_err(), "stale command was sent after connecting");
     }
 
     #[tokio::test(flavor = "current_thread")]
@@ -514,7 +733,7 @@ mod tests {
             start: 0.0,
             done,
         };
-        load_tx.send(load).await.unwrap();
+        load_tx.send(PlayerCommand::Load(load)).await.unwrap();
         let answer = tokio::time::timeout(Duration::from_secs(5), taken).await;
         watcher.abort();
         assert!(answer.expect("refused").is_err());

@@ -3,7 +3,7 @@
 //! Most glyphs are **Solar Icons** (Linear weight) by 480 Design (R4IN80W),
 //! licensed CC BY 4.0 (<https://creativecommons.org/licenses/by/4.0/>); see
 //! `THIRD_PARTY_NOTICES.md`. `plus`, `minus`, `stop`, `spinner`, `download`, `magnet`, `sort-asc`,
-//! `sort-desc`, `days-*` and `smiley-*` are hand-drawn in the same linear style. gpui tints an SVG only with the
+//! `sort-desc`, `days-*`, `smiley-*`, `skip-*` and `seek-*` are hand-drawn in the same linear style. gpui tints an SVG only with the
 //! text colour set on the svg itself and skips painting it without one; [`Glyph`] falls back
 //! to the inherited text colour, so an icon follows its button's colour and hover (#116).
 
@@ -60,6 +60,10 @@ icons! {
     Play => "action-play",
     Pause => "pause",
     Stop => "stop",
+    SkipPrevious => "skip-previous",
+    SkipNext => "skip-next",
+    SeekBack => "seek-back",
+    SeekForward => "seek-forward",
     Close => "close",
     CloseCircle => "close-circle",
     WindowMinimize => "window-minimize",

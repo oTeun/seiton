@@ -1393,6 +1393,7 @@ fn result_row(
         .items_baseline()
         .gap(px(layout::SPACE_XS_SM))
         .text_size(ui_size(layout::TEXT_SMALL));
+    let has_meta = !t.release_group.is_empty() || !t.resolution.is_empty();
     if !t.release_group.is_empty() {
         sub = sub.child(
             div()
@@ -1407,12 +1408,8 @@ fn result_row(
                 .child(t.resolution.clone()),
         );
     }
-    if !date.is_empty() {
-        sub = sub.child(
-            div()
-                .text_color(theme.text_faint)
-                .child(format!("\u{b7} {date}")),
-        );
+    if let Some(date_label) = subtitle_date(has_meta, &date) {
+        sub = sub.child(div().text_color(theme.text_faint).child(date_label));
     }
     let row = div()
         .id(ElementId::from(SharedString::from(format!("find-r-{i}"))))
@@ -1478,6 +1475,18 @@ fn result_row(
     }
 }
 
+/// Date part of a result row's subtitle: prefixed with a middle dot only when group or quality
+/// precedes it.
+fn subtitle_date(has_meta: bool, date: &str) -> Option<String> {
+    if date.is_empty() {
+        None
+    } else if has_meta {
+        Some(format!("\u{b7} {date}"))
+    } else {
+        Some(date.to_string())
+    }
+}
+
 /// Best release, confirmed and episode/batch badge of a result (quality sits beside the group).
 /// Fixed-width slots keep row text steady when file-list episodes arrive.
 fn result_badges(
@@ -1495,7 +1504,11 @@ fn result_badges(
         .gap(px(layout::SPACE_XS))
         .flex_none();
     if t.is_best_release {
-        badges = badges.child(badge_success(theme, "Best"));
+        badges = badges.child(
+            badge_success(theme, "Best")
+                .id(("find-best", i))
+                .tooltip(text_tooltip("Preferred release")),
+        );
     }
     if reserve_confirmed {
         badges = badges.child(
@@ -1510,7 +1523,6 @@ fn result_badges(
     } else if t.confirmed {
         badges = badges.child(badge_accent(theme, "Confirmed"));
     }
-    let _ = i;
     let ep_slot = div()
         .w(px(92.0))
         .flex_none()
@@ -2143,5 +2155,19 @@ mod tests {
         let ids = searchable_ids(&seiton_torrent::feed::builtin_sources());
         assert!(ids.contains(&"nyaa".to_string()));
         assert!(ids.contains(&"animetosho".to_string()));
+    }
+
+    #[test]
+    fn subtitle_date_omits_leading_dot_without_group_or_quality() {
+        assert_eq!(subtitle_date(false, ""), None);
+        assert_eq!(subtitle_date(true, ""), None);
+        assert_eq!(
+            subtitle_date(false, "2026-12-20").as_deref(),
+            Some("2026-12-20")
+        );
+        assert_eq!(
+            subtitle_date(true, "2026-12-20").as_deref(),
+            Some("\u{b7} 2026-12-20")
+        );
     }
 }

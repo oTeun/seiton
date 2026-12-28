@@ -97,7 +97,10 @@ async fn opens_files_in_the_running_mpv() {
         let (done, taken) = tokio::sync::oneshot::channel();
         let path = source(rate);
         let load = seiton_player::Load { path, start, done };
-        load_tx.send(load).await.unwrap();
+        load_tx
+            .send(seiton_player::PlayerCommand::Load(load))
+            .await
+            .unwrap();
         assert_eq!(taken.await, Ok(true));
         next(
             &|e| matches!(e, PlayerEvent::MediaChanged { path: Some(p), .. } if *p == source(rate)),

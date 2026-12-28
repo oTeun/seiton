@@ -442,12 +442,12 @@ impl AppState {
             extra_args: m.extra_args.clone(),
         };
         let (done, taken) = tokio::sync::oneshot::channel();
-        if let Some(loads) = &self.player_loads {
-            let _ = loads.try_send(seiton_player::Load {
+        if let Some(commands) = &self.player_commands {
+            let _ = commands.try_send(seiton_player::PlayerCommand::Load(seiton_player::Load {
                 path: path.to_string_lossy().into_owned(),
                 start: seiton_player::launch::start_position(&cfg, start),
                 done,
-            });
+            }));
         }
         self.now.started = Some(path.clone());
         cx.spawn(async move |this, cx| {

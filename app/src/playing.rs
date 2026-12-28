@@ -820,6 +820,20 @@ impl AppState {
         cx.notify();
     }
 
+    /// Pause or resume the connected mpv (sets the wanted state directly).
+    pub fn set_paused(&self, paused: bool) {
+        if let Some(commands) = &self.player_commands {
+            let _ = commands.try_send(seiton_player::PlayerCommand::Pause(paused));
+        }
+    }
+
+    /// Seek the connected mpv to `seconds`.
+    pub fn seek_to(&self, seconds: f64) {
+        if let Some(commands) = &self.player_commands {
+            let _ = commands.try_send(seiton_player::PlayerCommand::Seek(seconds));
+        }
+    }
+
     /// Tray tooltip and badge (NP-14).
     pub fn update_tray(&mut self) {
         let (tip, badge) = match (self.now.playing(), &self.now.unrecognized) {
@@ -882,10 +896,10 @@ pub fn watch_config(settings: &seiton_store::Settings) -> WatchConfig {
 pub fn start_player(state: &gpui::Entity<AppState>, cx: &mut gpui::App) {
     let (config, config_rx) = tokio::sync::watch::channel(watch_config(&state.read(cx).settings));
     state.update(cx, |s, _| s.player_watch = Some(config));
-    let (loads, loads_rx) = async_channel::unbounded();
-    state.update(cx, |s, _| s.player_loads = Some(loads));
+    let (commands, commands_rx) = async_channel::unbounded();
+    state.update(cx, |s, _| s.player_commands = Some(commands));
     let (tx, rx) = async_channel::unbounded();
-    gpui_tokio::Tokio::handle(cx).spawn(seiton_player::mpv::watch(config_rx, loads_rx, tx));
+    gpui_tokio::Tokio::handle(cx).spawn(seiton_player::mpv::watch(config_rx, commands_rx, tx));
     let weak = state.downgrade();
     cx.spawn(async move |cx| {
         while let Ok(ev) = rx.recv().await {

@@ -7,21 +7,26 @@
 //! the search, off-list anime) through [`NowPlayingEvent`]s.
 
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use gpui::{
     AnyElement, App, Context, Div, Entity, EventEmitter, ImageSource, InteractiveElement as _,
-    IntoElement, ObjectFit, ParentElement as _, Render, ScrollHandle, SharedString,
-    StatefulInteractiveElement as _, Styled as _, StyledImage as _, Window, div, img,
-    linear_color_stop, linear_gradient, prelude::FluentBuilder as _, px,
+    IntoElement, MouseButton, MouseDownEvent, MouseUpEvent, ObjectFit, ParentElement as _, Pixels,
+    Point, Render, ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled as _,
+    StyledImage as _, Window, div, img, linear_color_stop, linear_gradient,
+    prelude::FluentBuilder as _, px,
 };
 use seiton_core::format::{format_name, list_status_name};
 use seiton_core::{Anime, AnimeId};
 use seiton_mapping::AnimeMapping;
 use seiton_player::{DenyReason, Phase};
 use seiton_store::QueueItem;
-use seiton_ui::button::{btn_ghost, btn_primary};
+use seiton_ui::button::{btn_ghost, btn_primary, icon_button};
 use seiton_ui::cut_text::cut_text;
+use seiton_ui::dialog::text_tooltip;
+use seiton_ui::focus;
 use seiton_ui::frost::faded_out;
+use seiton_ui::hover::wash_layer;
 use seiton_ui::icons::{Icon, icon};
 use seiton_ui::poster::poster;
 use seiton_ui::theme::{Theme, ink, layout};
@@ -31,6 +36,7 @@ use super::anime_item::{Collections, ItemHost};
 use super::cards::CardHost as _;
 use super::play_menu::Confidence;
 use super::section_title;
+use super::slider::{Slot, drag_tracker, fraction};
 use crate::playing::Recognized;
 use crate::shell::{ContextMenu, Shell};
 use crate::state::AppState;
@@ -47,6 +53,96 @@ const PANEL_W: f32 = 320.0;
 const PAGE_PAD: f32 = layout::PAGE_GUTTER;
 /// Cover width in the candidate rows.
 const THUMB_W: f32 = 30.0;
+/// Diameter of the playback bar's seek knob.
+const SEEK_KNOB: f32 = 14.0;
+/// Step for the back/forward skip buttons, in seconds.
+const SEEK_STEP_SECS: f64 = 10.0;
+/// Maximum time to hold an optimistic seek target if mpv does not answer.
+const PENDING_SEEK_TIMEOUT: Duration = Duration::from_secs(2);
+/// Side transport buttons (prev/next episode, back/forward 10 s).
+const CTRL_SIDE: f32 = 32.0;
+/// Central play/pause button (largest in the row).
+const CTRL_PLAY: f32 = 38.0;
+
+/// Episode numbers before and after the playing file. For a double episode like 5–6,
+/// previous is 4 (before the first) and next is 7 (after the last).
+fn neighbor_episodes(
+    numbers: &[u32],
+    fallback: u32,
+    total: Option<u32>,
+) -> (Option<u32>, Option<u32>) {
+    let first = numbers
+        .iter()
+        .copied()
+        .filter(|&n| n > 0)
+        .min()
+        .or_else(|| (fallback > 0).then_some(fallback));
+    let last = numbers
+        .iter()
+        .copied()
+        .filter(|&n| n > 0)
+        .max()
+        .or_else(|| (fallback > 0).then_some(fallback));
+    let prev = first.filter(|&n| n > 1).map(|n| n - 1);
+    let next = last
+        .and_then(|n| n.checked_add(1))
+        .filter(|&n| total.is_none_or(|t| n <= t));
+    (prev, next)
+}
+
+/// Target time for a relative step (`+10 s` / `-10 s`), clamped to `0..=duration`.
+fn seek_step(current: f64, delta: f64, duration: f64) -> f64 {
+    (current + delta).clamp(0.0, duration.max(0.0))
+}
+
+/// Left offset of the floating time pill above the seek knob, clamped inside the bar.
+fn drag_pill_left(ratio: f32, bar_w: f32, knob: f32, label_len: usize) -> f32 {
+    if bar_w <= 0.0 {
+        return 0.0;
+    }
+    let pill_w = if label_len > 5 { 58.0 } else { 46.0 };
+    let center = (knob / 2.0) + ratio.clamp(0.0, 1.0) * (bar_w - knob).max(0.0);
+    (center - pill_w / 2.0).clamp(0.0, (bar_w - pill_w).max(0.0))
+}
+
+type MediaKey = Option<(Option<String>, Option<String>)>;
+
+/// Active drag on the playback seek bar.
+#[derive(Clone, Debug)]
+struct SeekDrag {
+    media: MediaKey,
+    secs: f64,
+    duration: f64,
+}
+
+/// Last seek sent to mpv, held until mpv catches up so the bar does not snap back.
+#[derive(Clone, Debug)]
+struct PendingSeek {
+    media: MediaKey,
+    from: f64,
+    target: f64,
+    sent_at: Instant,
+}
+
+impl PendingSeek {
+    fn active(&self, media: &MediaKey, current: Option<(f64, f64)>, now: Instant) -> Option<f64> {
+        if &self.media != media {
+            return None;
+        }
+        let (pos, _) = current?;
+        let jump = (self.target - self.from).abs();
+        if jump <= 0.05 || now.duration_since(self.sent_at) >= PENDING_SEEK_TIMEOUT {
+            return None;
+        }
+        let dist = (pos - self.target).abs();
+        let settled = if jump > 2.5 {
+            dist <= 2.0
+        } else {
+            dist <= 0.5 && (pos - self.from).abs() > 0.05
+        };
+        if settled { None } else { Some(self.target) }
+    }
+}
 
 /// Plain-language session phase.
 pub fn phase_text(phase: Phase) -> String {
@@ -98,6 +194,7 @@ struct Playing {
     recognized: Option<Recognized>,
     unrecognized: bool,
     position: Option<(f64, f64)>,
+    media: MediaKey,
     /// File name, else mpv's media title.
     name: String,
 }
@@ -131,6 +228,12 @@ pub struct NowPlayingPage {
     items: Collections,
     /// The anime whose context menu the Shell shows, as it last handed it over.
     menu_anime: Option<AnimeId>,
+    /// Bounds of the playback seek bar, recorded on paint.
+    seek_slot: Slot,
+    /// Active drag on the playback seek bar.
+    seek_drag: Option<SeekDrag>,
+    /// Last seek sent to mpv, held until mpv reports the new position.
+    pending_seek: Option<PendingSeek>,
 }
 
 impl EventEmitter<NowPlayingEvent> for NowPlayingPage {}
@@ -238,6 +341,9 @@ impl NowPlayingPage {
             mapping: None,
             items: Collections::default(),
             menu_anime: None,
+            seek_slot: Slot::default(),
+            seek_drag: None,
+            pending_seek: None,
         }
     }
 
@@ -267,7 +373,8 @@ impl NowPlayingPage {
         let theme = Theme::of(cx).clone();
         let state = self.state.read(cx);
         let now = &state.now;
-        let (path, media_title) = now.media.clone().unwrap_or((None, None));
+        let media = now.media.clone();
+        let (path, media_title) = media.clone().unwrap_or((None, None));
         let name = path
             .as_deref()
             .and_then(|p| std::path::Path::new(p).file_name())
@@ -275,14 +382,25 @@ impl NowPlayingPage {
             .or(media_title)
             .unwrap_or_default();
         let p = Playing {
-            open: now.media.is_some(),
+            open: media.is_some(),
             paused: now.paused,
             phase: now.phase(),
             recognized: now.recognized.clone(),
             unrecognized: now.unrecognized.is_some(),
             position: now.position,
+            media,
             name,
         };
+        if self.seek_drag.as_ref().is_some_and(|d| d.media != p.media) {
+            self.seek_drag = None;
+        }
+        if self
+            .pending_seek
+            .as_ref()
+            .is_some_and(|s| s.active(&p.media, p.position, Instant::now()).is_none())
+        {
+            self.pending_seek = None;
+        }
 
         if p.recognized.is_none() && !p.unrecognized {
             return div().into_any_element();
@@ -351,6 +469,24 @@ impl NowPlayingPage {
             super::anime_item::ItemScope::Plain,
             cx,
         );
+        let (prev_ep, next_ep) = {
+            let state = self.state.read(cx);
+            let numbers = state
+                .now
+                .session
+                .episode()
+                .map_or(&[][..], |ep| ep.numbers.as_slice());
+            let (prev_cand, next_cand) = neighbor_episodes(numbers, r.number, r.total);
+            let has = |ep| {
+                state
+                    .library()
+                    .is_some_and(|l| l.find_episode(id, ep).is_some())
+            };
+            (
+                prev_cand.filter(|&ep| has(ep)).map(|ep| (id, ep)),
+                next_cand.filter(|&ep| has(ep)).map(|ep| (id, ep)),
+            )
+        };
         let ident = ident_column()
             .child(live_line(theme, p.open, p.paused))
             .child(
@@ -364,7 +500,7 @@ impl NowPlayingPage {
                     .on_click(cx.listener(move |this, _, _, cx| this.open_details(id, cx))),
             )
             .child(episode_line(theme, r.number, &total, episode_title))
-            .children(p.position.map(|(t, d)| playback(theme, t, d, marker)));
+            .children(self.np_playback_controls(theme, p, marker, prev_ep, next_ep, cx));
         let panel = self.np_update_panel(theme, p, r, cx);
         hero_frame(theme, wash, poster_el.into_any_element(), ident, panel)
     }
@@ -403,7 +539,7 @@ impl NowPlayingPage {
                     .text_color(theme.text_muted)
                     .child(SharedString::from(p.name.clone())),
             )
-            .children(p.position.map(|(t, d)| playback(theme, t, d, None)));
+            .children(self.np_playback_controls(theme, p, None, None, None, cx));
         let panel = panel_frame(theme)
             .child(panel_head(theme, "Which anime is this?", None))
             .child(
@@ -416,6 +552,357 @@ impl NowPlayingPage {
                 ),
             );
         hero_frame(theme, None, placeholder.into_any_element(), ident, panel)
+    }
+
+    /// Playback seek bar and transport controls while mpv has the file open; once mpv closes,
+    /// only the primary "Next episode" button remains (when the next episode is in the library).
+    fn np_playback_controls(
+        &self,
+        theme: &Theme,
+        p: &Playing,
+        marker: Option<u8>,
+        prev: Option<(AnimeId, u32)>,
+        next: Option<(AnimeId, u32)>,
+        cx: &mut Context<Self>,
+    ) -> Option<Div> {
+        if !p.open {
+            let (id, next_ep) = next?;
+            return Some(
+                div().flex().flex_row().child(
+                    btn_primary(theme, "Next episode")
+                        .id("np-page-next-episode")
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.state
+                                .update(cx, |s, cx| s.play_episode(id, next_ep, cx))
+                        })),
+                ),
+            );
+        }
+
+        let bar = p
+            .position
+            .filter(|(_, d)| *d > 0.0)
+            .map(|(t, d)| self.np_seek_bar(theme, p, t, d, marker, cx));
+        let can_seek = p.position.is_some_and(|(_, d)| d > 0.0);
+        let controls = self.np_transport_row(theme, p.paused, can_seek, prev, next, cx);
+        Some(
+            div()
+                .max_w(px(620.0))
+                .flex()
+                .flex_col()
+                .gap(px(layout::SPACE_SM))
+                .children(bar)
+                .child(controls),
+        )
+    }
+
+    /// Interactive playback bar: taller hit area, hover knob, drag time pill, and the update
+    /// point marker (NP-09).
+    fn np_seek_bar(
+        &self,
+        theme: &Theme,
+        p: &Playing,
+        t: f64,
+        d: f64,
+        marker: Option<u8>,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let drag_secs = self.seek_drag.as_ref().map(|drag| drag.secs);
+        let dragging = drag_secs.is_some();
+        let pending_secs = self
+            .pending_seek
+            .as_ref()
+            .and_then(|s| s.active(&p.media, p.position, Instant::now()));
+        let shown = drag_secs.or(pending_secs).unwrap_or(t);
+        let ratio = (shown / d).clamp(0.0, 1.0) as f32;
+
+        let track = div()
+            .relative()
+            .w_full()
+            .h(px(6.0))
+            .rounded_full()
+            .bg(ink(0.10))
+            .child(
+                div()
+                    .h_full()
+                    .w(gpui::relative(ratio))
+                    .rounded_full()
+                    .bg(theme.solid),
+            )
+            .when_some(marker, |el, percent| {
+                el.child(
+                    div()
+                        .absolute()
+                        .top(px(-5.0))
+                        .left(gpui::relative(percent.min(100) as f32 / 100.0))
+                        .w(px(2.0))
+                        .h(px(16.0))
+                        .rounded(px(1.0))
+                        .bg(theme.accent),
+                )
+            });
+
+        let knob = div()
+            .absolute()
+            .inset_0()
+            .right(px(SEEK_KNOB))
+            .flex()
+            .items_center()
+            .child(
+                div()
+                    .relative()
+                    .left(gpui::relative(ratio))
+                    .size(px(SEEK_KNOB))
+                    .flex_none()
+                    .rounded_full()
+                    .bg(theme.solid)
+                    .shadow_sm()
+                    .opacity(if dragging { 1.0 } else { 0.0 })
+                    .group_hover("np-seek", |s| s.opacity(1.0)),
+            );
+
+        let hit = div()
+            .id("np-seek-bar")
+            .group("np-seek")
+            .relative()
+            .w_full()
+            .h(px(24.0))
+            .flex()
+            .items_center()
+            .cursor_pointer()
+            .child(track)
+            .child(drag_tracker(
+                self.seek_slot.clone(),
+                dragging,
+                cx.entity().downgrade(),
+                NowPlayingPage::seek_moved,
+            ))
+            .child(knob)
+            .when_some(drag_secs, |el, secs| {
+                let label = clock(secs);
+                let bar_w = self
+                    .seek_slot
+                    .get()
+                    .map_or(0.0, |b| f32::from(b.size.width));
+                let left = drag_pill_left(ratio, bar_w, SEEK_KNOB, label.len());
+                el.child(
+                    div()
+                        .absolute()
+                        .top(px(-24.0))
+                        .left(px(left))
+                        .px(px(layout::SPACE_XS_SM))
+                        .py(px(layout::SPACE_2XS))
+                        .rounded(px(layout::CONTROL_RADIUS))
+                        .border_1()
+                        .border_color(theme.border_strong)
+                        .bg(theme.surface_raised)
+                        .shadow_md()
+                        .text_size(ui_size(layout::TEXT_SMALL))
+                        .text_color(theme.text)
+                        .font_features(seiton_ui::typography::tabular())
+                        .whitespace_nowrap()
+                        .child(label),
+                )
+            })
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, ev: &MouseDownEvent, window, cx| {
+                    let (media, cur) = {
+                        let s = this.state.read(cx);
+                        (s.now.media.clone(), s.now.position)
+                    };
+                    let Some((cur_t, cur_d)) = cur.filter(|(_, d)| *d > 0.0) else {
+                        return;
+                    };
+                    this.seek_drag = Some(SeekDrag {
+                        media,
+                        secs: cur_t,
+                        duration: cur_d,
+                    });
+                    this.seek_moved(ev.position, false, window, cx);
+                }),
+            )
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|this, ev: &MouseUpEvent, window, cx| {
+                    this.seek_moved(ev.position, true, window, cx);
+                }),
+            );
+
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(layout::SPACE_2XS))
+            .child(hit)
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .justify_between()
+                    .text_size(ui_size(layout::TEXT_SMALL))
+                    .text_color(theme.text_faint)
+                    .font_features(seiton_ui::typography::tabular())
+                    .child(clock(shown))
+                    .child(clock(d)),
+            )
+    }
+
+    /// One row of player controls: previous episode, back 10 s, play/pause (largest), forward
+    /// 10 s, next episode. Missing prev/next leave an empty slot so the other buttons stay put.
+    fn np_transport_row(
+        &self,
+        theme: &Theme,
+        paused: bool,
+        can_seek: bool,
+        prev: Option<(AnimeId, u32)>,
+        next: Option<(AnimeId, u32)>,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let ep_slot =
+            |id: &'static str, glyph: Icon, tip: &'static str, target: Option<(AnimeId, u32)>| {
+                let btn = target.map(|(anime_id, ep)| {
+                    icon_button(theme, glyph, true)
+                        .size(px(CTRL_SIDE))
+                        .id(id)
+                        .tooltip(text_tooltip(tip))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.state
+                                .update(cx, |s, cx| s.play_episode(anime_id, ep, cx))
+                        }))
+                });
+                div()
+                    .size(px(CTRL_SIDE))
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .children(btn)
+            };
+
+        let back_btn = icon_button(theme, Icon::SeekBack, can_seek)
+            .size(px(CTRL_SIDE))
+            .id("np-page-back-10")
+            .tooltip(text_tooltip("Back 10s"))
+            .when(can_seek, |el| {
+                el.on_click(cx.listener(|this, _, _, cx| this.step_seek(-SEEK_STEP_SECS, cx)))
+            });
+
+        let want_paused = !paused;
+        let play_pause = focus::control(div(), theme)
+            .relative()
+            .id("np-page-play-pause")
+            .size(px(CTRL_PLAY))
+            .flex_none()
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded_full()
+            .bg(theme.solid)
+            .text_color(theme.on_solid)
+            .cursor_pointer()
+            .occlude()
+            .child(wash_layer(
+                "np-pp-wash",
+                theme.on_solid.opacity(0.10),
+                theme.on_solid.opacity(0.18),
+                CTRL_PLAY / 2.0,
+            ))
+            .child(icon(if paused { Icon::Play } else { Icon::Pause }).size(px(18.0)))
+            .tooltip(text_tooltip(if paused { "Play" } else { "Pause" }))
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.state.read(cx).set_paused(want_paused);
+            }));
+
+        let fwd_btn = icon_button(theme, Icon::SeekForward, can_seek)
+            .size(px(CTRL_SIDE))
+            .id("np-page-fwd-10")
+            .tooltip(text_tooltip("Forward 10s"))
+            .when(can_seek, |el| {
+                el.on_click(cx.listener(|this, _, _, cx| this.step_seek(SEEK_STEP_SECS, cx)))
+            });
+
+        div()
+            .w_full()
+            .flex()
+            .flex_row()
+            .items_center()
+            .justify_center()
+            .gap(px(layout::SPACE_SM))
+            .child(ep_slot(
+                "np-page-prev-ep",
+                Icon::SkipPrevious,
+                "Previous episode",
+                prev,
+            ))
+            .child(back_btn)
+            .child(play_pause)
+            .child(fwd_btn)
+            .child(ep_slot(
+                "np-page-next-ep",
+                Icon::SkipNext,
+                "Next episode",
+                next,
+            ))
+    }
+
+    /// Follows the pointer while dragging the playback bar; commits one seek on release.
+    fn seek_moved(
+        &mut self,
+        at: Point<Pixels>,
+        done: bool,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if done {
+            let Some(drag) = self.seek_drag.take() else {
+                return;
+            };
+            let from = self
+                .state
+                .read(cx)
+                .now
+                .position
+                .map_or(drag.secs, |(t, _)| t);
+            self.commit_seek(drag.media, from, drag.secs, cx);
+            cx.notify();
+            return;
+        }
+        let (Some(bounds), Some(drag)) = (self.seek_slot.get(), self.seek_drag.as_mut()) else {
+            self.seek_drag = None;
+            return;
+        };
+        let ratio = fraction(at.x, bounds, SEEK_KNOB / 2.0);
+        drag.secs = f64::from(ratio) * drag.duration;
+        cx.notify();
+    }
+
+    fn step_seek(&mut self, delta: f64, cx: &mut Context<Self>) {
+        let (media, pos) = {
+            let s = self.state.read(cx);
+            (s.now.media.clone(), s.now.position)
+        };
+        let Some((t, d)) = pos.filter(|(_, d)| *d > 0.0) else {
+            return;
+        };
+        let base = self
+            .pending_seek
+            .as_ref()
+            .and_then(|s| s.active(&media, Some((t, d)), Instant::now()))
+            .unwrap_or(t);
+        let target = seek_step(base, delta, d);
+        self.commit_seek(media, t, target, cx);
+        cx.notify();
+    }
+
+    fn commit_seek(&mut self, media: MediaKey, from: f64, target: f64, cx: &mut Context<Self>) {
+        self.pending_seek = Some(PendingSeek {
+            media,
+            from,
+            target,
+            sent_at: Instant::now(),
+        });
+        self.state.read(cx).seek_to(target);
     }
 
     /// The list update this episode causes (NP-02/05): the change, when it happens and the
@@ -494,17 +981,13 @@ impl NowPlayingPage {
                     )
             }
             Phase::Committed => {
-                let (queued, next_file, can_undo) = {
+                let (queued, can_undo) = {
                     let state = self.state.read(cx);
                     (
                         state.queue_item(id).cloned(),
-                        state
-                            .library()
-                            .is_some_and(|l| l.find_episode(id, n + 1).is_some()),
                         state.now.commit_undo.is_some(),
                     )
                 };
-                let has_next = next_file && r.total.is_none_or(|t| n < t);
                 let status = row.as_ref().map(|row| {
                     format!(
                         "{} · {} / {total}",
@@ -512,10 +995,6 @@ impl NowPlayingPage {
                         row.entry.progress
                     )
                 });
-                let next_caption = match self.np_mapped_title(id, n + 1) {
-                    Some(t) => format!("{t} \u{b7} on disk"),
-                    None => "On disk".to_string(),
-                };
                 panel
                     .child(panel_head(
                         theme,
@@ -543,60 +1022,6 @@ impl NowPlayingPage {
                                     this.state.update(cx, |s, cx| s.undo_commit(cx))
                                 }),
                             )),
-                        )
-                    })
-                    .when(has_next, |el| {
-                        el.child(
-                            div()
-                                .pt(px(14.0))
-                                .border_t_1()
-                                .border_color(theme.border)
-                                .flex()
-                                .flex_row()
-                                .items_center()
-                                .gap(px(10.0))
-                                .child(
-                                    div()
-                                        .flex_1()
-                                        .min_w_0()
-                                        .flex()
-                                        .flex_col()
-                                        .child(
-                                            div()
-                                                .text_size(ui_size(layout::TEXT_BODY))
-                                                .font_weight(gpui::FontWeight::MEDIUM)
-                                                .child(format!("Up next: Ep {}", n + 1)),
-                                        )
-                                        .child(
-                                            div()
-                                                .truncate()
-                                                .text_size(ui_size(layout::TEXT_SMALL))
-                                                .text_color(theme.text_faint)
-                                                .child(cut_text(next_caption)),
-                                        ),
-                                )
-                                // LIBR-04: the same as Play next on the list.
-                                .child(
-                                    div()
-                                        .id("np-page-play-next")
-                                        .flex_none()
-                                        .size(px(30.0))
-                                        .rounded_full()
-                                        .flex()
-                                        .items_center()
-                                        .justify_center()
-                                        .cursor_pointer()
-                                        .bg(theme.solid)
-                                        .hover(|s| s.opacity(0.9))
-                                        .child(
-                                            icon(Icon::Play)
-                                                .size(px(12.0))
-                                                .text_color(theme.on_solid),
-                                        )
-                                        .on_click(cx.listener(move |this, _, _, cx| {
-                                            this.state.update(cx, |s, cx| s.play_next(id, cx))
-                                        })),
-                                ),
                         )
                     })
             }
@@ -956,53 +1381,6 @@ fn episode_line(theme: &Theme, n: u32, total: &str, title: Option<SharedString>)
         })
 }
 
-/// Playback bar with the time; `marker` marks the percent where the list updates (NP-09).
-fn playback(theme: &Theme, t: f64, d: f64, marker: Option<u8>) -> Div {
-    let ratio = if d > 0.0 {
-        (t / d).clamp(0.0, 1.0) as f32
-    } else {
-        0.0
-    };
-    div()
-        .max_w(px(620.0))
-        .flex()
-        .flex_col()
-        .gap(px(6.0))
-        .child(
-            div()
-                .relative()
-                .h(px(6.0))
-                .rounded_full()
-                .bg(ink(0.10))
-                .child(
-                    div()
-                        .h_full()
-                        .w(gpui::relative(ratio))
-                        .rounded_full()
-                        .bg(theme.solid),
-                )
-                .when_some(marker, |el, percent| {
-                    el.child(
-                        div()
-                            .absolute()
-                            .top(px(-5.0))
-                            .left(gpui::relative(percent.min(100) as f32 / 100.0))
-                            .w(px(2.0))
-                            .h(px(16.0))
-                            .rounded(px(1.0))
-                            .bg(theme.accent),
-                    )
-                }),
-        )
-        .child(
-            div()
-                .text_size(ui_size(layout::TEXT_SMALL))
-                .text_color(theme.text_faint)
-                .font_features(seiton_ui::typography::tabular())
-                .child(format!("{} / {}", clock(t), clock(d))),
-        )
-}
-
 /// The card on the right of the hero.
 fn panel_frame(theme: &Theme) -> Div {
     div()
@@ -1184,5 +1562,62 @@ mod tests {
             skipped_text(11, 17).as_deref(),
             Some("Also marks episodes 12\u{2013}16 watched.")
         );
+    }
+
+    #[test]
+    fn neighbors_handle_single_and_double_episodes() {
+        assert_eq!(neighbor_episodes(&[1], 1, Some(12)), (None, Some(2)));
+        assert_eq!(neighbor_episodes(&[5], 5, Some(12)), (Some(4), Some(6)));
+        assert_eq!(neighbor_episodes(&[12], 12, Some(12)), (Some(11), None));
+        assert_eq!(neighbor_episodes(&[12], 12, None), (Some(11), Some(13)));
+        // Double episode: previous is before the first, next is after the last.
+        assert_eq!(neighbor_episodes(&[1, 2], 2, Some(12)), (None, Some(3)));
+        assert_eq!(neighbor_episodes(&[5, 6], 6, Some(12)), (Some(4), Some(7)));
+        assert_eq!(neighbor_episodes(&[11, 12], 12, Some(12)), (Some(10), None));
+        // Unnumbered / special has no neighbors.
+        assert_eq!(neighbor_episodes(&[], 0, Some(12)), (None, None));
+        // Single-episode movie falls back to 1 and has neither prev nor next.
+        assert_eq!(neighbor_episodes(&[], 1, Some(1)), (None, None));
+    }
+
+    #[test]
+    fn pending_seek_holds_until_mpv_catches_up_or_media_changes() {
+        let m1: MediaKey = Some((Some("/ep1.mkv".into()), None));
+        let m2: MediaKey = Some((Some("/ep2.mkv".into()), None));
+        let t0 = Instant::now();
+        let pending = PendingSeek {
+            media: m1.clone(),
+            from: 100.0,
+            target: 500.0,
+            sent_at: t0,
+        };
+        // Stale ticks from the old position keep the target held.
+        assert_eq!(pending.active(&m1, Some((100.5, 1440.0)), t0), Some(500.0));
+        // Once mpv answers near the target, it settles.
+        assert_eq!(pending.active(&m1, Some((500.2, 1440.0)), t0), None);
+        // Switching or closing media clears it immediately.
+        assert_eq!(pending.active(&m2, Some((10.0, 1440.0)), t0), None);
+        assert_eq!(pending.active(&None, None, t0), None);
+        // Safety timeout clears it if mpv never answers.
+        assert_eq!(
+            pending.active(&m1, Some((100.5, 1440.0)), t0 + PENDING_SEEK_TIMEOUT),
+            None
+        );
+    }
+
+    #[test]
+    fn seek_step_clamps_to_duration() {
+        assert_eq!(seek_step(5.0, -10.0, 1440.0), 0.0);
+        assert_eq!(seek_step(100.0, -10.0, 1440.0), 90.0);
+        assert_eq!(seek_step(1435.0, 10.0, 1440.0), 1440.0);
+    }
+
+    #[test]
+    fn drag_pill_stays_inside_bar() {
+        assert_eq!(drag_pill_left(0.0, 400.0, SEEK_KNOB, 4), 0.0);
+        assert_eq!(drag_pill_left(1.0, 400.0, SEEK_KNOB, 4), 400.0 - 46.0);
+        assert_eq!(drag_pill_left(1.0, 400.0, SEEK_KNOB, 7), 400.0 - 58.0);
+        let mid = drag_pill_left(0.5, 400.0, SEEK_KNOB, 5);
+        assert!((mid - (200.0 - 23.0)).abs() < 0.01);
     }
 }

@@ -19,9 +19,8 @@ use seiton_ui::theme::{Theme, hairline, layout};
 use seiton_ui::typography::ui_size;
 
 use super::feed::{Col, feed_columns, update_column};
-use super::widgets::{caption, checkbox, clock_time};
+use super::widgets::{caption, checkbox};
 use super::{PageEvent, TorConfirm, TorrentsPage};
-use crate::state::AppState;
 
 /// The "Why?" dialog's filter trace, worked out off the UI thread (#254).
 #[derive(Clone)]
@@ -39,44 +38,13 @@ pub(super) struct Explain {
     title: String,
     trace: Trace,
     verdict: Option<Verdict>,
-    media_id: Option<seiton_core::AnimeId>,
-    /// The release's group and resolution, to fill in Torrent preferences.
-    group: String,
-    resolution: String,
 }
 
 /// The "Why?" dialog's title and answer for a verdict (8.11.4).
-fn explain_text(v: Option<&Verdict>, now: i64) -> (&'static str, String) {
-    use seiton_torrent::automatic::Held;
+fn explain_text(v: Option<&Verdict>) -> (&'static str, String) {
     match v {
         None => ("Why?", "Not evaluated yet.".into()),
-        Some(Verdict::WillDownload) => (
-            "Why will this download?",
-            "Matched your filters and not watched or in library; queued for automatic download."
-                .into(),
-        ),
-        Some(Verdict::Selected) => (
-            "Why is this selected?",
-            "Matched your filters; automatic downloads are off.".into(),
-        ),
-        Some(Verdict::Waiting(at)) => (
-            "Why is this waiting?",
-            format!(
-                "Best release so far; downloads at {} unless a preferred one appears.",
-                clock_time(*at, now)
-            ),
-        ),
-        Some(Verdict::Held(h)) => (
-            "Why won't this download?",
-            match h {
-                Held::Watched => "Selected by filters, but already watched.",
-                Held::InLibrary => "Selected by filters, but already in library.",
-                Held::Downloading => "Selected by filters, but already downloading.",
-                Held::InClient => "Already in your torrent client.",
-                Held::Duplicate => "Another release for this episode was picked.",
-            }
-            .into(),
-        ),
+        Some(Verdict::Selected) => ("Why is this selected?", "Matched your filters.".into()),
         Some(Verdict::Outranked(reason)) => (
             "Why wasn't this picked?",
             format!("{reason}. Outranked by another release for this episode."),
@@ -246,7 +214,7 @@ impl TorrentsPage {
                         close(this);
                         let (group, resolution) = (group.clone(), resolution.clone());
                         this.state.read(cx).torrent_job(move |svc| {
-                            svc.select_fansub(anime, &group, &resolution);
+                            svc.prefer_release(anime, &group, &resolution);
                         });
                         cx.notify();
                     })),
@@ -255,11 +223,7 @@ impl TorrentsPage {
         let k = key.clone();
         let title = row.parsed_title.clone();
         let title2 = row.parsed_title.clone();
-        let why_label = explain_text(
-            self.state.read(cx).torrent.verdicts.get(&key),
-            AppState::now(),
-        )
-        .0;
+        let why_label = explain_text(self.state.read(cx).torrent.verdicts.get(&key)).0;
         card = card
             .child(
                 item("why", Some(Icon::Info), why_label, true).on_click(cx.listener(
@@ -274,9 +238,6 @@ impl TorrentsPage {
                             title: row.map(|r| r.raw_title.to_string()).unwrap_or_default(),
                             trace: Trace::Loading,
                             verdict: s.torrent.verdicts.get(&k).cloned(),
-                            media_id: row.and_then(|r| r.media_id),
-                            group: row.map(|r| r.release_group.to_string()).unwrap_or_default(),
-                            resolution: row.map(|r| r.resolution.clone()).unwrap_or_default(),
                         });
                         this.load_trace(seq, k.clone(), cx);
                         cx.notify();
@@ -337,23 +298,6 @@ impl TorrentsPage {
                 }),
             ));
         }
-        if let Some(id) = row.media_id {
-            let group = row.release_group.to_string();
-            let res = row.resolution.clone();
-            card = card.child(menu_separator()).child(
-                item("prefs", Some(Icon::Filter), "Torrent preferences...", true).on_click(
-                    cx.listener(move |this, _, window, cx| {
-                        close(this);
-                        let seed = super::prefs::PrefsSeed {
-                            group: group.clone(),
-                            resolution: res.clone(),
-                            always: false,
-                        };
-                        this.open_torrent_prefs(id, Some(seed), window, cx);
-                    }),
-                ),
-            );
-        }
         Some(
             deferred(
                 anchored()
@@ -411,7 +355,6 @@ impl TorrentsPage {
         out.extend(self.render_feed_column_menu(cx));
         out.extend(self.render_explain(window, cx));
         out.extend(self.render_filter_editor(window, cx));
-        out.extend(self.render_prefs_dialog(window, cx));
         out.extend(self.render_find_drawer(window, cx));
         out.extend(self.render_tor_confirm(window, cx));
         if out.is_empty() {
@@ -430,13 +373,10 @@ impl TorrentsPage {
             title,
             trace,
             verdict,
-            media_id,
-            group,
-            resolution,
             ..
         } = self.ui.explain.clone()?;
         let theme = Theme::of(cx).clone();
-        let (heading, answer) = explain_text(verdict.as_ref(), AppState::now());
+        let (heading, answer) = explain_text(verdict.as_ref());
         let mut rows = div().flex().flex_col().gap(px(4.0));
         let (note, trace) = match trace {
             Trace::Loading => (Some("Checking filters\u{2026}"), Vec::new()),
@@ -502,21 +442,6 @@ impl TorrentsPage {
                     .flex_row()
                     .justify_end()
                     .gap(px(layout::SPACE_SM))
-                    .when_some(media_id, |el, id| {
-                        el.child(
-                            btn_ghost(&theme, "Torrent preferences\u{2026}")
-                                .id("tor-explain-prefs")
-                                .on_click(cx.listener(move |this, _, window, cx| {
-                                    this.ui.explain = None;
-                                    let seed = super::prefs::PrefsSeed {
-                                        group: group.clone(),
-                                        resolution: resolution.clone(),
-                                        always: false,
-                                    };
-                                    this.open_torrent_prefs(id, Some(seed), window, cx);
-                                })),
-                        )
-                    })
                     .child(
                         btn_primary(&theme, "Close")
                             .id("tor-explain-close")
@@ -625,21 +550,16 @@ mod tests {
 
     #[test]
     fn every_verdict_explains_itself() {
-        use seiton_torrent::automatic::Held;
         let verdicts = [
-            Verdict::WillDownload,
             Verdict::Selected,
-            Verdict::Waiting(0),
-            Verdict::Held(Held::Watched),
-            Verdict::Held(Held::Duplicate),
             Verdict::Outranked("Ranked lower: Prefer high-resolution files".into()),
             Verdict::Skipped("Dropped".into()),
         ];
         for v in &verdicts {
-            let (title, answer) = explain_text(Some(v), 0);
+            let (title, answer) = explain_text(Some(v));
             assert!(title.starts_with("Why"), "{title}");
             assert!(answer.ends_with('.'), "{answer}");
         }
-        assert!(explain_text(verdicts.last(), 0).1.contains("Dropped"));
+        assert!(explain_text(verdicts.last()).1.contains("Dropped"));
     }
 }

@@ -104,8 +104,7 @@ pub enum TorrentEvent {
     FiltersChanged,
     ArchiveChanged,
     SettingsChanged,
-    /// Automatic downloads (8.11): waiting releases or the last check's summary changed; read
-    /// `waiting()` and `last_check()`.
+    /// What downloads by itself changed (#438): read `shows()` and `needs_choice()`.
     AutomaticChanged,
     /// Downloads started or stopped waiting for the API client, or it is being started
     /// (#285); read `client_wait()`.
@@ -126,6 +125,8 @@ pub struct ServiceConfig {
     /// The built-in client's default folder, for downloads without one (#361).
     pub default_folder: Option<PathBuf>,
     pub title_language: TitleLanguage,
+    /// Off: adult shows are nowhere in the app, so they do not download by themselves either.
+    pub show_adult: bool,
     /// AniList user name (`%user%`).
     pub username: String,
     /// Local time zone offset (east of UTC) for "today".
@@ -138,6 +139,7 @@ impl Default for ServiceConfig {
             data_dir: PathBuf::new(),
             default_folder: None,
             title_language: TitleLanguage::Romaji,
+            show_adult: false,
             username: String::new(),
             utc_offset_secs: 0,
         }
@@ -240,6 +242,10 @@ struct State {
     library: LibraryInfo,
     identifier: Option<Arc<dyn ReleaseIdentifier>>,
     next_feed_check: Option<i64>,
+    /// When the next episode on the Schedule is searched for (#438); 0 = look again what is due.
+    followed_at: Option<i64>,
+    /// Episodes the user has to choose a release for (#438).
+    choices: Vec<(MediaId, u32)>,
     pending: Pending,
     /// A manual check is running: further manual checks coalesce into it (2.3).
     manual_running: bool,
@@ -330,6 +336,8 @@ impl TorrentService {
                     library: LibraryInfo::default(),
                     identifier: None,
                     next_feed_check: None,
+                    followed_at: None,
+                    choices: Vec::new(),
                     pending: Pending::default(),
                     manual_running: false,
                     client_down: HashMap::new(),
@@ -419,6 +427,7 @@ impl TorrentService {
                 .then(|| now + i64::from(s.discovery.check_interval_min) * 60);
             st.identifier = None;
             st.pending.reexamine = true;
+            st.followed_at = Some(0);
         }
         #[cfg(feature = "builtin-client")]
         self.inner.builtin.set_settings(s.clients.builtin);
@@ -437,6 +446,7 @@ impl TorrentService {
         let mut st = self.state();
         st.config = c;
         st.pending.reexamine = true;
+        st.followed_at = Some(0);
         drop(st);
         self.wake();
     }
@@ -463,6 +473,7 @@ impl TorrentService {
         let mut st = self.state();
         st.identifier = None;
         st.pending.reexamine = true;
+        st.followed_at = Some(0);
         drop(st);
         self.wake();
     }
@@ -491,7 +502,7 @@ impl TorrentService {
 
     // ---- the loop (17) -------------------------------------------------------------------------
 
-    /// Background loop: feed auto-check, waiting releases, download queue. Sleeps
+    /// Background loop: feed auto-check, episodes from the Schedule, download queue. Sleeps
     /// until the next deadline or a command.
     pub async fn run(&self) {
         self.startup();
@@ -528,6 +539,10 @@ impl TorrentService {
         if !s.automatic.rules_migrated {
             s = self.migrate_rules(s);
         }
+        if !s.automatic.filters_migrated {
+            s = self.carry_filters(s);
+        }
+        self.report(self.inner.db.search_again(None, self.now()));
         self.report(self.inner.db.prune_downloads(self.now()));
         #[cfg(feature = "builtin-client")]
         self.remove_forgotten();
@@ -545,6 +560,7 @@ impl TorrentService {
             }
         });
         st.pending.reexamine = true;
+        st.followed_at = Some(0);
     }
 
     /// The default filters for a new install. Returns the settings to go on with.
@@ -566,8 +582,8 @@ impl TorrentService {
     }
 
     /// #165: turn the removed auto-downloader's rules into Torrent preferences, once. Its
-    /// switch carries over to automatic downloads (unless it only queued for approval), the
-    /// longest profile delay to "Wait for a better release", and a notice says what happened.
+    /// switch carries over to automatic downloads (unless it only queued for approval), and a
+    /// notice says what happened.
     fn migrate_rules(&self, mut s: TorrentSettings) -> TorrentSettings {
         let db = &self.inner.db;
         let (Some(rules), Some(profiles)) = (
@@ -599,9 +615,6 @@ impl TorrentService {
                 && !m.prefs.is_empty()
                 && !s.automatic.enabled;
             s.automatic.enabled |= turned_on;
-            if s.automatic.wait_minutes == 0 && !m.prefs.is_empty() {
-                s.automatic.wait_minutes = crate::prefs::wait_option(m.delay_minutes);
-            }
             let mut notes = m.notes;
             if s.autodl.enabled && !s.autodl.download_automatically {
                 notes.push(
@@ -621,6 +634,7 @@ impl TorrentService {
                 converted,
                 notes,
                 turned_on,
+                dropped: Vec::new(),
             })));
             self.emit(TorrentEvent::FiltersChanged);
         }
@@ -642,13 +656,13 @@ impl TorrentService {
     }
 
     fn next_wake(&self) -> Option<i64> {
-        let feed = {
+        let (feed, followed) = {
             let st = self.state();
-            if st.online { st.next_feed_check } else { None }
+            let online = |at: Option<i64>| at.filter(|_| st.online);
+            (online(st.next_feed_check), online(st.followed_at))
         };
-        let waiting = self.next_waiting_due();
         let download = self.inner.db.next_download_due().ok().flatten();
-        [feed, waiting, download].into_iter().flatten().min()
+        [feed, followed, download].into_iter().flatten().min()
     }
 
     /// Everything due now.
@@ -696,9 +710,9 @@ impl TorrentService {
                     Some(self.now() + i64::from(s.discovery.check_interval_min) * 60);
             }
         }
-        // 8.11.2: waiting releases whose time is up, between checks.
-        if self.next_waiting_due().is_some_and(|t| t <= now) {
-            self.run_due_waiting().await;
+        let followed = self.state().followed_at.is_some_and(|t| t <= now);
+        if online && followed {
+            self.run_followed().await;
         }
         self.process_downloads().await;
     }

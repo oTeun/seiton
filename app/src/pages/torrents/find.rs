@@ -36,6 +36,7 @@ use super::filters::new_input;
 use super::widgets::{MenuAnchor, caption, checkbox, read_input, select_box_with, set_input};
 use crate::nav::Page;
 use crate::pages::quiet_label;
+use crate::pages::releases::{PREFER_HINT, Release, star_button};
 use crate::state::AppState;
 
 /// Provider select value that searches every provider (replaces "Search across providers").
@@ -555,16 +556,16 @@ impl TorrentsPage {
         let Some(d) = self.ui.find.as_ref() else {
             return;
         };
-        let torrents: Vec<_> = d.selected.iter().map(|p| p.torrent.clone()).collect();
+        let torrents = d.selected.clone();
         if torrents.is_empty() {
             return;
         }
         let dest = read_input(&d.destination, cx);
-        let smart = d.smart_select && torrents.len() == 1 && torrents[0].is_batch;
+        let smart = d.smart_select && torrents.len() == 1 && torrents[0].torrent.is_batch;
         let deselect = d
             .files
             .as_ref()
-            .filter(|f| torrents.len() == 1 && f.key == selection_key(&torrents[0]))
+            .filter(|f| torrents.len() == 1 && f.key == selection_key(&torrents[0].torrent))
             .map(|f| f.unchecked.clone())
             .filter(|u| !u.is_empty());
         let selection = if smart {
@@ -654,7 +655,7 @@ impl TorrentsPage {
                     .pt(px(layout::SPACE_MD))
                     .pb(px(layout::SPACE_LG))
                     .child(download_options(&theme, d, cx))
-                    .child(drawer_actions(&theme, d, cx)),
+                    .child(drawer_actions(&theme, d, &self.state, cx)),
             );
         Some(modal_dismissable(
             "find-modal",
@@ -1614,7 +1615,12 @@ fn destination_row(theme: &Theme, d: &FindDrawer, cx: &mut Context<TorrentsPage>
 /// the row does not fit it wraps button by button (buttons never shrink, see
 /// `base_button`); the spacer fills the first line and `justify_end` keeps the wrapped
 /// buttons (Download last) on the right edge. `gap` also spaces the wrapped lines.
-fn drawer_actions(theme: &Theme, d: &FindDrawer, cx: &mut Context<TorrentsPage>) -> gpui::Div {
+fn drawer_actions(
+    theme: &Theme,
+    d: &FindDrawer,
+    state: &Entity<AppState>,
+    cx: &mut Context<TorrentsPage>,
+) -> gpui::Div {
     let n = d.selected.len();
     div()
         .mt(px(layout::SPACE_MD))
@@ -1634,27 +1640,7 @@ fn drawer_actions(theme: &Theme, d: &FindDrawer, cx: &mut Context<TorrentsPage>)
                 .on_click(cx.listener(|this, _, window, cx| this.find_in_feed(window, cx))),
         )
         .child(div().flex_1())
-        .when_some(d.selected.first().map(|t| t.torrent.clone()), |el, t| {
-            // #165: the picked release's group and resolution become the anime's Torrent
-            // preferences, set to Always.
-            let media_id = d.media_id;
-            el.child(
-                sized(btn_ghost(theme, "Follow this release"))
-                    .id("find-prefs")
-                    .tooltip(text_tooltip(
-                        "Save group & resolution to Torrent preferences",
-                    ))
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        let seed = super::prefs::PrefsSeed {
-                            group: t.release_group.clone(),
-                            resolution: t.resolution.clone(),
-                            always: true,
-                        };
-                        this.ui.find = None;
-                        this.open_torrent_prefs(media_id, Some(seed), window, cx);
-                    })),
-            )
-        })
+        .children(prefer_button(theme, d, state, cx))
         .child(
             sized(btn_primary_enabled(
                 theme,
@@ -1668,6 +1654,29 @@ fn drawer_actions(theme: &Theme, d: &FindDrawer, cx: &mut Context<TorrentsPage>)
             .id("find-download")
             .on_click(cx.listener(|this, _, _, cx| this.find_download(cx))),
         )
+}
+
+/// The star: this group and quality for the show from now on (#438), for the picked release.
+fn prefer_button(
+    theme: &Theme,
+    d: &FindDrawer,
+    state: &Entity<AppState>,
+    cx: &mut Context<TorrentsPage>,
+) -> Option<gpui::Stateful<gpui::Div>> {
+    let release = Release::of(&d.selected.first()?.torrent)?;
+    let id = d.media_id;
+    let on = state.read(cx).is_preferred(id, &release);
+    Some(
+        star_button(theme, on)
+            .size(px(CONTROL_H))
+            .id("find-prefer")
+            .tooltip(text_tooltip(PREFER_HINT))
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.state
+                    .update(cx, |s, cx| s.toggle_preferred(id, &release, cx));
+                cx.notify();
+            })),
+    )
 }
 
 #[cfg(test)]

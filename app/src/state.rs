@@ -849,6 +849,7 @@ impl AppState {
             SyncEvent::ScheduleUpdated => {
                 self.reload_airing();
                 self.data_version += 1;
+                self.services.torrents.schedule_changed();
             }
             SyncEvent::UpdateFailed { anime_id, error } => {
                 self.failed.insert(anime_id);

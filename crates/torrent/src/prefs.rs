@@ -347,7 +347,6 @@ pub struct LegacyProfile {
     pub min_seeders: u32,
     pub min_size: String,
     pub max_size: String,
-    pub delay_minutes: u32,
 }
 
 /// The rules as preferences, and what could not come along.
@@ -355,8 +354,6 @@ pub struct LegacyProfile {
 pub struct RuleMigration {
     /// One entry per anime, in rule order.
     pub prefs: Vec<(MediaId, TorrentPrefs)>,
-    /// Longest profile delay of the converted rules, in minutes (0 = none).
-    pub delay_minutes: u32,
     /// Plain sentences for the notice, per anime and then general.
     pub notes: Vec<String>,
 }
@@ -487,9 +484,6 @@ pub fn migrate_rules(
                 p.min_seeders > 0 || !p.min_size.trim().is_empty() || !p.max_size.trim().is_empty()
             });
         lost_sources |= !r.providers.is_empty();
-        out.delay_minutes = out
-            .delay_minutes
-            .max(used.iter().map(|p| p.delay_minutes).max().unwrap_or(0));
         out.prefs.push((r.media_id, p.normalized()));
     }
     if lost_scores {
@@ -511,19 +505,6 @@ pub fn migrate_rules(
         );
     }
     out
-}
-
-/// The "Wait for a better release" choice (11.0) for a profile delay: the shortest option that
-/// waits at least as long, at most 6 hours.
-pub fn wait_option(delay_minutes: u32) -> u32 {
-    const OPTIONS: [u32; 5] = [15, 30, 60, 120, 360];
-    if delay_minutes == 0 {
-        return 0;
-    }
-    OPTIONS
-        .into_iter()
-        .find(|o| *o >= delay_minutes)
-        .unwrap_or(360)
 }
 
 #[cfg(test)]
@@ -730,7 +711,6 @@ mod tests {
                         ..Default::default()
                     },
                 ],
-                delay_minutes: 20,
                 ..Default::default()
             },
             LegacyProfile {
@@ -768,7 +748,6 @@ mod tests {
         assert_eq!(p.require, ["Multi-Subs"]);
         assert_eq!(p.exclude, ["HEVC", "x265", "Batch"]);
         assert_eq!(p.new_episodes, NewEpisodes::Always);
-        assert_eq!(m.delay_minutes, 20);
         let notes = m.notes.join("\n");
         for part in [
             "Erai-raws was dropped",
@@ -780,8 +759,5 @@ mod tests {
         ] {
             assert!(notes.contains(part), "{part} missing from {notes}");
         }
-        assert_eq!(wait_option(m.delay_minutes), 30);
-        assert_eq!(wait_option(0), 0);
-        assert_eq!(wait_option(5000), 360);
     }
 }

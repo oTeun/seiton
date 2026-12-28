@@ -1607,6 +1607,7 @@ impl CollectionPage {
                     this.open_menu_at(
                         ContextMenu {
                             anime: first,
+                            episode: None,
                             position: ev.position,
                         },
                         sub,

@@ -1,5 +1,5 @@
-//! Torrents page (TOR-05..07): the [`TorrentsPage`] entity, [`PageEvent`], the header and
-//! automatic-downloads status bar, and tab dispatch.
+//! Torrents page (TOR-05..07): the [`TorrentsPage`] entity, [`PageEvent`], the header and tab
+//! dispatch.
 //!
 //! Split into submodules by concern:
 //! - [`feed`]: feed table, marking, grouping, sorting
@@ -9,14 +9,12 @@
 //! - [`widgets`]: shared widgets and formatting helpers
 //! - [`find`]: "Find torrents" drawer
 //! - [`filters`]: torrent filters list and editor
-//! - [`prefs`]: per-anime Torrent preferences dialog
 
 mod archive;
 mod feed;
 mod filters;
 mod find;
 mod overlays;
-mod prefs;
 mod queue;
 mod widgets;
 
@@ -30,20 +28,18 @@ use gpui::{
 };
 use gpui_base::input::InputState;
 use seiton_ui::button::{btn_ghost, btn_primary, icon_button};
-use seiton_ui::cut_text::cut_text;
 use seiton_ui::dialog::text_tooltip;
 use seiton_ui::icons::{Icon, icon};
-use seiton_ui::menu::popover_card;
 use seiton_ui::tabs::{underline_bar, underline_tab};
 use seiton_ui::theme::{Theme, layout};
 use seiton_ui::typography::ui_size;
 
+use widgets::select_box_placeholder;
 pub(crate) use widgets::{SelectHost, caption, read_input, select_box, set_input};
-use widgets::{clock_time, select_box_placeholder};
 
 use feed::Col;
 use overlays::Explain;
-use widgets::{POPOVER_OFFSET, client_short, feed_search_field, float_top};
+use widgets::feed_search_field;
 
 use super::text_field;
 use crate::nav::Page;
@@ -89,7 +85,6 @@ pub(crate) struct TorrentsUi {
     row_h: Rc<Cell<f32>>,
     /// Cached filtered, counted and sorted Feed groups for the current feed/verdicts/view/sort.
     feed_cache: Option<Rc<feed::PreparedFeed>>,
-    transfers_polling: bool,
     /// The "Why?" dialog: raw title, filter trace, the row's verdict (8.11.4) and its anime.
     explain: Option<Explain>,
     /// Bumped each time the "Why?" dialog opens so an older trace never overwrites a newer one.
@@ -102,8 +97,6 @@ pub(crate) struct TorrentsUi {
     /// Archive reason filter (redesign): None = all.
     archive_reason: Option<&'static str>,
     filters: filters::FilterUi,
-    /// The Torrent preferences dialog (8.12).
-    prefs: Option<prefs::PrefsDialog>,
     find: Option<find::FindDrawer>,
 }
 
@@ -124,7 +117,6 @@ impl TorrentsUi {
             reveal: false,
             row_h: Rc::default(),
             feed_cache: None,
-            transfers_polling: false,
             explain: None,
             explain_seq: 0,
             confirm: None,
@@ -132,13 +124,12 @@ impl TorrentsUi {
             feed_search: feed_search_field(window, cx),
             archive_reason: None,
             filters: Default::default(),
-            prefs: None,
             find: None,
         }
     }
     /// Esc on the Torrents page (#14): the open select or menu first, then the explain and
-    /// confirm dialogs. The filter editor and Torrent preferences keep their Cancel button so
-    /// Esc cannot drop typed edits; `ClearSearch` closes the Find drawer.
+    /// confirm dialogs. The filter editor keeps its Cancel button so Esc
+    /// cannot drop typed edits; `ClearSearch` closes the Find drawer.
     fn close_on_escape(&mut self) -> bool {
         self.open.take().is_some()
             || self.menu.take().is_some()
@@ -162,7 +153,6 @@ impl TorrentsUi {
             || self.col_menu.is_some()
             || self.explain.is_some()
             || self.confirm.is_some()
-            || self.prefs.is_some()
             || self.find.is_some()
     }
 }
@@ -173,7 +163,7 @@ impl TorrentsUi {
 pub enum PageEvent {
     /// Open Settings at this page (the Torrents header's Settings button).
     OpenSettings(super::settings::SettingsPage),
-    /// Open Settings > Torrents at this place (the automatic downloads card).
+    /// Open Settings > Torrents at this place.
     OpenTorrentSettings(super::settings::TorrentPlace),
     /// Search AniList for this title (feed row menu).
     SearchAniList(String),
@@ -408,21 +398,16 @@ impl TorrentsPage {
             .child(div().pt(px(4.0)).child(body))
     }
 
-    /// Once after updating (#165): the auto-downloader is gone and its rules became Torrent
-    /// preferences. Lists the anime and what could not come along, until "Got it".
+    /// Once after updating: automatic downloads follow the Schedule (#438). Lists the filters that
+    /// no longer count and what the old rules could not bring along, until "Got it".
     fn rules_notice_card(&mut self, theme: &Theme, cx: &mut Context<Self>) -> Option<Div> {
         let n = self.state.read(cx).torrent.rules_notice.clone()?;
-        let mut text = match n.converted.as_slice() {
-            [] => {
-                "Auto-downloader was replaced by filters in Settings \u{203a} Torrents.".to_string()
-            }
-            titles => format!(
-                "Auto-downloader rules for {} moved to Torrent preferences.",
-                titles.join(", ")
-            ),
-        };
-        if n.turned_on {
-            text.push_str(" Automatic downloads stay on.");
+        let mut text = "My list on the Schedule is what downloads.".to_string();
+        if !n.dropped.is_empty() {
+            text.push_str(&format!(
+                " These filters no longer decide that: {}.",
+                n.dropped.join(", ")
+            ));
         }
         let got_it = btn_primary(theme, "Got it")
             .id("tor-rules-notice-ok")
@@ -453,7 +438,7 @@ impl TorrentsPage {
                 .child(
                     div()
                         .font_weight(gpui::FontWeight::SEMIBOLD)
-                        .child("Auto-downloader rules are now filters"),
+                        .child("Automatic downloads follow the Schedule"),
                 )
                 .child(caption(theme, text))
                 .children(n.notes.into_iter().map(|note| {
@@ -481,7 +466,7 @@ impl TorrentsPage {
         )
     }
 
-    /// One line above the tabs: automatic downloads, then the client, the source and Check now.
+    /// One line above the tabs: the client, the source and Check now.
     fn torrents_header(&mut self, theme: &Theme, cx: &mut Context<Self>) -> Div {
         // Only what the header shows is copied out (#253), not the settings and every source.
         let (checking, source_id, source_options) = {
@@ -497,39 +482,30 @@ impl TorrentsPage {
         };
         self.probe_client(cx);
 
-        // One plate per view: while the setup card offers "Turn on", Check now steps back.
-        let intro_up = {
-            let t = &self.state.read(cx);
-            !t.torrent.settings.automatic.enabled && !t.session.torrents.automatic_intro_dismissed
-        };
         let check_label = if checking {
             "Checking\u{2026}"
         } else {
             "Check now"
         };
-        let check = if intro_up {
-            btn_ghost(theme, check_label)
-        } else {
-            btn_primary(theme, check_label)
-        }
-        .id("tor-check")
-        .tooltip(text_tooltip("Ctrl+click to reload cached feed"))
-        .when(checking, |el| el.opacity(0.6))
-        .on_click(cx.listener(|this, ev: &ClickEvent, window, cx| {
-            let svc = this.tor_svc(cx);
-            if ev.modifiers().secondary() {
-                svc.reload_cached();
-            } else {
-                svc.check_now();
-            }
-            this.ui.selected = None;
-            this.ui.tab = TorTab::Feed;
-            this.state.update(cx, |s, _| s.torrent.new_results = false);
-            // Both end a feed search: the field goes back to empty.
-            let field = this.ui.feed_search.clone();
-            set_input(&field, "", window, cx);
-            cx.notify();
-        }));
+        let check = btn_primary(theme, check_label)
+            .id("tor-check")
+            .tooltip(text_tooltip("Ctrl+click to reload cached feed"))
+            .when(checking, |el| el.opacity(0.6))
+            .on_click(cx.listener(|this, ev: &ClickEvent, window, cx| {
+                let svc = this.tor_svc(cx);
+                if ev.modifiers().secondary() {
+                    svc.reload_cached();
+                } else {
+                    svc.check_now();
+                }
+                this.ui.selected = None;
+                this.ui.tab = TorTab::Feed;
+                this.state.update(cx, |s, _| s.torrent.new_results = false);
+                // Both end a feed search: the field goes back to empty.
+                let field = this.ui.feed_search.clone();
+                set_input(&field, "", window, cx);
+                cx.notify();
+            }));
         let source = select_box_placeholder(
             theme,
             self.ui.open.as_deref(),
@@ -556,299 +532,16 @@ impl TorrentsPage {
                 ));
             }));
         let client = self.client_status_button(theme, cx);
-        let automatic = self.automatic_card(theme, cx);
-        // One line: the page is the feed below it. Automation on the left, the client, the
-        // source and Check now on the right. Every control is one control high and the status
-        // truncates instead of wrapping, so the row keeps its height in every state (#348); only
-        // a window too narrow for the switch and title wraps the right group whole.
         div()
             .flex()
             .flex_row()
-            .flex_wrap()
             .items_center()
+            .justify_end()
             .min_h(ui_size(layout::CONTROL_H))
-            .gap(px(layout::SPACE_MD))
-            .child(automatic)
-            .child(
-                div()
-                    .flex_none()
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .gap(px(layout::SPACE_SM))
-                    .child(client)
-                    .child(source)
-                    .child(check)
-                    .child(settings_btn),
-            )
-    }
-
-    /// Automatic downloads status (8.11.4): the switch, what the last check did (which opens its
-    /// details, the next check in its tooltip), and what holds downloads back (background checks
-    /// off, the client starting). The client's state shows once, on its chip.
-    fn automatic_card(&mut self, theme: &Theme, cx: &mut Context<Self>) -> Div {
-        const KEY: &str = "tor-check-pop";
-        let svc = self.tor_svc(cx);
-        let now = AppState::now();
-        // Only the three settings the card shows are copied, not all of them (#253), and the
-        // selected client's wait (#285).
-        let (on, client, auto_check, last, checking, waiting, wait) = {
-            let s = self.state.read(cx);
-            let t = &s.torrent;
-            let client = t.settings.download.client;
-            (
-                t.settings.automatic.enabled,
-                client,
-                t.settings.discovery.auto_check,
-                t.last_check.clone(),
-                t.checking,
-                t.waiting.len(),
-                t.client_wait.clone().filter(|w| w.client == client),
-            )
-        };
-        let switch = seiton_ui::toggle::toggle_switch(theme, "tor-auto", on)
-            .id("tor-auto-sw")
-            .on_click(cx.listener(move |this, _, _, cx| {
-                this.state.update(cx, |s, _| {
-                    s.update_torrent_settings(|t| t.automatic.enabled = !on);
-                    s.session.torrents.automatic_intro_dismissed = true;
-                    s.save_session();
-                    // Turning on acts at once: what the Feed says will download, downloads.
-                    if !on {
-                        s.services.torrents.check_now();
-                    }
-                });
-                cx.notify();
-            }));
-        let title = div()
-            .flex_none()
-            .font_weight(gpui::FontWeight::SEMIBOLD)
-            .child("Automatic downloads");
-
-        // What the last check did.
-        let mut outcome: Vec<String> = Vec::new();
-        if checking {
-            outcome.push("Checking\u{2026}".into());
-        } else if let Some(c) = &last {
-            outcome.push(format!("Last check {}", clock_time(c.at, now)));
-            if c.automatic && !c.downloaded.is_empty() {
-                // #285: a queue that starts on a button has not downloaded them yet.
-                let what = if c.held { "on hold" } else { "downloading" };
-                outcome.push(format!("{} {what}", c.downloaded.len()));
-            }
-            // Waiting releases now, not at the check: Download now and Skip remove them.
-            if on && waiting > 0 {
-                outcome.push(format!("{waiting} delayed"));
-            }
-            if c.skipped_total() > 0 {
-                outcome.push(format!("{} skipped", c.skipped_total()));
-            }
-            if outcome.len() == 1 {
-                outcome.push("nothing new".into());
-            }
-        } else {
-            outcome.push("Not checked yet".into());
-        }
-
-        // What stops it, on the same row. The routine next check goes in the outcome's tooltip.
-        let starting = wait.as_ref().is_some_and(|w| w.starting);
-        let next_check = svc
-            .next_check_at()
-            .filter(|_| !checking)
-            .map(|at| format!("Next check {}", clock_time(at, now)));
-        let next: Option<AnyElement> = if on && !auto_check {
-            Some(
-                div()
-                    .id("tor-auto-bg-off")
-                    .min_w_0()
-                    .truncate()
-                    .cursor_pointer()
-                    .text_size(ui_size(layout::TEXT_SMALL))
-                    .text_color(theme.warning)
-                    .child(cut_text("Background checks off \u{2014} click to enable"))
-                    .on_click(cx.listener(|_, _, _, cx| {
-                        cx.emit(PageEvent::OpenTorrentSettings(
-                            super::settings::TorrentPlace::Advanced,
-                        ));
-                    }))
-                    .into_any_element(),
-            )
-        } else if on && starting {
-            Some(
-                caption(theme, format!("Starting {}\u{2026}", client_short(client)))
-                    .flex_none()
-                    .into_any_element(),
-            )
-        } else {
-            None
-        };
-
-        // The outcome itself opens the check's details. It is one control high, so its
-        // popover opens at the same offset as the selects beside it, and it truncates before
-        // anything wraps (#348).
-        let open = self.ui.open.as_deref() == Some(KEY);
-        let outcome_text = div()
-            .min_w_0()
-            .truncate()
-            .text_size(ui_size(layout::TEXT_SMALL))
-            .child(cut_text(outcome.join(" \u{b7} ")));
-        let outcome_el = match last.clone() {
-            Some(c) => {
-                let text_color = theme.text;
-                let trigger = div()
-                    .id("tor-check-details")
-                    .h(ui_size(layout::CONTROL_H))
-                    .min_w_0()
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .gap(px(layout::SPACE_XS))
-                    .cursor_pointer()
-                    .text_color(if open { theme.text } else { theme.text_muted })
-                    .hover(move |s| s.text_color(text_color))
-                    .child(outcome_text)
-                    .child(icon(Icon::ChevronDown).size(px(12.0)).flex_none())
-                    .when_some(next_check, |el, t| el.tooltip(text_tooltip(t)))
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        let t = &mut this.ui;
-                        t.open = if t.open.as_deref() == Some(KEY) {
-                            None
-                        } else {
-                            Some(KEY.to_string())
-                        };
-                        cx.notify();
-                    }));
-                let mut el = div().relative().min_w_0().child(trigger);
-                if open {
-                    let card = self.check_summary_card(theme, &c, now, cx);
-                    el = el.child(float_top(
-                        "tor-check-pop-float",
-                        div().child(card),
-                        POPOVER_OFFSET,
-                        cx,
-                    ));
-                }
-                el
-            }
-            None => div()
-                .min_w_0()
-                .text_color(theme.text_muted)
-                .child(outcome_text),
-        };
-
-        div()
-            .flex_1()
-            .flex()
-            .flex_row()
-            .items_center()
-            .gap(px(layout::SPACE_MD))
-            .child(switch)
-            .child(title)
-            .child(outcome_el)
-            .children(next)
-    }
-
-    /// The last check, item by item (status card > Details, 8.11.4).
-    fn check_summary_card(
-        &mut self,
-        theme: &Theme,
-        c: &seiton_torrent::automatic::CheckSummary,
-        now: i64,
-        cx: &mut Context<Self>,
-    ) -> gpui::Stateful<Div> {
-        let heading = |text: String| {
-            div()
-                .pt(px(layout::SPACE_SM))
-                .text_size(ui_size(layout::TEXT_SMALL))
-                .font_weight(gpui::FontWeight::SEMIBOLD)
-                .child(SharedString::from(text))
-        };
-        let line = |left: String, right: String| {
-            div()
-                .flex()
-                .flex_row()
-                .gap(px(layout::SPACE_MD))
-                .text_size(ui_size(layout::TEXT_SMALL))
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .truncate()
-                        .child(cut_text(left).in_menu()),
-                )
-                .child(caption(theme, right))
-        };
-        let torrent_word = if c.looked_at == 1 {
-            "torrent"
-        } else {
-            "torrents"
-        };
-        let mut intro = format!(
-            "Checked {} · {} {torrent_word}",
-            clock_time(c.at, now),
-            c.looked_at
-        );
-        if c.searches > 0 {
-            intro.push_str(&format!(
-                " · {} group search{}",
-                c.searches,
-                if c.searches == 1 { "" } else { "es" }
-            ));
-        }
-        let mut body = div()
-            .flex()
-            .flex_col()
-            .gap(px(3.0))
-            .p(px(layout::SPACE_MD))
-            .child(caption(theme, intro));
-        if !c.automatic {
-            body = body.child(caption(theme, "Automatic downloads were off."));
-        }
-        if !c.downloaded.is_empty() {
-            let what = if c.held { "On hold" } else { "Downloading" };
-            body = body.child(heading(format!("{what} ({})", c.downloaded.len())));
-            for t in c.downloaded.iter().take(12) {
-                body = body.child(line(t.clone(), String::new()));
-            }
-        }
-        if !c.waiting.is_empty() {
-            body = body.child(heading(format!(
-                "Waiting for a better release ({})",
-                c.waiting.len()
-            )));
-            for (t, at) in c.waiting.iter().take(12) {
-                body = body.child(line(t.clone(), format!("until {}", clock_time(*at, now))));
-            }
-        }
-        if !c.skipped.is_empty() {
-            body = body.child(heading(format!("Skipped ({})", c.skipped_total())));
-            for (reason, n) in &c.skipped {
-                body = body.child(line(reason.clone(), n.to_string()));
-            }
-        }
-        popover_card(theme)
-            .id("tor-check-pop-card")
-            .w(px(420.0))
-            .max_h(px(440.0))
-            .overflow_y_scroll()
-            .child(body)
-            .child(
-                div()
-                    .flex()
-                    .flex_row()
-                    .justify_end()
-                    .gap(px(layout::SPACE_XS))
-                    .p(px(6.0))
-                    .child(
-                        btn_ghost(theme, "Settings")
-                            .id("tor-check-pop-settings")
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.ui.open = None;
-                                cx.emit(PageEvent::OpenTorrentSettings(
-                                    super::settings::TorrentPlace::Page,
-                                ));
-                            })),
-                    ),
-            )
+            .gap(px(layout::SPACE_SM))
+            .child(client)
+            .child(source)
+            .child(check)
+            .child(settings_btn)
     }
 }

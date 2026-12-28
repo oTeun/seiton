@@ -36,7 +36,7 @@ Your list lives on your computer. Everything works offline and **syncs to AniLis
 <td width="50%" valign="top">
 
 **Automatic downloads**<br>
-Follow RSS feeds and new episodes go straight to your torrent client.
+New episodes of the shows on your schedule download as soon as they are out.
 
 </td>
 </tr>

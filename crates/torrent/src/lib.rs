@@ -27,7 +27,7 @@
 //!   `check_now`, `reload_cached` (Ctrl+click), `search(title)`, `search_anime(id)`,
 //!   `clear_search`, `mark(keys, checked)`, `discard(keys)`, `discard_marked`,
 //!   `download(keys)`, `download_marked`, `discard_all_for_anime(id)`,
-//!   `select_fansub(id, group, resolution)`, `explain(feed, key)` (decision trace), `next_check_at` (countdown).
+//!   `explain(feed, key)` (decision trace), `next_check_at` (countdown).
 //!   Row helpers: [`examine::display_title`], [`examine::display_group`],
 //!   [`examine::episode_text`], [`examine::video_text`], [`util::format_size`],
 //!   [`util::format_local`].
@@ -49,15 +49,15 @@
 //! * Released-episode hint (7.6): `released_episode(id)` / `released_episode_hints()` (kv
 //!   `torrent.released_episodes`); the app raises the list's airing estimate with it
 //!   (`seiton_core::Anime::last_aired_episode_hinted`).
-//! * Automatic downloads (8.11, #165): `settings().automatic` switches them on; every check
-//!   then downloads what the filters select. `waiting` / `download_waiting_now` /
-//!   `skip_waiting` (wait for a better release), `last_check` ([`automatic::CheckSummary`]),
-//!   event `AutomaticChanged`; [`automatic::reason_label`] gives an item's skip reason from
-//!   [`model::Decision`].
-//! * Torrent preferences (8.12, #165): `torrent_prefs(id)` ([`prefs::PrefsInFilters`]) and
-//!   `set_torrent_prefs(id, prefs)` keep one anime's group, resolution, words and "Download new
-//!   episodes" choice as its "[Show]" filter. `rules_notice` / `dismiss_rules_notice`: the
-//!   one-time notice after the auto-downloader's rules were converted (13).
+//! * Automatic downloads (8.11, #438): `settings().automatic` switches them on; the episodes of
+//!   the Schedule's My list then download when they are out ([`follow`]). `schedule_changed`:
+//!   the air times changed. `shows` / `edit_show`: what a show has of its own ([`follow::Show`]:
+//!   on or off, offset, group and quality), `prefer_release` (the star), `needs_choice`, event
+//!   `AutomaticChanged`.
+//! * One episode by a click: `want_episode` and `download_episode`, with the release
+//!   [`pick::pick`] takes for automatic downloads too.
+//! * `rules_notice` / `dismiss_rules_notice`: the one-time notice of what an update could not
+//!   take along ([`carry`]).
 //! * Settings (11): `settings`/`set_settings` ([`settings::TorrentSettings`], persisted in the
 //!   store's `kv`), `sources`/`save_source`/`delete_source` ([`feed::builtin_sources`],
 //!   [`feed::SUBSPLEASE_PRESETS`]), `test_feed(url)`, `test_client(kind)`,
@@ -69,7 +69,7 @@
 //! Pure: [`model`], [`feed`] (RSS + per-source extraction), [`magnet`] (hashes, bencode),
 //! [`examine`] (identification with `seiton-matching`, categories, filter passes),
 //! [`filter`], [`format`] (Taiga's `%var%`/`$func()` engine), [`search`],
-//! [`automatic`], [`prefs`], [`download`], [`notify`], [`util`]. IO: [`repo`] (torrent-owned SQLite tables,
+//! [`automatic`], [`follow`], [`pick`], [`carry`], [`prefs`], [`download`], [`notify`], [`util`]. IO: [`repo`] (torrent-owned SQLite tables,
 //! own migration counter), [`net`] (HTTP transport, launcher), [`clients`] (qBittorrent,
 //! Transmission), `builtin` (the embedded engine, feature `builtin-client`, #361), [`lookup`] (store -> anime views/identifier), [`service`].
 //!
@@ -99,17 +99,20 @@
 pub mod automatic;
 #[cfg(feature = "builtin-client")]
 pub mod builtin;
+pub mod carry;
 pub mod clients;
 pub mod download;
 pub mod examine;
 pub mod feed;
 pub mod filter;
+pub mod follow;
 pub mod format;
 pub mod lookup;
 pub mod magnet;
 pub mod model;
 pub mod net;
 pub mod notify;
+pub mod pick;
 pub mod prefs;
 pub mod qbit_config;
 pub mod repo;
@@ -127,6 +130,6 @@ pub use net::{Http, Launcher, ReqwestHttp, SystemLauncher};
 pub use notify::{Notification, NotificationKind};
 pub use service::{
     ClientWait, Clock, SearchRequest, SearchResponse, ServiceConfig, SystemClock, TokioClock,
-    TorrentEvent, TorrentService,
+    TorrentEvent, TorrentService, TransferAction,
 };
 pub use settings::{ClientKind, ClientSecrets, TorrentSettings};

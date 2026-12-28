@@ -17,6 +17,7 @@ mod list_library;
 mod menu_items;
 pub(crate) mod now_playing;
 mod play_menu;
+pub(crate) mod releases;
 pub(crate) mod schedule;
 mod selection;
 pub(crate) mod settings;
@@ -366,6 +367,7 @@ impl Shell {
         // Overlays belong to the page they opened on. Otherwise Esc closes one that is no
         // longer drawn instead of clearing the new page's search.
         self.collections.update(cx, |p, cx| p.page_changed(cx));
+        self.releases = None;
         self.pages.browser.menu = None;
         self.pages.browser.matching = None;
         self.close_settings_overlays(cx);
@@ -541,20 +543,6 @@ impl Shell {
         cx.notify();
     }
 
-    /// Open an anime's Torrent preferences over the current page (anime page). The dialog
-    /// belongs to the Torrents page, like the Find drawer.
-    pub(crate) fn open_torrent_prefs(
-        &mut self,
-        id: AnimeId,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.torrents.update(cx, |t, cx| {
-            t.open_torrent_prefs(id, None, window, cx);
-        });
-        cx.notify();
-    }
-
     /// Esc closes the topmost menu or dialog that `ClearSearch` does not close itself
     /// (#14): page popovers first, then dialogs. True when something closed. The batch
     /// Notes editor keeps its text on Esc (Cancel closes it), like the other editors.
@@ -614,6 +602,7 @@ impl Shell {
         let in_list = row.is_some();
         let unrecognized = state.now.unrecognized.is_some();
         let available = state.available_episodes(id);
+        let releases = menu.episode.clone().filter(|e| e.has_card(state));
         let on_anime_page = matches!(state.page(), Page::Anime(p) if p == id);
         // #303: only the items that apply in this state.
         let shows = menu_items::AnimeMenuFacts {
@@ -699,29 +688,30 @@ impl Shell {
             ));
         }
 
-        // Torrents, files, now playing; Torrent preferences and trailer stay in the anime page's
-        // More menu only.
+        // Torrents, files, now playing; the trailer stays in the anime page's More menu only.
         let mut files: Vec<AnyElement> = Vec::new();
-        if shows.find_torrents {
+        if let Some(of) = releases {
+            let at = gpui::Bounds::new(menu.position, Default::default());
             files.push(
-                item("find-torrents", Some(Icon::Magnet), "Find torrents".into())
+                item("releases", Some(Icon::Magnet), "Releases".into())
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.menu = None;
-                        this.open_find_torrents(id, None, window, cx);
+                        this.open_releases(of.clone(), at, window, cx);
                     }))
                     .into_any_element(),
             );
         }
-        if on_anime_page {
+        if shows.find_torrents {
+            let n = menu.episode.as_ref().map(|e| e.n);
             files.push(
                 item(
-                    "torrent-prefs",
-                    Some(Icon::Filter),
-                    "Torrent preferences\u{2026}".into(),
+                    "find-torrents",
+                    Some(Icon::Search),
+                    "Find torrents\u{2026}".into(),
                 )
                 .on_click(cx.listener(move |this, _, window, cx| {
                     this.menu = None;
-                    this.open_torrent_prefs(id, window, cx);
+                    this.open_find_torrents(id, n, window, cx);
                 }))
                 .into_any_element(),
             );

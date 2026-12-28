@@ -45,6 +45,8 @@ pub struct Shell {
     pub(crate) filter: SharedString,
     pub(crate) selected: Option<AnimeId>,
     pub(crate) menu: Option<ContextMenu>,
+    /// The releases of an episode, open beside it (#438).
+    pub(crate) releases: Option<Entity<crate::pages::releases::Releases>>,
     pub(crate) confirm: Option<Confirm>,
     /// Exit animations of the context menu and confirmations (MOTION.md 3.2).
     pub(crate) menu_fx: seiton_ui::motion::Presence<ContextMenu>,
@@ -102,6 +104,8 @@ pub struct Shell {
 #[derive(Clone, Debug)]
 pub struct ContextMenu {
     pub anime: AnimeId,
+    /// The episode it was opened on, on the Schedule.
+    pub episode: Option<crate::pages::releases::EpisodeRef>,
     pub position: Point<Pixels>,
 }
 
@@ -223,6 +227,14 @@ impl Shell {
             this.on_page_event(ev.clone(), window, cx)
         })
         .detach();
+        cx.subscribe_in(
+            &state,
+            window,
+            |this, _, ev: &crate::episode_downloads::ReleaseNotFound, window, cx| {
+                this.open_find_torrents(ev.id, Some(ev.episode), window, cx);
+            },
+        )
+        .detach();
         let scroll = ScrollHandle::new();
         let history =
             cx.new(|cx| crate::pages::history::HistoryPage::new(state.clone(), scroll.clone(), cx));
@@ -297,6 +309,7 @@ impl Shell {
             filter: SharedString::default(),
             selected: None,
             menu: None,
+            releases: None,
             confirm: None,
             menu_fx: Default::default(),
             confirm_fx: Default::default(),
@@ -780,6 +793,7 @@ impl Shell {
     fn on_clear_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if cx.stop_active_drag(window)
             || self.menu.take().is_some()
+            || self.releases.take().is_some()
             || self.anime.update(cx, |a, cx| a.close_on_escape(cx))
             || self.pages.browser.file_menu.take().is_some()
             || self.close_setup_helper()
@@ -971,6 +985,7 @@ impl Render for Shell {
             .child(self.render_titlebar(frame, window, cx))
             .children(self.render_drop_shelf(&theme, sidebar_w, window, cx))
             .children(self.render_menu(window, cx))
+            .children(self.releases.clone())
             .children(self.render_dialog(window, cx))
             .children(
                 self.torrents

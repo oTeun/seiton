@@ -5,6 +5,8 @@
 //! Persisted by the service as JSON in the store's `kv` table (`torrent.settings`): the store
 //! cannot depend on this crate, so the section does not live in `settings.json`.
 
+use crate::pick::Wishes;
+use seiton_core::ListStatus;
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -320,20 +322,22 @@ impl Default for LegacyAutoDlSettings {
     }
 }
 
-/// Automatic downloads (8.11, #165): the filter path downloads what the filters select, without a
-/// click. Replaces Taiga's `new_action = download` and, later, the Seanime auto-downloader.
+/// Automatic downloads (8.11, #438): the episodes on the Schedule download when they are out.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AutomaticSettings {
     /// Off for new installs; on after migration for `new_action = download`.
     pub enabled: bool,
-    /// Wait this many minutes after an episode's first release, then take the best one found.
-    /// 0 = download at once. 0..=1440.
-    pub wait_minutes: u32,
+    /// The releases every show takes, unless it has wishes of its own.
+    pub wishes: Wishes,
+    /// Statuses switched off in the Schedule's filter: not shown there, not downloaded.
+    pub hidden_statuses: Vec<ListStatus>,
     /// `discovery.new_action` was folded into `enabled`.
     pub migrated: bool,
     /// The auto-downloader's rules became Torrent preferences (#165).
     pub rules_migrated: bool,
+    /// The filters became `wishes` and the wishes of a show (#438).
+    pub filters_migrated: bool,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -359,7 +363,6 @@ impl TorrentSettings {
             self.discovery.new_action = NewAction::Notify;
             self.automatic.migrated = true;
         }
-        self.automatic.wait_minutes = self.automatic.wait_minutes.min(1440);
         self.discovery.check_interval_min = self.discovery.check_interval_min.clamp(10, 3600);
         let builtin = &mut self.clients.builtin;
         for limit in [&mut builtin.down_limit_kib, &mut builtin.up_limit_kib] {
@@ -412,12 +415,12 @@ mod tests {
         )
         .unwrap();
         assert!(old.download.use_magnet);
-        assert_eq!(old.automatic.wait_minutes, 30);
         assert_eq!(old.discovery.source_id, "nyaa");
         assert!(old.filter.filters_initialized && old.clients.builtin.upnp);
         let saved = serde_json::to_string(&old).unwrap();
         for gone in [
             "search_url_override",
+            "wait_minutes",
             "sort_by",
             "sort_order",
             "torrent_file_dir",
@@ -501,7 +504,6 @@ mod tests {
     fn download_immediately_becomes_automatic_downloads() {
         let fresh = TorrentSettings::default().validated();
         assert!(!fresh.automatic.enabled && fresh.automatic.migrated);
-        assert_eq!(fresh.automatic.wait_minutes, 0);
 
         let old: TorrentSettings =
             serde_json::from_str(r#"{"discovery":{"new_action":"download"}}"#).unwrap();
@@ -513,10 +515,6 @@ mod tests {
         let mut off = v.clone();
         off.automatic.enabled = false;
         assert!(!off.validated().automatic.enabled);
-
-        let long: TorrentSettings =
-            serde_json::from_str(r#"{"automatic":{"wait_minutes":99999}}"#).unwrap();
-        assert_eq!(long.validated().automatic.wait_minutes, 1440);
     }
 
     #[test]

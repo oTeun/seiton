@@ -20,7 +20,7 @@ use seiton_torrent::clients::{AddOutcome, AddRequest, ClientBackend, ClientCache
 use seiton_torrent::download::{DownloadState, FileSelection};
 use seiton_torrent::model::TorrentItem;
 use seiton_torrent::net::{BoxFuture, Http, HttpError, HttpRequest, HttpResponse};
-use seiton_torrent::search::ProviderTorrent;
+use seiton_torrent::search::{ProviderTorrent, TorrentPreview};
 use seiton_torrent::service::{ServiceConfig, SystemClock, TransferAction};
 use seiton_torrent::settings::ClientSettings;
 use seiton_torrent::{ClientKind, ClientSecrets, ReqwestHttp, SystemLauncher, TorrentService};
@@ -143,9 +143,9 @@ impl Http for TorrentHost {
 
 /// A search result. `.torrent` items carry no info hash: with a hash the service hands API
 /// clients a magnet (14.2), which never gets its metadata here because there are no peers.
-fn item(title: &str, link: &str, hash: &str) -> ProviderTorrent {
+fn item(title: &str, link: &str, hash: &str) -> TorrentPreview {
     let magnet = link.starts_with("magnet:");
-    ProviderTorrent::from_item(&TorrentItem {
+    let torrent = ProviderTorrent::from_item(&TorrentItem {
         key: hash.into(),
         source_id: "live".into(),
         title: title.into(),
@@ -153,7 +153,12 @@ fn item(title: &str, link: &str, hash: &str) -> ProviderTorrent {
         magnet: magnet.then(|| link.into()),
         info_hash: magnet.then(|| hash.into()),
         ..Default::default()
-    })
+    });
+    TorrentPreview {
+        torrent,
+        episode: None,
+        range: None,
+    }
 }
 
 // ---- raw checks the client trait does not expose -------------------------------------------

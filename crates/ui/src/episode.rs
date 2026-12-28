@@ -38,10 +38,114 @@ const BAR_H: f32 = 3.0;
 pub enum EpisodeAction {
     /// The file is in the library: play (or resume) it.
     Play,
-    /// Aired without a file: find torrents.
+    /// Aired without a file: download it.
     Download,
     /// Not aired yet: the clock, and a shake.
     NotAired,
+    /// A release is searched for.
+    Searching,
+    /// It downloads: pause, and go on.
+    Pause,
+    Resume,
+    /// The download failed.
+    Retry,
+    /// Nothing to do but wait: no ring.
+    Wait,
+}
+
+impl EpisodeAction {
+    fn glyph(self) -> Option<Icon> {
+        match self {
+            EpisodeAction::Play => Some(Icon::Play),
+            EpisodeAction::Download => Some(Icon::Download),
+            EpisodeAction::NotAired => Some(Icon::History),
+            EpisodeAction::Searching => Some(Icon::Spinner),
+            EpisodeAction::Pause => Some(Icon::Pause),
+            EpisodeAction::Resume => Some(Icon::Download),
+            EpisodeAction::Retry => Some(Icon::Sync),
+            EpisodeAction::Wait => None,
+        }
+    }
+
+    /// The ring shows without hovering, whatever the episode.
+    fn at_rest(self) -> bool {
+        matches!(
+            self,
+            EpisodeAction::NotAired
+                | EpisodeAction::Searching
+                | EpisodeAction::Resume
+                | EpisodeAction::Retry
+        )
+    }
+
+    /// The picture is dimmed: there is no file to play.
+    pub fn dims(self) -> bool {
+        self.at_rest() || matches!(self, EpisodeAction::Pause | EpisodeAction::Wait)
+    }
+}
+
+/// The round button in the middle of a picture, `size` px. `fill`: how far the pointer is on it,
+/// 0..1. `id` tells spinners apart.
+pub fn action_ring(
+    theme: &Theme,
+    id: impl Into<ElementId>,
+    action: EpisodeAction,
+    size: f32,
+    fill: f32,
+) -> Option<Div> {
+    let glyph = action.glyph()?;
+    let searching = action == EpisodeAction::Searching;
+    let fill = if searching || action == EpisodeAction::NotAired {
+        0.0
+    } else {
+        fill
+    };
+    let white = grey(255);
+    let glyph_size = (size * 0.4).round();
+    let color = blend(white, theme.on_solid, fill);
+    let ring = div()
+        .size(px(size))
+        .rounded_full()
+        .flex()
+        .items_center()
+        .justify_center()
+        .bg(blend(grey(0).opacity(0.35), theme.solid, fill));
+    Some(if searching {
+        ring.child(crate::loader::spinner(id, glyph_size, color))
+    } else {
+        ring.border_1()
+            .border_color(blend(white.opacity(0.55), theme.solid, fill))
+            .child(icon(glyph).size(px(glyph_size)).text_color(color))
+    })
+}
+
+/// The bar along the foot of a picture of `w` x `h`: the filled part is `progress`. It is the
+/// bottom border of a rounded box the size of the picture, so it bends with the corners; the
+/// filled part is that box cut off at the progress.
+pub fn foot_bar(theme: &Theme, w: f32, h: f32, radius: f32, progress: f32) -> Div {
+    let edge = |color: Hsla| {
+        div()
+            .absolute()
+            .top_0()
+            .left_0()
+            .w(px(w))
+            .h(px(h))
+            .rounded(px(radius))
+            .border_b(px(BAR_H))
+            .border_color(color)
+    };
+    crate::clip::layer(radius)
+        .child(edge(grey(255).opacity(0.18)))
+        .child(
+            div()
+                .absolute()
+                .top_0()
+                .left_0()
+                .bottom_0()
+                .w(px(w * progress.clamp(0.0, 1.0)))
+                .overflow_hidden()
+                .child(edge(theme.accent)),
+        )
 }
 
 /// The picture of a card.
@@ -76,10 +180,11 @@ pub struct EpisodeCardModel {
     /// mpv has it open: the title takes the accent, as an anime's does (LIST-12).
     pub playing: bool,
     pub up_next: bool,
-    /// In the list, aired, not watched and no file: dimmed with the ⤓ ring at rest.
+    /// In the list, aired, not watched and no file: dimmed with the ring at rest.
     pub not_downloaded: bool,
     pub action: EpisodeAction,
-    /// Bar along the art's foot: 1.0 when watched, the resume share otherwise (#146).
+    /// Bar along the art's foot: 1.0 when watched, the resume share otherwise (#146), or how
+    /// far the download is.
     pub progress: Option<f32>,
     /// Card width in px (a grid column).
     pub width: f32,
@@ -94,17 +199,19 @@ pub struct EpisodeCardSlots {
     pub sync: Option<AnyElement>,
     /// Drawn over the art's frame (the flash after "Go to episode").
     pub overlay: Option<AnyElement>,
+    /// A button in the art's top right corner, shown while the card is hovered.
+    pub corner: Option<AnyElement>,
 }
 
 /// Whether the ring shows without hovering.
 pub fn ring_at_rest(m: &EpisodeCardModel) -> bool {
-    m.action == EpisodeAction::NotAired || m.not_downloaded || m.up_next
+    m.action.at_rest() || m.not_downloaded || m.up_next
 }
 
-/// Black over the art at rest: 50% for episodes not aired or not downloaded, 18% for the
-/// next episode, none otherwise.
+/// Black over the art at rest: 50% for episodes without a file to watch, 18% for the next
+/// episode, none otherwise.
 pub fn rest_dim(m: &EpisodeCardModel) -> f32 {
-    if m.action == EpisodeAction::NotAired || m.not_downloaded {
+    if m.action.dims() || m.not_downloaded {
         0.5
     } else if m.up_next {
         0.18
@@ -195,33 +302,19 @@ pub fn episode_card(theme: &Theme, m: &EpisodeCardModel, slots: EpisodeCardSlots
         rest + (0.5 - rest) * t
     };
     let ring_opacity = if at_rest { 1.0 } else { t };
-    let fill = if not_aired { 0.0 } else { t };
+    let ring = action_ring(
+        theme,
+        ("episode-ring", m.number as usize),
+        m.action,
+        RING,
+        t,
+    );
     let ring = layer()
         .flex()
         .items_center()
         .justify_center()
         .bg(grey(0).opacity(dim))
-        .child(
-            div()
-                .size(px(RING))
-                .rounded_full()
-                .flex()
-                .items_center()
-                .justify_center()
-                .border_1()
-                .border_color(blend(white.opacity(0.55), theme.solid, fill))
-                .bg(blend(grey(0).opacity(0.35), theme.solid, fill))
-                .opacity(ring_opacity)
-                .child(
-                    icon(match m.action {
-                        EpisodeAction::Play => Icon::Play,
-                        EpisodeAction::Download => Icon::Download,
-                        EpisodeAction::NotAired => Icon::History,
-                    })
-                    .size(px(18.0))
-                    .text_color(blend(white, theme.on_solid, fill)),
-                ),
-        );
+        .children(ring.map(|ring| ring.opacity(ring_opacity)));
 
     let badge = div()
         .absolute()
@@ -243,30 +336,17 @@ pub fn episode_card(theme: &Theme, m: &EpisodeCardModel, slots: EpisodeCardSlots
             el.child(icon(Icon::Check).size(px(11.0)).text_color(white))
         })
         .child(SharedString::from(m.number.to_string()));
-    // The bar is the bottom border of a rounded box the size of the art, so it bends with the
-    // art's corners; the filled part is that box cut off at the progress.
-    let bar = m.progress.filter(|p| *p > 0.0).map(|p| {
-        let edge = |color: Hsla| {
-            div()
-                .absolute()
-                .top_0()
-                .left_0()
-                .w(px(w))
-                .h(px(h))
-                .rounded(px(ART_RADIUS))
-                .border_b(px(BAR_H))
-                .border_color(color)
-        };
-        layer().child(edge(grey(255).opacity(0.18))).child(
-            div()
-                .absolute()
-                .top_0()
-                .left_0()
-                .bottom_0()
-                .w(px(w * p.min(1.0)))
-                .overflow_hidden()
-                .child(edge(theme.accent)),
-        )
+    let bar = m
+        .progress
+        .filter(|p| *p > 0.0 || m.action.dims())
+        .map(|p| foot_bar(theme, w, h, ART_RADIUS, p));
+    let corner = slots.corner.map(|el| {
+        div()
+            .absolute()
+            .top(px(7.0))
+            .right(px(7.0))
+            .opacity(t)
+            .child(el)
     });
 
     let art = div()
@@ -286,6 +366,7 @@ pub fn episode_card(theme: &Theme, m: &EpisodeCardModel, slots: EpisodeCardSlots
         .child(ring)
         .child(badge)
         .children(bar)
+        .children(corner)
         .child(layer().border_1().border_color(theme.border));
     // The outline of the next episode sits 2 px outside the art, so it is not clipped.
     let frame = div()
@@ -516,6 +597,18 @@ mod tests {
         let c = card(EpisodeAction::NotAired);
         assert!(ring_at_rest(&c));
         assert_eq!(rest_dim(&c), 0.5);
+        // While it downloads the bar tells enough; what waits for the user shows its button.
+        for (action, rests) in [
+            (EpisodeAction::Pause, false),
+            (EpisodeAction::Wait, false),
+            (EpisodeAction::Searching, true),
+            (EpisodeAction::Resume, true),
+            (EpisodeAction::Retry, true),
+        ] {
+            let c = card(action);
+            assert_eq!(ring_at_rest(&c), rests, "{action:?}");
+            assert_eq!(rest_dim(&c), 0.5, "{action:?}");
+        }
     }
 
     #[test]

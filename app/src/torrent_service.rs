@@ -4,16 +4,17 @@
 //! keyring.
 
 use std::borrow::Cow;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::Arc;
 
 use gpui::{App, AppContext as _, Context, Entity, SharedString};
 use seiton_core::{AnimeId, TitleLanguage};
-use seiton_torrent::automatic::{CheckSummary, Verdict, Waiting, verdicts};
+use seiton_torrent::automatic::{Verdict, verdicts};
 use seiton_torrent::download::{DownloadRequest, DownloadState};
 use seiton_torrent::examine::{display_group, display_title, episode_text, video_text};
 use seiton_torrent::filter::Filter;
+use seiton_torrent::follow::Show;
 use seiton_torrent::repo::{ArchiveEntry, RulesNotice};
 use seiton_torrent::util::format_size;
 use seiton_torrent::{
@@ -60,12 +61,14 @@ impl seiton_torrent::Launcher for AppLauncher {
 pub fn service_config(
     data_dir: &std::path::Path,
     title_language: TitleLanguage,
+    show_adult: bool,
     username: &str,
 ) -> ServiceConfig {
     ServiceConfig {
         data_dir: data_dir.to_path_buf(),
         default_folder: seiton_store::DataDirs::downloads_folder(),
         title_language,
+        show_adult,
         username: username.to_string(),
         utc_offset_secs: chrono::Local::now().offset().local_minus_utc(),
     }
@@ -281,15 +284,16 @@ pub struct TorrentRuntime {
     pub settings: TorrentSettings,
     /// The one-time notice after the auto-downloader's rules became Torrent preferences.
     pub rules_notice: Option<RulesNotice>,
-    /// Automatic downloads (8.11): releases waiting for a better one, and the last check.
-    pub waiting: Vec<Waiting>,
-    pub last_check: Option<CheckSummary>,
-    /// Feed verdicts by item key (8.11.4), refreshed when the feed, downloads, waiting
-    /// releases, filters or settings change.
+    /// What shows have of their own for automatic downloads (#438).
+    pub shows: HashMap<AnimeId, Show>,
+    /// Episodes that are out, but only in releases that do not fit: the user has to choose.
+    pub choices: HashSet<(AnimeId, u32)>,
+    /// Episodes a click is looking for a release for.
+    pub searching: HashSet<(AnimeId, u32)>,
+    /// The selected client is being asked for its transfers.
+    pub polling: bool,
+    /// Feed verdicts by item key (8.11.4), refreshed when the feed, filters or settings change.
     pub verdicts: Arc<HashMap<String, Verdict>>,
-    /// With automatic downloads off: how many feed items turning them on would download now
-    /// (the Feed's setup card).
-    pub would_download: usize,
     /// Last "is the API client reachable" probe: (ok, version or error, checked at).
     pub client_status: Option<(bool, String, i64)>,
     pub client_probe_running: bool,
@@ -324,6 +328,21 @@ impl TorrentRuntime {
             .count()
     }
 
+    /// Episodes whose newest download failed.
+    pub fn failed_episodes(&self) -> HashSet<(AnimeId, u32)> {
+        let mut newest: HashMap<(AnimeId, u32), (i64, bool)> = HashMap::new();
+        for d in &self.downloads {
+            let (Some(id), Some((n, _))) = (d.media_id, d.episode) else {
+                continue;
+            };
+            let job = (d.id, d.state == DownloadState::Failed);
+            let known = newest.entry((id, n)).or_insert(job);
+            *known = job.max(*known);
+        }
+        let failed = newest.into_iter().filter(|(_, (_, failed))| *failed);
+        failed.map(|(key, _)| key).collect()
+    }
+
     /// Downloads on hold, waiting for Start (#285).
     pub fn held_downloads(&self) -> usize {
         self.downloads
@@ -356,7 +375,12 @@ impl AppState {
             || self.settings.account.username.clone(),
             |v| v.name.clone(),
         );
-        service_config(self.services.dirs.root(), self.title_language(), &user)
+        service_config(
+            self.services.dirs.root(),
+            self.title_language(),
+            self.settings.content.show_adult,
+            &user,
+        )
     }
 
     /// Anime views for torrent rows, as last read. `None` until the first read, which the first
@@ -467,45 +491,10 @@ impl AppState {
     /// Recompute the Feed verdicts from the caches (8.11.4). Before the first anime views there
     /// are no feed rows to judge either.
     fn refresh_verdicts(&mut self) {
-        let Some(lookup) = self.torrent.lookup.views.clone() else {
-            return;
-        };
         let t = &self.torrent;
-        let downloading: Vec<_> = t
-            .downloads
-            .iter()
-            .filter(|d| !matches!(d.state, DownloadState::Failed | DownloadState::Cancelled))
-            .filter_map(|d| Some((d.media_id?, d.episode?.0, d.episode?.1)))
-            .collect();
-        let on = t.settings.automatic.enabled;
-        let run = |automatic| {
-            verdicts(
-                &t.feed.items,
-                lookup.as_ref(),
-                &downloading,
-                &t.waiting,
-                &t.filters,
-                automatic,
-            )
-        };
-        let v = run(on);
-        let would_download = if on {
-            0
-        } else {
-            run(true)
-                .iter()
-                .filter(|v| **v == Verdict::WillDownload)
-                .count()
-        };
-        let verdicts: HashMap<String, Verdict> = t
-            .feed
-            .items
-            .iter()
-            .map(|i| i.item.key.clone())
-            .zip(v)
-            .collect();
-        self.torrent.verdicts = Arc::new(verdicts);
-        self.torrent.would_download = would_download;
+        let verdicts = verdicts(&t.feed.items, &t.filters);
+        let keys = t.feed.items.iter().map(|i| i.item.key.clone());
+        self.torrent.verdicts = Arc::new(keys.zip(verdicts).collect());
     }
 
     /// Re-read every cache from the service.
@@ -516,8 +505,6 @@ impl AppState {
         self.torrent.client_wait = svc.client_wait();
         self.torrent.filters = svc.filters();
         self.torrent.rules_notice = svc.rules_notice();
-        self.torrent.waiting = svc.waiting();
-        self.torrent.last_check = svc.last_check();
         self.torrent.archive = archive_rows(svc.archive());
         self.torrent.sources = svc.sources();
         self.torrent.builtin_transfers = svc.builtin_transfers().or_log("the transfers");
@@ -552,8 +539,7 @@ impl AppState {
         }
     }
 
-    /// "Start qBittorrent" (#285) from the Downloads tab, the popover, the automatic card or
-    /// the notification. Flashes what happened; `false` when it could not start.
+    /// "Start qBittorrent" (#285) from the Downloads tab, the popover or the notification. Flashes what happened; `false` when it could not start.
     pub fn start_torrent_client(&mut self, kind: seiton_torrent::ClientKind) -> bool {
         let svc = self.services.torrents.clone();
         let started = match svc.start_client(kind) {
@@ -625,7 +611,6 @@ impl AppState {
             TorrentEvent::DownloadsChanged => {
                 self.torrent.downloads = svc.downloads();
                 self.torrent.client_wait = svc.client_wait();
-                self.refresh_verdicts();
             }
             TorrentEvent::ClientWaitChanged => self.torrent.client_wait = svc.client_wait(),
             TorrentEvent::DownloadFinished {
@@ -659,13 +644,15 @@ impl AppState {
             TorrentEvent::ArchiveChanged => self.torrent.archive = archive_rows(svc.archive()),
             TorrentEvent::SettingsChanged => self.refresh_torrent_settings(),
             TorrentEvent::AutomaticChanged => {
-                self.torrent.waiting = svc.waiting();
-                self.torrent.last_check = svc.last_check();
-                self.refresh_verdicts();
+                self.refresh_automatic(cx);
+                return;
             }
             TorrentEvent::Transfers(list) => {
                 self.torrent.builtin_transfers = list;
-                if self.page() != Page::Torrents {
+                if !matches!(
+                    self.page(),
+                    Page::Torrents | Page::Schedule | Page::Anime(_)
+                ) {
                     return;
                 }
             }
@@ -698,11 +685,12 @@ pub fn start(
         async move { svc.run().await }
     });
     // Cheap reads only at startup; the pages refresh everything when they open.
-    state.update(cx, |s, _| {
+    state.update(cx, |s, cx| {
         s.torrent.settings = svc.settings();
         s.torrent.downloads = svc.downloads();
         s.torrent.client_wait = svc.client_wait();
         s.torrent.released = svc.released_episode_hints();
+        s.refresh_automatic(cx);
     });
 
     let jobs = state.read(cx).torrent.jobs.rx.clone();

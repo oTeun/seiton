@@ -15,7 +15,7 @@ use seiton_ui::theme::{Theme, layout};
 use seiton_ui::typography::Typography;
 use seiton_ui::typography::ui_size;
 
-/// Smooth morph between Now Playing's center carousel card (`0.0`) and full-window theater (`1.0`).
+/// The player on its way between the card of Now Playing (`0.0`) and full screen (`1.0`).
 const THEATER_MOTION: MotionSpec = MotionSpec::new(380, EASE_OUT_EXPO);
 
 use crate::actions::*;
@@ -78,6 +78,8 @@ pub struct Shell {
     theater_anim: Animated,
     /// Last applied theater target so focus switches cleanly on expand/dock.
     last_theater: bool,
+    /// When the window was last told to follow the player, into full screen or out of it.
+    fullscreen_asked: Option<(std::time::Instant, bool)>,
     /// The Anime List and Browse pages, their own view (#302).
     pub(crate) collections: Entity<crate::pages::CollectionPage>,
     /// Home, its own view (#299).
@@ -394,6 +396,7 @@ impl Shell {
             now_playing,
             theater_anim: Animated::new(0.0, THEATER_MOTION),
             last_theater: false,
+            fullscreen_asked: None,
             collections,
             home,
             sidebar_body: None,
@@ -911,14 +914,30 @@ impl Shell {
         .on_action(
             cx.listener(|this, _: &ClearSearch, window, cx| this.on_clear_search(window, cx)),
         )
-        .on_action(cx.listener(|this, _: &PlayerStop, window, cx| {
+        .on_action(cx.listener(|this, _: &PlayerStop, _, cx| {
             if this.state.read(cx).builtin.active {
-                if window.is_fullscreen() {
-                    window.toggle_fullscreen();
-                }
                 this.state.update(cx, |s, cx| s.stop_builtin_player(cx));
             }
         }))
+    }
+
+    /// The window is full screen while the player is, and never otherwise.
+    fn window_follows_player(&mut self, full: bool, window: &mut Window, cx: &mut Context<Self>) {
+        // The system answers later: until then the window still says what it was.
+        const ANSWERS: std::time::Duration = std::time::Duration::from_millis(600);
+        let asked = self
+            .fullscreen_asked
+            .filter(|(at, _)| at.elapsed() < ANSWERS)
+            .map(|(_, full)| full);
+        // Entering is asked for once: a window manager may refuse it, or take it back.
+        let may = !full || !self.last_theater || asked.is_some();
+        if full != window.is_fullscreen() && asked != Some(full) && may {
+            self.fullscreen_asked = Some((std::time::Instant::now(), full));
+            window.defer(cx, |window, _| window.toggle_fullscreen());
+        } else if asked.is_some() {
+            // Look again once it did, for one that was left before it had been entered.
+            window.request_animation_frame();
+        }
     }
 
     /// Esc: closes the topmost open thing, else clears the selection, leaves the anime page
@@ -959,7 +978,7 @@ impl Shell {
         if self.clear_selection(cx) {
             return;
         }
-        // Consistent Esc ladder (#408, #413): OS fullscreen -> theater -> docked Now Playing -> mini bar.
+        // The player (#408, #413): out of full screen, then out of the page to the bar below it.
         let (page, theater, builtin_active) = {
             let s = self.state.read(cx);
             (
@@ -969,14 +988,9 @@ impl Shell {
             )
         };
         if page == Page::NowPlaying && builtin_active {
-            if window.is_fullscreen() {
-                window.toggle_fullscreen();
-                cx.notify();
-                return;
-            }
             if theater {
                 self.state
-                    .update(cx, |s, cx| s.set_builtin_theater(false, cx));
+                    .update(cx, |s, cx| s.set_player_fullscreen(false, cx));
                 return;
             }
             self.state.update(cx, |s, cx| s.leave_now_playing(cx));
@@ -1097,9 +1111,15 @@ impl Render for Shell {
                 && (s.builtin.active || s.builtin.pending_stream.is_some())
                 && s.builtin.theater
         };
+        self.window_follows_player(theater_want, window, cx);
         if page != Page::NowPlaying {
             self.theater_anim = Animated::new(0.0, THEATER_MOTION);
             self.last_theater = false;
+            if page_changed {
+                // Coming back finds the player in its card.
+                let state = self.state.clone();
+                cx.defer(move |cx| state.update(cx, |s, cx| s.dock_player(cx)));
+            }
         } else if page_changed && theater_want {
             self.theater_anim = Animated::new(1.0, THEATER_MOTION);
             self.last_theater = true;

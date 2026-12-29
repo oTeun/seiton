@@ -37,7 +37,7 @@ use crate::clients::{
 use crate::magnet::extract_info_hash;
 use crate::model::MediaId;
 use crate::net::{BoxFuture, Http, HttpError, HttpRequest, HttpResponse, ReqwestHttp};
-use crate::repo::{BuiltinTorrent, TorrentDb};
+use crate::repo::{BuiltinTorrent, Preload, TorrentDb};
 use crate::service::{Clock, TorrentEvent};
 use crate::settings::BuiltinSettings;
 use engine::Cut;
@@ -57,6 +57,8 @@ use tokio::sync::{Notify, watch};
 const ETA_UNKNOWN: i64 = 8_640_000;
 /// How long adding a torrent waits for the removal of the same one to finish.
 const REMOVAL_WAIT: Duration = Duration::from_secs(10);
+/// A preload nobody played goes after this long (#415).
+const PRELOAD_KEEP_SECS: i64 = 86_400;
 
 /// The built-in client. Cheap to clone.
 #[derive(Clone)]
@@ -259,7 +261,11 @@ impl Builtin {
     ) -> Option<DownloadingFile> {
         let rows = self.shared.db.builtin_torrents().ok()?;
         for t in rows {
-            if t.done_at.is_some() || t.error.is_some() || t.media_id != Some(media_id) {
+            if t.done_at.is_some()
+                || t.error.is_some()
+                || t.preload.is_some()
+                || t.media_id != Some(media_id)
+            {
                 continue;
             }
             let Ok(Some(files)) = self.torrent_files(&t.hash) else {
@@ -404,7 +410,38 @@ impl Builtin {
         }
     }
 
+    /// Fetch the first half of an episode that may be watched next (#415). Nothing shows it until
+    /// [`Self::add_torrent`] is called for the same torrent, which makes it a normal download.
+    pub(crate) async fn preload(&self, req: AddRequest, preload: Preload) -> ClientResult<()> {
+        self.add_row(req, Some(preload)).await.map(|_| ())
+    }
+
+    /// The preload of an episode.
+    pub(crate) fn preloaded(&self, id: MediaId, episode: u32) -> Option<BuiltinTorrent> {
+        let rows = self.shared.db.builtin_torrents().ok()?;
+        rows.into_iter().find(|t| {
+            t.media_id == Some(id) && t.preload.as_ref().is_some_and(|p| p.episode == episode)
+        })
+    }
+
+    /// Let a preload wait while the episode that plays needs the connection.
+    pub(crate) fn pause_preload(&self, id: MediaId, episode: u32, paused: bool) {
+        if let Some(t) = self.preloaded(id, episode)
+            && t.paused != (paused || t.half_done())
+        {
+            let _ = self.edit(&t.hash, |t| {
+                if t.preload.is_some() {
+                    t.paused = paused || t.half_done();
+                }
+            });
+        }
+    }
+
     async fn add_torrent(&self, req: AddRequest) -> ClientResult<AddOutcome> {
+        self.add_row(req, None).await
+    }
+
+    async fn add_row(&self, req: AddRequest, preload: Option<Preload>) -> ClientResult<AddOutcome> {
         let rejected = |e: &str| ClientError::Rejected(e.into());
         let files = req
             .torrent_file
@@ -425,7 +462,16 @@ impl Builtin {
             .destination
             .ok_or_else(|| rejected("No download folder."))?;
         self.removal_done(&hash).await?;
-        let before = self.row(&hash)?;
+        let mut before = self.row(&hash)?;
+        if preload.is_some() && before.is_some() {
+            return Ok(AddOutcome::AlreadyExists);
+        }
+        let mut promoted = before.as_ref().is_some_and(|t| t.preload.is_some());
+        if promoted && before.as_ref().is_some_and(|t| t.folder != folder) {
+            self.remove_torrent(&hash, false)?;
+            self.removal_done(&hash).await?;
+            (before, promoted) = (None, false);
+        }
         if let Some(t) = &before
             && (req.choose_files || !self.files_gone(t)?)
         {
@@ -434,6 +480,9 @@ impl Builtin {
             }
             // Asked for again: an interrupted download goes on, a finished one stays as it is.
             self.edit(&hash, |t| {
+                if t.preload.take().is_some() {
+                    t.added_at = self.shared.clock.now();
+                }
                 // With a choice to come, `choose` sets it.
                 if !req.choose_files {
                     t.media_id = req.media_id.or(t.media_id);
@@ -443,7 +492,12 @@ impl Builtin {
                     t.error = None;
                 }
             })?;
-            return Ok(AddOutcome::AlreadyExists);
+            // A preload was nobody's torrent: cancelling the download removes it.
+            return Ok(if promoted {
+                AddOutcome::Added
+            } else {
+                AddOutcome::AlreadyExists
+            });
         }
         let before = before.unwrap_or_default();
         let mut torrent = BuiltinTorrent {
@@ -462,6 +516,7 @@ impl Builtin {
                 Vec::new()
             },
             added_at: self.shared.clock.now(),
+            preload,
             ..Default::default()
         };
         if let Some(f) = &files {
@@ -615,6 +670,7 @@ impl Builtin {
         let live = lock(&self.shared.live);
         Ok(rows
             .iter()
+            .filter(|t| t.preload.is_none())
             .map(|t| client_torrent(t, live.get(&t.hash).map(|h| h.stats()).as_ref()))
             .collect())
     }
@@ -631,7 +687,10 @@ impl ClientBackend for Builtin {
     }
 
     fn exists(&self, hash: String) -> BoxFuture<'_, ClientResult<bool>> {
-        Box::pin(async move { Ok(self.row(&hash.to_lowercase())?.is_some()) })
+        Box::pin(async move {
+            let row = self.row(&hash.to_lowercase())?;
+            Ok(row.is_some_and(|t| t.preload.is_none()))
+        })
     }
 
     fn list(&self) -> BoxFuture<'_, ClientResult<Vec<ClientTorrent>>> {

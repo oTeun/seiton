@@ -474,6 +474,22 @@ impl AppState {
         cx.notify();
     }
 
+    /// Whether episode `n`, not in the library, can be played while it downloads (#400).
+    pub fn can_stream(&self, id: AnimeId, n: u32) -> bool {
+        let Some(anime) = self.anime(id) else {
+            return false;
+        };
+        cfg!(feature = "stream-playback")
+            && self.torrent.settings.download.client == seiton_torrent::ClientKind::Builtin
+            && self.connectivity != seiton_sync::Connectivity::Offline
+            && anime.total_episodes().is_none_or(|total| n <= total)
+            && !self.owned_episodes(id).contains(&n)
+            && !matches!(
+                seiton_core::episodes::airing(anime, n, None, Self::today()),
+                seiton_core::episodes::Airing::Upcoming { .. }
+            )
+    }
+
     /// Open the file `path` (`name`, for the message) in the mpv that is running, else in a new
     /// one (#431): Seiton follows a single mpv.
     pub(crate) fn open_in_mpv(

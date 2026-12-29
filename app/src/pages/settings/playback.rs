@@ -70,6 +70,8 @@ impl SettingsView {
         let f = &self.form.more;
         let (mpv_path, mpv_ipc, mpv_args) =
             (f.mpv_path.clone(), f.mpv_ipc.clone(), f.mpv_args.clone());
+        let streams = self.state.read(cx).torrent.settings.download.client
+            == seiton_torrent::ClientKind::Builtin;
         // #146: turning resume off also forgets the saved positions.
         let resume_on = s.mpv.resume;
         let resume = toggle_switch(theme, "mpv-resume", resume_on)
@@ -152,6 +154,20 @@ impl SettingsView {
                     cx,
                 ),
             );
+            if cfg!(feature = "stream-playback") && streams {
+                section = section.row(
+                    theme,
+                    "Preload next episode",
+                    "Removed after a day if not watched.",
+                    self.setting_toggle(
+                        theme,
+                        "mpv-preload-next",
+                        s.mpv.preload_next,
+                        |s, v| s.mpv.preload_next = v,
+                        cx,
+                    ),
+                );
+            }
         }
         if !is_builtin {
             section = section

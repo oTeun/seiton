@@ -1527,6 +1527,53 @@ impl TorrentService {
         }
     }
 
+    /// Hand a release to the built-in client as a preload (#415), without a place in the queue.
+    /// `covered`: the episode got a download while the `.torrent` was fetched.
+    #[cfg(feature = "builtin-client")]
+    pub(super) async fn preload_release(
+        &self,
+        job: &mut DownloadRequest,
+        episode: u32,
+        release: crate::search::TorrentPreview,
+        covered: impl Fn() -> bool,
+    ) -> Result<bool, String> {
+        let folder =
+            (job.destination.clone()).or_else(|| self.state().config.default_folder.clone());
+        let folder = folder.filter(|d| d.is_absolute() && !is_forbidden_destination(d));
+        let Some(folder) = folder else {
+            return Ok(false);
+        };
+        if self.missing_root(job).is_some() || self.blocked(job).is_some() {
+            return Ok(false);
+        }
+        std::fs::create_dir_all(&folder).map_err(|e| e.to_string())?;
+        if job.magnet.is_none()
+            && let Some(hash) = &job.info_hash
+        {
+            let trackers = self.settings_snapshot().download.trackers;
+            job.magnet = Some(build_magnet(hash, &job.title, &trackers));
+        }
+        let mut add = AddRequest {
+            magnet: (job.magnet.clone())
+                .or_else(|| job.link.starts_with("magnet:").then(|| job.link.clone())),
+            filename: job.title.clone(),
+            destination: Some(folder),
+            media_id: job.media_id,
+            ..Default::default()
+        };
+        if add.magnet.is_none() {
+            let fetched = self.fetch_torrent_file(job).await;
+            let (path, _) = fetched.map_err(|e| e.message().to_string())?;
+            add.torrent_file = std::fs::read(&path).ok();
+        }
+        if covered() {
+            return Ok(false);
+        }
+        let preload = crate::repo::Preload { episode, release };
+        let added = self.inner.builtin.preload(add, preload).await;
+        added.map(|()| true).map_err(|e| e.to_string())
+    }
+
     /// Torrents of the built-in client without a download that shows them: earlier versions
     /// forgot those after a while. They get one, so nothing runs that the Torrents page does not
     /// have. Which episodes they are is not known, so none counts as downloaded.
@@ -1545,7 +1592,7 @@ impl TorrentService {
         let torrents = self.report(self.inner.db.builtin_torrents());
         let mut adopted = false;
         for t in torrents.unwrap_or_default() {
-            if !shown.contains(&t.hash) && !unchosen.contains(&t.hash) {
+            if t.preload.is_none() && !shown.contains(&t.hash) && !unchosen.contains(&t.hash) {
                 adopted |= self
                     .report(self.inner.db.adopt_builtin_torrent(&t))
                     .is_some();

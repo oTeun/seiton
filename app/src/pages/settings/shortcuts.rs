@@ -42,8 +42,8 @@ const PLAYER_KEYS: [(&str, &[&str]); 7] = [
     ("Volume", &["up", "down"]),
     ("Mute", &["m"]),
     ("Full screen", &["f"]),
-    ("Stop watching", &["q"]),
-    ("Leave full screen or close", &["escape"]),
+    ("Close player", &["q"]),
+    ("Leave full screen", &["escape"]),
 ];
 
 /// Which action is being recorded and the last refusal message.

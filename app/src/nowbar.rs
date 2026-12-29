@@ -69,13 +69,13 @@ impl Shell {
                         })),
                 )
                 .child(
-                    icon_button(theme, Icon::Theater, true)
-                        .id("np-mini-expand")
-                        .tooltip(text_tooltip("Expand player"))
+                    icon_button(theme, Icon::Fullscreen, true)
+                        .id("np-mini-fullscreen")
+                        .tooltip(text_tooltip("Full screen"))
                         .on_click(cx.listener(|this, _, _, cx| {
                             cx.stop_propagation();
                             this.state.update(cx, |s, cx| {
-                                s.set_builtin_theater(true, cx);
+                                s.set_player_fullscreen(true, cx);
                                 s.navigate(Page::NowPlaying, cx);
                             });
                         })),
@@ -83,7 +83,7 @@ impl Shell {
                 .child(
                     icon_button(theme, Icon::Close, true)
                         .id("np-mini-stop")
-                        .tooltip(text_tooltip("Stop watching (Q)"))
+                        .tooltip(text_tooltip("Close (Q)"))
                         .on_click(cx.listener(|this, _, _, cx| {
                             cx.stop_propagation();
                             this.state.update(cx, |s, cx| s.stop_builtin_player(cx));
@@ -114,10 +114,8 @@ impl Shell {
                 .id("np-bar-unrecognized")
                 .cursor_pointer()
                 .on_click(cx.listener(|this, _, _, cx| {
-                    this.state.update(cx, |s, cx| {
-                        s.set_builtin_theater(false, cx);
-                        s.navigate(Page::NowPlaying, cx);
-                    });
+                    this.state
+                        .update(cx, |s, cx| s.navigate(Page::NowPlaying, cx));
                 }))
                 .map(|el| match mini_thumb {
                     Some(v) => el.child(v),
@@ -286,10 +284,8 @@ impl Shell {
                 .id("np-bar")
                 .cursor_pointer()
                 .on_click(cx.listener(|this, _, _, cx| {
-                    this.state.update(cx, |s, cx| {
-                        s.set_builtin_theater(false, cx);
-                        s.navigate(Page::NowPlaying, cx);
-                    });
+                    this.state
+                        .update(cx, |s, cx| s.navigate(Page::NowPlaying, cx));
                 }))
                 .child(leading)
                 .child(

@@ -222,17 +222,19 @@ pub fn pick_track(
     None
 }
 
-/// Compute an even-dimensioned frame size preserving `video_w x video_h` inside `max_w x max_h`.
+/// Most pixels libmpv draws in software for one frame; a larger screen scales the rest.
+const MAX_RENDER: (u32, u32) = (2560, 1440);
+
+/// The largest even frame size inside `max_w x max_h` with the shape of the video. A video smaller
+/// than that is scaled up by mpv and not by the window: the subtitles are part of the frame, and
+/// so stay as sharp as the screen.
 pub fn fit_frame_size(video_w: u32, video_h: u32, max_w: u32, max_h: u32) -> (u32, u32) {
-    let max_w = max_w.clamp(64, 3840);
-    let max_h = max_h.clamp(64, 2160);
+    let max_w = max_w.clamp(64, MAX_RENDER.0);
+    let max_h = max_h.clamp(64, MAX_RENDER.1);
     if video_w == 0 || video_h == 0 {
         return (even(max_w), even(max_h));
     }
-    // Never upscale past the video's native resolution in software rendering.
-    let cap_w = max_w.min(video_w);
-    let cap_h = max_h.min(video_h);
-    let scale = (cap_w as f64 / video_w as f64).min(cap_h as f64 / video_h as f64);
+    let scale = (max_w as f64 / video_w as f64).min(max_h as f64 / video_h as f64);
     let w = ((video_w as f64 * scale).round() as u32).clamp(64, max_w);
     let h = ((video_h as f64 * scale).round() as u32).clamp(64, max_h);
     (even(w), even(h))
@@ -307,10 +309,13 @@ mod tests {
     }
 
     #[test]
-    fn fit_frame_size_keeps_aspect_and_never_upscales() {
+    fn fit_frame_size_keeps_aspect_and_fills_the_screen() {
         assert_eq!(fit_frame_size(1920, 1080, 1280, 720), (1280, 720));
         assert_eq!(fit_frame_size(1920, 1080, 1320, 880), (1320, 742));
-        assert_eq!(fit_frame_size(1280, 720, 1920, 1080), (1280, 720));
+        // 480p: the frame, and with it the subtitles, is as large as the screen.
+        assert_eq!(fit_frame_size(854, 480, 1920, 1080), (1920, 1078));
+        assert_eq!(fit_frame_size(640, 480, 1920, 1080), (1440, 1080));
+        assert_eq!(fit_frame_size(1920, 1080, 3840, 2160), (2560, 1440));
         assert_eq!(fit_frame_size(1920, 1080, 900, 600), (900, 506));
     }
 }

@@ -421,6 +421,13 @@ pub enum StreamSearchOutcome {
     NotFound,
 }
 
+/// What there is to stream an episode from.
+enum StreamPick {
+    Clear(Box<TorrentPreview>),
+    Ask(Vec<TorrentPreview>),
+    None,
+}
+
 impl TorrentService {
     /// Search for an undownloaded episode to play right away (#400):
     /// - Requires the built-in torrent client so playback can stream over `FileStream`.
@@ -440,9 +447,52 @@ impl TorrentService {
             return Ok(StreamSearchOutcome::NoProvider);
         }
         let want = self.want_episode(id, n);
+        // Seiton picked it before, and has half of it.
+        let preloaded = self.preloaded_release(id, n);
+        let picked = match preloaded {
+            Some(release) => StreamPick::Clear(Box::new(release)),
+            None => self.pick_for_stream(id, want).await?,
+        };
+        match picked {
+            StreamPick::Clear(chosen) => {
+                let chosen = *chosen;
+                let after_id = self.downloads().iter().map(|d| d.id).max().unwrap_or(0);
+                match self.enqueue_release(
+                    id,
+                    want,
+                    &chosen,
+                    DownloadOrigin::Search,
+                    DownloadIntent::ClickSearch { after_id },
+                ) {
+                    super::downloads::EnqueueOutcome::Added { episodes, .. }
+                    | super::downloads::EnqueueOutcome::Replaced { episodes, .. } => {
+                        self.taken_episodes(id, &episodes);
+                        self.emit(TorrentEvent::DownloadsChanged);
+                        Ok(StreamSearchOutcome::Started(Box::new(chosen)))
+                    }
+                    super::downloads::EnqueueOutcome::StartedHeld(job_id) => {
+                        if let Some(d) = self.inner.db.download(job_id).ok().flatten() {
+                            self.taken_episodes(id, &d.episodes_list());
+                        }
+                        self.emit(TorrentEvent::DownloadsChanged);
+                        Ok(StreamSearchOutcome::Started(Box::new(chosen)))
+                    }
+                    super::downloads::EnqueueOutcome::NeedsConfirmReplace => {
+                        Ok(StreamSearchOutcome::Choose(vec![chosen]))
+                    }
+                    super::downloads::EnqueueOutcome::Skipped => Ok(StreamSearchOutcome::NotFound),
+                }
+            }
+            StreamPick::Ask(picks) => Ok(StreamSearchOutcome::Choose(picks)),
+            StreamPick::None => Ok(StreamSearchOutcome::NotFound),
+        }
+    }
+
+    /// The release an episode streams from.
+    async fn pick_for_stream(&self, id: MediaId, want: Want) -> Result<StreamPick, String> {
         let list = self.releases(id, want).await?;
         if list.is_empty() {
-            return Ok(StreamSearchOutcome::NotFound);
+            return Ok(StreamPick::None);
         }
         let wishes = self.wishes(id);
         let auto_pick = match pick(&list, want, &wishes) {
@@ -480,42 +530,59 @@ impl TorrentService {
             })
             .collect();
 
-        match crate::stream_play::pick_clear_release(&candidates) {
+        Ok(match crate::stream_play::pick_clear_release(&candidates) {
             crate::stream_play::ReleasePick::Clear(ix) => {
-                let chosen = list[ix].clone();
-                let after_id = self.downloads().iter().map(|d| d.id).max().unwrap_or(0);
-                match self.enqueue_release(
-                    id,
-                    want,
-                    &chosen,
-                    DownloadOrigin::Search,
-                    DownloadIntent::ClickSearch { after_id },
-                ) {
-                    super::downloads::EnqueueOutcome::Added { episodes, .. }
-                    | super::downloads::EnqueueOutcome::Replaced { episodes, .. } => {
-                        self.taken_episodes(id, &episodes);
-                        self.emit(TorrentEvent::DownloadsChanged);
-                        Ok(StreamSearchOutcome::Started(Box::new(chosen)))
-                    }
-                    super::downloads::EnqueueOutcome::StartedHeld(job_id) => {
-                        if let Some(d) = self.inner.db.download(job_id).ok().flatten() {
-                            self.taken_episodes(id, &d.episodes_list());
-                        }
-                        self.emit(TorrentEvent::DownloadsChanged);
-                        Ok(StreamSearchOutcome::Started(Box::new(chosen)))
-                    }
-                    super::downloads::EnqueueOutcome::NeedsConfirmReplace => {
-                        Ok(StreamSearchOutcome::Choose(vec![chosen]))
-                    }
-                    super::downloads::EnqueueOutcome::Skipped => Ok(StreamSearchOutcome::NotFound),
-                }
+                StreamPick::Clear(Box::new(list[ix].clone()))
             }
             crate::stream_play::ReleasePick::Ask(indices) => {
-                let picks = indices.into_iter().map(|i| list[i].clone()).collect();
-                Ok(StreamSearchOutcome::Choose(picks))
+                StreamPick::Ask(indices.into_iter().map(|i| list[i].clone()).collect())
             }
-            crate::stream_play::ReleasePick::None => Ok(StreamSearchOutcome::NotFound),
+            crate::stream_play::ReleasePick::None => StreamPick::None,
+        })
+    }
+
+    /// The release of which the first half is there already (#415).
+    pub fn preloaded_release(&self, id: MediaId, n: u32) -> Option<TorrentPreview> {
+        #[cfg(feature = "builtin-client")]
+        return Some(self.inner.builtin.preloaded(id, n)?.preload?.release);
+        #[cfg(not(feature = "builtin-client"))]
+        {
+            let _ = (id, n);
+            None
         }
+    }
+
+    /// Fetch the first half of an episode that may be watched next (#415), when one release is
+    /// the clear choice: this never asks. `false`: there is none, or it downloads anyway.
+    #[cfg(feature = "builtin-client")]
+    pub async fn preload_episode(&self, id: MediaId, n: u32) -> Result<bool, String> {
+        let covered = || self.covered_episodes().contains(&(id, n));
+        if self.settings().download.client != crate::settings::ClientKind::Builtin
+            || self.search_source().is_none()
+            || covered()
+        {
+            return Ok(false);
+        }
+        if self.preloaded_release(id, n).is_some() {
+            // It can have been waiting when Seiton was closed.
+            self.pause_preload(id, n, false);
+            return Ok(true);
+        }
+        let want = self.want_episode(id, n);
+        let StreamPick::Clear(release) = self.pick_for_stream(id, want).await? else {
+            return Ok(false);
+        };
+        if release.torrent.is_batch {
+            return Ok(false);
+        }
+        let mut job = self.release_request(id, want, &release, DownloadOrigin::Search);
+        self.preload_release(&mut job, n, *release, covered).await
+    }
+
+    /// Let the preload of an episode wait, or go on.
+    #[cfg(feature = "builtin-client")]
+    pub fn pause_preload(&self, id: MediaId, n: u32, paused: bool) {
+        self.inner.builtin.pause_preload(id, n, paused);
     }
 }
 
@@ -539,8 +606,16 @@ impl TorrentService {
             return Ok(false);
         }
         let after_id = self.downloads().iter().map(|d| d.id).max().unwrap_or(0);
-        let Found::Take(t) = self.find_release(id, want, false).await? else {
-            return Ok(false);
+        let preloaded = match want {
+            Want::Episode(n) => self.preloaded_release(id, n),
+            Want::Movie | Want::Show(_) => None,
+        };
+        let t = match preloaded {
+            Some(release) => Box::new(release),
+            None => match self.find_release(id, want, false).await? {
+                Found::Take(t) => t,
+                Found::Choose | Found::NotOut => return Ok(false),
+            },
         };
         match self.enqueue_release(
             id,
@@ -644,6 +719,19 @@ impl TorrentService {
         origin: DownloadOrigin,
         intent: DownloadIntent,
     ) -> super::downloads::EnqueueOutcome {
+        let req = self.release_request(id, want, t, origin);
+        let outcome = self.enqueue_planned(req, intent, &[]);
+        self.wake();
+        outcome
+    }
+
+    fn release_request(
+        &self,
+        id: MediaId,
+        want: Want,
+        t: &TorrentPreview,
+        origin: DownloadOrigin,
+    ) -> DownloadRequest {
         let item = &t.torrent.item;
         let range = match want {
             Want::Episode(_) => t.range.unwrap_or(want.range()),
@@ -655,9 +743,7 @@ impl TorrentService {
             req.assign_folder = assign;
         }
         req.client = self.settings_snapshot().download.client;
-        let outcome = self.enqueue_planned(req, intent, &[]);
-        self.wake();
-        outcome
+        req
     }
 
     /// "Title · 19" for notifications.

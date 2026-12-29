@@ -27,16 +27,15 @@ pub(super) struct Standing {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct Watched {
     pub text: String,
-    /// It is marked.
-    pub on: bool,
-    /// A click takes it back. Marked without this, there is nothing to click.
+    /// It is marked, and a click takes it back.
     pub undo: bool,
     /// It waits for a click: more than this episode would be marked.
     pub asks: bool,
 }
 
 impl Standing {
-    /// `None`: not an episode the list can count.
+    /// `None`: there is nothing to do now. The episode is marked by itself later on, was marked
+    /// before, or is not one the list can count.
     pub fn button(self) -> Option<Watched> {
         let (first, last) = self.episodes;
         if last == 0 || self.phase == Phase::Denied(DenyReason::InvalidEpisode) {
@@ -48,13 +47,18 @@ impl Standing {
             Phase::Idle => last <= self.progress,
             _ => false,
         };
+        let undo = on && self.undo && self.phase == Phase::Committed;
+        let to_mark = !on && (self.over || self.phase == Phase::Confirming { due: true });
+        if !undo && !to_mark {
+            return None;
+        }
         let skips = !on && first > self.progress + 1;
         let these = |word: &str| match last - first {
             0 => format!("{word} {last}"),
             _ => format!("{word}s {first}\u{2013}{last}"),
         };
         let finished = self.completed && self.total.is_some_and(|t| last >= t);
-        let text = if on && finished && (self.over || self.phase == Phase::Committed) {
+        let text = if on && finished {
             "Completed".into()
         } else if on && self.over {
             format!("{} watched", these("Episode"))
@@ -69,9 +73,8 @@ impl Standing {
         };
         Some(Watched {
             text,
-            on,
-            undo: on && self.undo && self.phase == Phase::Committed,
-            asks: skips && !matches!(self.phase, Phase::Watching { .. }),
+            undo,
+            asks: skips,
         })
     }
 
@@ -172,84 +175,77 @@ mod tests {
         }
     }
 
-    fn says(s: Standing) -> (String, bool, bool, bool) {
-        let b = s.button().unwrap();
-        (b.text, b.on, b.undo, b.asks)
+    /// What the button says, and whether it takes back and asks.
+    fn says(s: Standing) -> Option<(String, bool, bool)> {
+        s.button().map(|b| (b.text, b.undo, b.asks))
     }
 
-    fn is(text: &str, on: bool, undo: bool, asks: bool) -> (String, bool, bool, bool) {
-        (text.into(), on, undo, asks)
+    fn is(text: &str, undo: bool, asks: bool) -> Option<(String, bool, bool)> {
+        Some((text.into(), undo, asks))
     }
 
     const WATCHING: Phase = Phase::Watching { percent: 85 };
 
     #[test]
-    fn the_button_follows_the_episode() {
-        let to_mark = is("Mark watched", false, false, false);
+    fn the_button_is_there_only_with_something_to_do() {
         for phase in [
             WATCHING,
+            Phase::Confirming { due: false },
             Phase::Cancelled,
             Phase::Denied(DenyReason::OutsideLibrary),
+            Phase::Denied(DenyReason::AlreadyWatched),
+            Phase::Denied(DenyReason::InvalidEpisode),
         ] {
-            assert_eq!(says(nine(phase)), to_mark, "{phase:?}");
+            assert_eq!(says(nine(phase)), None, "{phase:?}");
         }
         let marked = Standing {
             progress: 9,
             undo: true,
             ..nine(Phase::Committed)
         };
-        assert_eq!(says(marked), is("Watched", true, true, false));
+        assert_eq!(says(marked), is("Watched", true, false));
         let over = Standing {
             over: true,
             ..marked
         };
-        assert_eq!(says(over), is("Episode 9 watched", true, true, false));
+        assert_eq!(says(over), is("Episode 9 watched", true, false));
         // Undo is gone 30 seconds after mpv closed.
         let later = Standing {
             phase: Phase::Idle,
             undo: false,
             ..over
         };
-        assert_eq!(says(later), is("Episode 9 watched", true, false, false));
+        assert_eq!(says(later), None);
         let undone = Standing {
             progress: 8,
             ..later
         };
-        assert_eq!(
-            says(undone),
-            is("Mark episode 9 watched", false, false, false)
-        );
-        // Watched before: nothing to undo.
-        let before = Standing {
-            progress: 11,
-            ..nine(Phase::Denied(DenyReason::AlreadyWatched))
-        };
-        assert_eq!(says(before), is("Watched", true, false, false));
+        assert_eq!(says(undone), is("Mark episode 9 watched", false, false));
         // An opening, a special.
-        assert_eq!(
-            nine(Phase::Denied(DenyReason::InvalidEpisode)).button(),
-            None
-        );
+        let special = Standing {
+            over: true,
+            ..nine(Phase::Denied(DenyReason::InvalidEpisode))
+        };
+        assert_eq!(says(special), None);
     }
 
     #[test]
     fn skipping_ahead_waits_for_a_click() {
+        let ahead = |phase, over| Standing {
+            episodes: (11, 11),
+            over,
+            ..nine(phase)
+        };
+        let asks = is("Mark 9\u{2013}11 watched", false, true);
+        assert_eq!(says(ahead(Phase::Confirming { due: true }, false)), asks);
         for phase in [
             Phase::Confirming { due: false },
-            Phase::Confirming { due: true },
             Phase::Denied(DenyReason::SkipsAhead),
             Phase::Cancelled,
         ] {
-            let s = Standing {
-                episodes: (11, 11),
-                ..nine(phase)
-            };
-            assert_eq!(
-                says(s),
-                is("Mark 9\u{2013}11 watched", false, false, true),
-                "{phase:?}"
-            );
-            assert_eq!(s.marked_at(), None);
+            assert_eq!(says(ahead(phase, false)), None, "{phase:?}");
+            assert_eq!(says(ahead(phase, true)), asks, "{phase:?}");
+            assert_eq!(ahead(phase, false).marked_at(), None);
         }
     }
 
@@ -262,7 +258,7 @@ mod tests {
             undo: true,
             ..nine(Phase::Committed)
         };
-        assert_eq!(says(last), is("Completed", true, true, false));
+        assert_eq!(says(last), is("Completed", true, false));
         let two = Standing {
             episodes: (9, 10),
             progress: 10,
@@ -270,22 +266,11 @@ mod tests {
             undo: true,
             ..nine(Phase::Committed)
         };
-        assert_eq!(
-            says(two),
-            is("Episodes 9\u{2013}10 watched", true, true, false)
-        );
-        // Watching an old one of a completed anime completes nothing.
-        let old = Standing {
-            progress: 12,
-            completed: true,
-            over: true,
-            ..nine(Phase::Idle)
-        };
-        assert_eq!(says(old).0, "Episode 9 watched");
+        assert_eq!(says(two), is("Episodes 9\u{2013}10 watched", true, false));
     }
 
     #[test]
-    fn the_check_is_on_the_bar_only_when_it_happens_by_itself() {
+    fn the_mark_is_on_the_bar_only_when_it_happens_by_itself() {
         assert_eq!(nine(WATCHING).marked_at(), Some(85));
         for phase in [
             Phase::Idle,
@@ -309,7 +294,6 @@ mod tests {
             hash: String::new(),
         };
         let at = Some((60.0, 1440.0));
-        // While it plays, also with another episode in the middle.
         let playing = Bar::of(true, at, None, Some(&running(false)));
         assert_eq!(playing, Bar::Playback(60.0, 1440.0));
         // mpv has not told the duration yet.

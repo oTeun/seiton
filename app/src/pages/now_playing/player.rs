@@ -5,24 +5,25 @@ use std::time::{Duration, Instant};
 
 use gpui::{
     AnyElement, Context, Div, ElementId, FontWeight, Hsla, InteractiveElement as _, IntoElement,
-    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement as _, Pixels, Point,
-    SharedString, StatefulInteractiveElement as _, Styled as _, Window, div,
-    prelude::FluentBuilder as _, px, relative,
+    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ObjectFit, ParentElement as _,
+    Pixels, Point, SharedString, StatefulInteractiveElement as _, Styled as _, StyledImage as _,
+    Window, div, img, prelude::FluentBuilder as _, px, relative,
 };
 use seiton_core::{AnimeId, ListStatus};
 use seiton_player::{Chapter, SkipKind};
 use seiton_ui::button::{btn_ghost, icon_button_sized};
 use seiton_ui::dialog::text_tooltip;
-use seiton_ui::episode::EpisodeAction;
+use seiton_ui::episode::{ART_ASPECT, EpisodeAction};
 use seiton_ui::focus;
 use seiton_ui::frost::frosted;
 use seiton_ui::hover::wash_layer;
 use seiton_ui::icons::{Icon, icon};
 use seiton_ui::loader::spinner;
-use seiton_ui::menu::{float_above, menu_list, popover_card, score_trigger, select_row};
+use seiton_ui::menu::{float, menu_list, popover_card, score_trigger, select_row};
 use seiton_ui::score::{score_field, score_text};
 use seiton_ui::theme::{Theme, ink, layout, wash, wash_level};
 use seiton_ui::typography::{tabular, ui_size};
+use seiton_ui::video::video_view;
 
 use super::watched::{Bar, Watched, percent};
 use super::{
@@ -38,8 +39,8 @@ const TRACK: f32 = 8.0;
 const TRACK_INK: f32 = 0.16;
 /// Diameter of the playback bar's seek knob.
 const SEEK_KNOB: f32 = 16.0;
-/// The check on the bar where the episode is marked.
-const MARK: f32 = 24.0;
+/// Width of the piece of the bar where the episode is marked.
+const MARK: f32 = 6.0;
 /// Step for the back/forward skip buttons, in seconds.
 pub(super) const SEEK_STEP_SECS: f64 = 10.0;
 /// Maximum time to hold an optimistic seek target if mpv does not answer.
@@ -47,7 +48,7 @@ const PENDING_SEEK_TIMEOUT: Duration = Duration::from_secs(2);
 /// The buttons and their icons; the round one in the middle is the largest.
 const SIDE: f32 = 44.0;
 const SIDE_ICON: f32 = 22.0;
-/// Compact utility buttons in the right-hand group (volume, tracks, fullscreen/expand, stop).
+/// The smaller buttons at both sides: volume, subtitles, full screen.
 const UTIL: f32 = 34.0;
 const UTIL_ICON: f32 = 18.0;
 /// Width of the inline volume slider track.
@@ -56,6 +57,8 @@ const VOL_TRACK_H: f32 = 4.0;
 const VOL_KNOB: f32 = 10.0;
 const ROUND: f32 = 56.0;
 const ROUND_ICON: f32 = 26.0;
+/// Width of the picture of the episode that plays, at the left of the buttons.
+const MINI_W: f32 = 76.0;
 /// Score dropdown width (wide enough for "No score" and chevron, matching `AnimePage`).
 const SCORE_W: f32 = 118.0;
 /// Vertical offset for floating seek-preview pill above the bar.
@@ -173,13 +176,9 @@ fn round(offer: &EpisodeOffer) -> (Icon, &'static str, bool) {
     }
 }
 
-/// The button for the list (and Skip opening/ending): `line` around it, `mark` for its icon.
-pub(super) fn list_button(theme: &Theme, line: Hsla, mark: Hsla, clicks: bool) -> Div {
-    list_button_with_icon(theme, Icon::Check, line, mark, clicks)
-}
-
-fn list_button_with_icon(theme: &Theme, glyph: Icon, line: Hsla, mark: Hsla, clicks: bool) -> Div {
-    let el = div()
+/// A large button with a word: `line` around it, `mark` for its icon.
+fn word_button(theme: &Theme, glyph: Icon, line: Hsla, mark: Hsla) -> Div {
+    focus::control(div(), theme)
         .h(px(SIDE))
         .pl(px(layout::SPACE_MD))
         .pr(px(layout::SPACE_LG))
@@ -194,14 +193,19 @@ fn list_button_with_icon(theme: &Theme, glyph: Icon, line: Hsla, mark: Hsla, cli
         .whitespace_nowrap()
         .text_size(ui_size(layout::TEXT_TITLE))
         .font_weight(FontWeight::MEDIUM)
-        .child(icon(glyph).size(px(18.0)).text_color(mark));
-    if clicks {
-        focus::control(el, theme)
-            .cursor_pointer()
-            .hover(|s| s.bg(wash(wash_level::HOVER)))
-    } else {
-        el
-    }
+        .child(icon(glyph).size(px(18.0)).text_color(mark))
+        .cursor_pointer()
+        .hover(|s| s.bg(wash(wash_level::HOVER)))
+}
+
+/// The same at the size of the other buttons, for the top right corner.
+fn corner_button(theme: &Theme, glyph: Icon, line: Hsla, mark: Hsla) -> Div {
+    word_button(theme, glyph, line, mark)
+        .h(ui_size(layout::CONTROL_H))
+        .pl(px(layout::SPACE_SM_MD))
+        .pr(px(layout::SPACE_MD))
+        .gap(px(layout::SPACE_XS_SM))
+        .text_size(ui_size(layout::TEXT_BODY))
 }
 
 impl NowPlayingPage {
@@ -258,7 +262,7 @@ impl NowPlayingPage {
                 )
                 .child(div().flex_1().child(track(theme.accent, Some(*done)))),
             Bar::Download { text, done } => {
-                let change = self.buffering_change_button(theme, cx);
+                let change = self.buffering_change_button(theme, p, cx);
                 row.child(words().child(text.clone()))
                     .child(div().flex_1().child(track(theme.accent, *done)))
                     .children(done.map(|done| right(percent(done))))
@@ -271,8 +275,13 @@ impl NowPlayingPage {
     }
 
     /// Optional "Change" button beside the download/buffering bar when waiting on a stream.
-    fn buffering_change_button(&self, theme: &Theme, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let waiting = {
+    fn buffering_change_button(
+        &self,
+        theme: &Theme,
+        p: &Playing,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let waiting = p.buffering && {
             let s = self.state.read(cx);
             s.builtin.surface.frame().is_none()
                 && (s.builtin.stream.is_some() || s.builtin.pending_stream.is_some())
@@ -292,7 +301,7 @@ impl NowPlayingPage {
     }
 
     /// Floating row directly above the seek bar: "Too slow to play" (#401) on the left and
-    /// "Skip opening / Skip ending" (#416) on the right, using `list_button` styling.
+    /// "Skip opening / Skip ending" (#416) on the right, using `word_button` styling.
     fn np_above_bar(
         &self,
         theme: &Theme,
@@ -304,7 +313,8 @@ impl NowPlayingPage {
         }
         let (too_slow, skip_seg) = {
             let s = self.state.read(cx);
-            let slow = s.builtin.active
+            let slow = (p.live || p.buffering)
+                && s.builtin.active
                 && s.builtin
                     .stream
                     .as_ref()
@@ -352,17 +362,16 @@ impl NowPlayingPage {
                 SkipKind::Ending => "Skip ending",
             };
             let target = seg.end;
-            let btn =
-                list_button_with_icon(theme, Icon::SkipNext, theme.border_strong, theme.text, true)
-                    .id("np-skip-segment")
-                    .bg(theme.float_bg())
-                    .text_color(theme.text)
-                    .child(label)
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.state.read(cx).seek_to(target);
-                        this.bump_activity(cx);
-                        cx.notify();
-                    }));
+            let btn = word_button(theme, Icon::SkipNext, theme.border_strong, theme.text)
+                .id("np-skip-segment")
+                .bg(theme.float_bg())
+                .text_color(theme.text)
+                .child(label)
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.state.read(cx).seek_to(target);
+                    this.bump_activity(cx);
+                    cx.notify();
+                }));
             frosted(layout::CONTROL_RADIUS, btn)
         });
         // Docked, they sit in the lower corners of the card instead of across its edge.
@@ -406,7 +415,7 @@ impl NowPlayingPage {
     }
 
     /// Interactive playback bar: taller hit area, hover knob, hover/drag time + chapter preview,
-    /// chapter notches, downloaded stream segments, and the check where the episode is marked
+    /// chapter notches, downloaded stream segments, and the piece where the episode is marked
     /// (NP-09, #408, #412).
     fn np_seek_bar(
         &self,
@@ -435,22 +444,13 @@ impl NowPlayingPage {
         };
         let mark = mark.map(|percent| {
             div()
-                .id("np-mark")
                 .absolute()
-                .top(px((BAR_ROW - MARK) / 2.0))
+                .top(px((BAR_ROW - TRACK) / 2.0))
                 .left(relative(f32::from(percent) / 100.0))
                 .ml(px(-MARK / 2.0))
-                .size(px(MARK))
-                .flex()
-                .items_center()
-                .justify_center()
-                .rounded_full()
-                .border_2()
-                .border_color(theme.accent)
-                .bg(theme.bg)
-                .text_color(theme.accent)
-                .child(icon(Icon::Check).size(px(13.0)))
-                .tooltip(text_tooltip(format!("Watched at {percent}%")))
+                .w(px(MARK))
+                .h(px(TRACK))
+                .bg(theme.accent)
         });
         let knob = div()
             .absolute()
@@ -751,105 +751,238 @@ impl NowPlayingPage {
 
     // ---- the buttons -----------------------------------------------------------------------
 
-    /// The list (+ finale score) at the left, the player in the middle, volume/tracks/expand/stop
-    /// at the right. Equal sides keep the round button under the middle of the carousel.
-    #[allow(clippy::too_many_arguments)]
+    /// The player in the middle, the volume at the left, subtitles and full screen at the right.
+    /// `left` takes the place of the volume: the file to recognize, or the episode that plays
+    /// while the carousel is at another one. Equal sides keep the round button under the middle
+    /// of the carousel.
     pub(super) fn np_controls(
         &self,
         theme: &Theme,
         menu_theme: &Theme,
         p: &Playing,
-        list: Option<AnyElement>,
-        score: Option<AnyElement>,
+        left: Option<AnyElement>,
         buttons: Div,
-        in_theater: bool,
-        fullscreen: bool,
         cx: &mut Context<Self>,
     ) -> Div {
-        let (builtin_active, volume, muted, tracks) = {
+        // The icons line up with the ends of the bar above them.
+        const HANG: f32 = (UTIL_ICON - UTIL) / 2.0;
+        let (active, full, volume, muted, tracks) = {
             let s = self.state.read(cx);
-            (
-                s.builtin.active,
-                s.builtin.volume,
-                s.builtin.muted,
-                s.builtin.tracks.clone(),
-            )
+            let b = &s.builtin;
+            (b.active, b.theater, b.volume, b.muted, b.tracks.clone())
         };
-        let vol = builtin_active.then(|| self.np_volume(theme, volume, muted, cx));
-        let tracks_btn = builtin_active
+        let here = p.live || p.buffering;
+        let volume = (active && here).then(|| self.np_volume(theme, volume, muted, cx));
+        let tracks = (active && here)
             .then(|| self.np_tracks_button(theme, menu_theme, UTIL, UTIL_ICON, &tracks, cx));
-        let view_btn = if in_theater {
-            let (glyph, tip) = if fullscreen {
+        let builtin = active || self.state.read(cx).builtin.pending_stream.is_some();
+        let view = (builtin && here).then(|| {
+            let (glyph, tip) = if full {
                 (Icon::FullscreenExit, "Exit full screen (F)")
             } else {
                 (Icon::Fullscreen, "Full screen (F)")
             };
-            Some(
-                icon_button_sized(theme, glyph, true, UTIL, UTIL_ICON)
-                    .id("np-fullscreen")
-                    .tooltip(text_tooltip(tip))
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        window.toggle_fullscreen();
-                        this.bump_activity(cx);
-                        cx.notify();
-                    })),
-            )
-        } else if builtin_active && (p.live || p.buffering) {
-            Some(
-                icon_button_sized(theme, Icon::Theater, true, UTIL, UTIL_ICON)
-                    .id("np-expand")
-                    .tooltip(text_tooltip("Expand player"))
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.state
-                            .update(cx, |s, cx| s.set_builtin_theater(true, cx));
-                    })),
-            )
-        } else {
-            None
+            icon_button_sized(theme, glyph, true, UTIL, UTIL_ICON)
+                .id("np-fullscreen")
+                .tooltip(text_tooltip(tip))
+                .on_click(cx.listener(move |this, _, _, cx| this.set_fullscreen(!full, cx)))
+        });
+        let (volume_left, volume_right) = match left {
+            None => (volume, None),
+            Some(_) => (None, volume),
         };
-        let stop_size = if builtin_active { UTIL } else { SIDE };
-        let stop_icon = if builtin_active { UTIL_ICON } else { SIDE_ICON };
-        let stop = icon_button_sized(theme, Icon::Close, true, stop_size, stop_icon)
-            .id("np-stop")
-            .tooltip(text_tooltip("Stop watching"))
-            // The icon lines up with the end of the bar above it.
-            .mr(px((stop_icon - stop_size) / 2.0))
-            .on_click(cx.listener(|this, _, _, cx| {
-                this.state.update(cx, |s, cx| s.stop_watching(cx));
-            }));
-        let side = || {
-            div()
-                .flex_1()
-                .min_w_0()
-                .flex()
-                .flex_row()
-                .items_center()
-                .gap(px(layout::SPACE_SM))
-        };
+        let side = || div().flex_1().min_w_0().flex().flex_row().items_center();
         div()
             .h(px(ROUND))
             .flex()
             .flex_row()
             .items_center()
             .gap(px(layout::SPACE_MD))
-            .child(side().children(list).children(score))
+            .child(
+                side()
+                    .children(left)
+                    .children(volume_left.map(|el| div().ml(px(HANG)).child(el))),
+            )
             .child(buttons)
             .child(
                 side()
                     .justify_end()
                     .gap(px(layout::SPACE_XS))
-                    .children(vol)
-                    .children(tracks_btn)
-                    .children(view_btn)
-                    .child(stop),
+                    .when(builtin && here, |el| el.mr(px(HANG)))
+                    .children(volume_right)
+                    .children(tracks)
+                    .children(view),
             )
     }
 
-    /// Native score dropdown next to "Completed" once the final episode ends (#417).
+    /// Full screen, or back in the card. From another episode in the carousel it goes back to the
+    /// one that plays first.
+    pub(super) fn set_fullscreen(&mut self, full: bool, cx: &mut Context<Self>) {
+        self.tracks_open = false;
+        self.score_open = false;
+        if full {
+            self.centre.forget();
+        }
+        self.bump_activity(cx);
+        self.state
+            .update(cx, |s, cx| s.set_player_fullscreen(full, cx));
+        cx.notify();
+    }
+
+    /// A click on the video pauses it, a second one makes it full screen or puts it back.
+    pub(super) fn click_video(&mut self, clicks: usize, cx: &mut Context<Self>) {
+        self.bump_activity(cx);
+        // The second click also takes back what the first one did.
+        self.state.read(cx).builtin_toggle_pause();
+        if clicks == 2 {
+            let full = self.state.read(cx).builtin.theater;
+            self.set_fullscreen(!full, cx);
+        }
+    }
+
+    /// At the top right: the score after the last episode, the list when it has something to ask
+    /// or to take back, and Close.
+    pub(super) fn np_corner(
+        &self,
+        theme: &Theme,
+        p: &Playing,
+        score: Option<AnyElement>,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let list = p
+            .recognized
+            .as_ref()
+            .and_then(|_| p.standing.button())
+            .map(|b| self.np_watched(theme, b, cx));
+        let close = corner_button(theme, Icon::Close, theme.border_strong, theme.text_muted)
+            .id("np-close")
+            .child("Close")
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.tracks_open = false;
+                this.score_open = false;
+                this.state.update(cx, |s, cx| s.stop_watching(cx));
+            }));
+        div()
+            .flex_none()
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(px(layout::SPACE_SM))
+            .children(score)
+            .children(list)
+            .child(close)
+    }
+
+    /// The episode that plays while the carousel is at another one: a click goes back to it.
+    pub(super) fn np_mini(
+        &self,
+        theme: &Theme,
+        p: &Playing,
+        show: &Show,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let n = p.standing.episodes.1;
+        let frame = {
+            let b = &self.state.read(cx).builtin;
+            b.active
+                .then(|| b.surface.frame().map(|f| (f, b.surface.dims())))
+                .flatten()
+        };
+        let picture = match frame {
+            // Too small to draw the video for.
+            Some((frame, dims)) => {
+                video_view(Some(frame), dims, layout::CONTROL_RADIUS, |_, _| {}).into_any_element()
+            }
+            None => {
+                let e = self.episode(show, p, n, cx);
+                let art = self.np_image(show, &e, false, cx);
+                div()
+                    .size_full()
+                    .children(art.map(|art| {
+                        img(art)
+                            .size_full()
+                            .object_fit(ObjectFit::Cover)
+                            .rounded(px(layout::CONTROL_RADIUS))
+                    }))
+                    .into_any_element()
+            }
+        };
+        let time = match p.position.filter(|(_, of)| *of > 0.0) {
+            _ if p.buffering => "Buffering".to_string(),
+            Some((at, of)) => {
+                format!("{} / {}", clock(self.shown_position(p, at)), clock(of))
+            }
+            None => String::new(),
+        };
+        let (glyph, tip) = if p.paused {
+            (Icon::PlayFilled, "Play")
+        } else {
+            (Icon::PauseFilled, "Pause")
+        };
+        let paused = p.paused;
+        let pause = p.live.then(|| {
+            icon_button_sized(theme, glyph, true, UTIL, UTIL_ICON)
+                .id("np-mini-pause")
+                .tooltip(text_tooltip(tip))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    cx.stop_propagation();
+                    this.state.read(cx).set_paused(!paused);
+                }))
+        });
+        let back = focus::control(div(), theme)
+            .id("np-mini-back")
+            .min_w_0()
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(px(layout::SPACE_SM_MD))
+            .rounded(px(layout::CONTROL_RADIUS))
+            .cursor_pointer()
+            .child(
+                div()
+                    .relative()
+                    .flex_none()
+                    .w(px(MINI_W))
+                    .h(px((MINI_W * ART_ASPECT).round()))
+                    .child(picture),
+            )
+            .child(
+                div()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .child(
+                        div()
+                            .truncate()
+                            .text_size(ui_size(layout::TEXT_BODY))
+                            .font_weight(FontWeight::MEDIUM)
+                            .child(format!("Episode {n}")),
+                    )
+                    .child(
+                        div()
+                            .truncate()
+                            .text_size(ui_size(layout::TEXT_SMALL))
+                            .font_features(tabular())
+                            .text_color(theme.text_muted)
+                            .child(time),
+                    ),
+            )
+            .on_click(cx.listener(move |this, _, _, cx| this.look_at(n, cx)));
+        div()
+            .min_w_0()
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(px(layout::SPACE_SM))
+            .child(back)
+            .children(pause)
+            .into_any_element()
+    }
+
+    /// The score, to give once the last episode is over (#417).
     pub(super) fn np_score_select(
         &self,
         theme: &Theme,
-        menu_theme: &Theme,
         id: AnimeId,
         current: u8,
         cx: &mut Context<Self>,
@@ -858,7 +991,6 @@ impl NowPlayingPage {
         let open = self.score_open;
         let trigger = score_trigger(theme, fmt.format_or(current, "No score"), open)
             .id("np-score-trigger")
-            .h(px(SIDE))
             .on_click(cx.listener(|this, _, _, cx| {
                 this.tracks_open = false;
                 this.score_open = !this.score_open;
@@ -875,15 +1007,15 @@ impl NowPlayingPage {
                     cx.notify();
                 }),
             );
-            let menu = popover_card(menu_theme)
+            let menu = popover_card(theme)
                 .min_w(px(SCORE_W))
                 .when(field.is_some(), |el| el.w(px(SCORE_W)))
                 .children(field)
                 .child(menu_list("np-score-list").children(
                     fmt.choices(Some(current)).into_iter().map(|(v, l, on)| {
                         select_row(
-                            menu_theme,
-                            score_text(menu_theme, if v == 0 { "No score".to_string() } else { l }),
+                            theme,
+                            score_text(theme, if v == 0 { "No score".to_string() } else { l }),
                             on,
                         )
                         .id(ElementId::from(SharedString::from(format!("np-score-{v}"))))
@@ -894,11 +1026,10 @@ impl NowPlayingPage {
                         }))
                     }),
                 ));
-            float_above(
+            float(
                 "np-score-menu",
                 menu,
-                layout::SPACE_SM,
-                false,
+                layout::CONTROL_H + layout::SPACE_SM,
                 cx.listener(|this, _, _, cx| {
                     this.score_open = false;
                     cx.notify();
@@ -914,45 +1045,32 @@ impl NowPlayingPage {
             .into_any_element()
     }
 
-    /// The one button for the list (NP-05), shared by docked and theater modes.
-    pub(super) fn np_watched(
-        &self,
-        theme: &Theme,
-        b: Watched,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let (line, mark) = match (b.asks, b.on) {
-            (true, _) => (theme.accent, theme.accent),
-            (_, true) => (theme.border, theme.accent),
+    /// The one button for the list (NP-05).
+    fn np_watched(&self, theme: &Theme, b: Watched, cx: &mut Context<Self>) -> AnyElement {
+        let (line, mark) = match (b.undo, b.asks) {
+            (_, true) => (theme.accent, theme.accent),
+            (true, _) => (theme.border_strong, theme.accent),
             _ => (theme.border_strong, theme.text_muted),
         };
-        let clicks = !b.on || b.undo;
-        list_button(theme, line, mark, clicks)
+        corner_button(theme, Icon::Check, line, mark)
             .id("np-watched")
             .child(b.text)
             .when(b.undo, |el| {
-                el.child(
-                    div()
-                        .font_weight(FontWeight::NORMAL)
-                        .text_color(theme.text_muted)
-                        .child("Undo"),
-                )
+                el.child(div().text_color(theme.text_muted).child("Undo"))
             })
-            .when(clicks, |el| {
-                el.on_click(cx.listener(move |this, _, _, cx| {
-                    this.state.update(cx, |s, cx| {
-                        if b.undo {
-                            s.undo_commit(cx)
-                        } else {
-                            s.accept_update(cx)
-                        }
-                    });
-                }))
-            })
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.state.update(cx, |s, cx| {
+                    if b.undo {
+                        s.undo_commit(cx)
+                    } else {
+                        s.accept_update(cx)
+                    }
+                });
+            }))
             .into_any_element()
     }
 
-    /// In its place while the file was not recognized: the anime in the middle, or search on.
+    /// While the file was not recognized: the anime in the middle, or search on.
     pub(super) fn np_choose(
         &self,
         theme: &Theme,
@@ -960,7 +1078,7 @@ impl NowPlayingPage {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let this_is_it = id.map(|id| {
-            list_button(theme, theme.accent, theme.accent, true)
+            word_button(theme, Icon::Check, theme.accent, theme.accent)
                 .id("np-choose")
                 .child("This is it")
                 .on_click(cx.listener(move |this, _, _, cx| {

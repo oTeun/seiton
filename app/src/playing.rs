@@ -392,6 +392,9 @@ impl AppState {
                 let out = self.now.session.position(time_pos, duration);
                 let acted = !out.is_empty();
                 self.handle_outputs(out, cx);
+                if !same_clock(before, self.now.position) {
+                    self.follow_preload(cx);
+                }
                 // #246: mpv reports the position many times a second. Draw only when something
                 // shown changed; pure clock ticks notify only the Shell nowbar and NowPlayingPage.
                 if !acted && !saved && phase == self.now.phase() {
@@ -571,13 +574,12 @@ impl AppState {
         {
             return Some((r.anime_id, next));
         }
+        let torrents = &self.services.torrents;
         if cfg!(feature = "stream-playback")
             && self.torrent.settings.download.client == seiton_torrent::ClientKind::Builtin
-            && self
-                .services
-                .torrents
-                .downloading_episode(r.anime_id, next)
-                .is_some()
+            && (torrents.downloading_episode(r.anime_id, next).is_some()
+                || (self.can_stream(r.anime_id, next)
+                    && torrents.preloaded_release(r.anime_id, next).is_some()))
         {
             return Some((r.anime_id, next));
         }

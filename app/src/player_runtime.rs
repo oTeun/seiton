@@ -24,6 +24,7 @@ use serde::{Deserialize, Serialize};
 use crate::nav::Page;
 use crate::playing::StreamIdentity;
 use crate::state::{AppState, OrLog};
+use seiton_torrent::preload::{PreloadAction, PreloadInput, buffer_ahead_secs, decide_preload};
 
 /// KV key in SQLite storing per-anime subtitle and audio track preferences (#409).
 const TRACK_PREFS_KV: &str = "player.tracks";
@@ -92,19 +93,34 @@ pub struct PendingStream {
     epoch: u64,
 }
 
+/// The next episode, asked to be preloaded while the one before it plays (#415).
+pub struct NextPreload {
+    episode: (AnimeId, u32),
+    asked: Instant,
+    paused: bool,
+}
+
+/// Asking again for the same episode does nothing while its preload is there, and tries again
+/// when there was no clear release.
+const ASK_PRELOAD_AGAIN: Duration = Duration::from_secs(3600);
+
 /// Runtime state of the built-in libmpv player stored on [`AppState`].
 pub struct BuiltinPlayer {
     /// Lazily spawned libmpv engine handle.
     handle: Option<EmbeddedHandle>,
     /// True while the built-in player owns active playback (external mpv events are ignored, #406).
     pub active: bool,
-    /// True when the built-in player is expanded full-window inside `Page::NowPlaying` (theater
-    /// mode); false when docked inside the Now Playing carousel card.
+    /// The player is full screen: the video over everything, and the window over the screen. Else
+    /// it is in the card of the Now Playing page. There is nothing in between (#408).
     pub theater: bool,
+    /// The user put the player in the card: the next episode starts there too. Not when it went
+    /// there by itself at the ending.
+    keep_docked: bool,
     /// Active local HTTP Range stream when playing a downloading episode (#399, #412).
     pub stream: Option<ActiveStream>,
     /// Freshly queued release waiting for torrent metadata before streaming starts (#400, #412).
     pub pending_stream: Option<PendingStream>,
+    next_preload: Option<NextPreload>,
     stream_epoch: u64,
     /// Monotonic epoch bumped on every play, stream start, or stop so stale async results
     /// (`open_stream`, `search_and_start_stream`, `wait_and_stream_episode`) never take over.
@@ -131,8 +147,10 @@ impl Default for BuiltinPlayer {
             handle: None,
             active: false,
             theater: false,
+            keep_docked: false,
             stream: None,
             pending_stream: None,
+            next_preload: None,
             stream_epoch: 0,
             playback_epoch: 0,
             buffering: false,
@@ -285,7 +303,7 @@ impl AppState {
             .map(TrackPreference::from);
 
         self.builtin.active = true;
-        self.builtin.theater = true;
+        self.builtin.theater = !self.builtin.keep_docked;
         self.builtin.buffering = false;
         self.builtin.surface.clear(cx);
         if let Ok(mut last) = self.builtin.last_render_size.lock() {
@@ -328,6 +346,7 @@ impl AppState {
                     {
                         self.builtin.active = false;
                         self.builtin.theater = false;
+                        self.builtin.keep_docked = false;
                         self.builtin.buffering = false;
                         self.stop_active_stream();
                         self.builtin.surface.clear(cx);
@@ -378,6 +397,7 @@ impl AppState {
                 if self.now.started.is_none() && self.builtin.pending_stream.is_none() {
                     self.builtin.active = false;
                     self.builtin.theater = false;
+                    self.builtin.keep_docked = false;
                     self.builtin.buffering = false;
                     self.stop_active_stream();
                     self.builtin.surface.clear(cx);
@@ -584,6 +604,70 @@ impl AppState {
         .detach();
     }
 
+    /// #415: fetch the first half of the next episode while this one plays, when the user turned
+    /// that on. Called each second of the video; [`decide_preload`] says what to do.
+    pub(crate) fn follow_preload(&mut self, cx: &mut Context<Self>) {
+        if !self.settings.mpv.preload_next || self.now.paused {
+            return;
+        }
+        let Some((id, n)) = (self.now.recognized.as_ref())
+            .filter(|r| r.number > 0)
+            .map(|r| (r.anime_id, r.number + 1))
+        else {
+            return;
+        };
+        let Some((position_secs, duration_secs)) = self.now.position else {
+            return;
+        };
+        let asked = (self.builtin.next_preload.as_ref())
+            .filter(|p| p.episode == (id, n) && p.asked.elapsed() < ASK_PRELOAD_AGAIN);
+        let was_paused = asked.is_some_and(|p| p.paused);
+        // Without a stream the episode is on disk.
+        let stats = self.builtin.stream.as_ref().map(|st| &st.stats);
+        let action = decide_preload(&PreloadInput {
+            enabled: true,
+            automatic_handles_it: self.torrent.is_followed(id, n, n),
+            next_on_disk: false,
+            next_aired: self.can_stream(id, n),
+            position_secs,
+            duration_secs,
+            current_complete: stats.is_none_or(|s| s.finished),
+            buffer_ahead_secs: stats.map_or(0.0, |s| {
+                buffer_ahead_secs(&s.segments, position_secs, duration_secs)
+            }),
+            download_bps: stats.map_or(0, |s| s.speed_bps),
+            playback_bps: stats.map_or(0, |s| (s.total_bytes as f64 / duration_secs) as u64),
+            currently_preloading: asked.is_some(),
+        });
+        let torrents = self.services.torrents.clone();
+        let pause = match action {
+            PreloadAction::Idle => return,
+            PreloadAction::Start => {
+                self.builtin.next_preload = Some(NextPreload {
+                    episode: (id, n),
+                    asked: Instant::now(),
+                    paused: false,
+                });
+                gpui_tokio::Tokio::spawn(cx, async move {
+                    if let Err(e) = torrents.preload_episode(id, n).await {
+                        tracing::debug!("no preload of episode {n}: {e}");
+                    }
+                })
+                .detach();
+                return;
+            }
+            PreloadAction::Continue => false,
+            PreloadAction::Pause => true,
+        };
+        // Again while it waits: the release may only be found by now.
+        if pause || was_paused {
+            if let Some(p) = &mut self.builtin.next_preload {
+                p.paused = pause;
+            }
+            torrents.pause_preload(id, n, pause);
+        }
+    }
+
     /// #400: Play an episode that is not downloaded yet — search for releases, auto-start on one
     /// clear best pick, ask the user when ambiguous (saving their choice as the anime's group
     /// preference), or ask for a torrent site once when none is configured.
@@ -695,7 +779,7 @@ impl AppState {
             total,
         });
         if self.uses_builtin_player() {
-            self.builtin.theater = true;
+            self.builtin.theater = !self.builtin.keep_docked;
             self.builtin.surface.clear(cx);
             self.navigate(Page::NowPlaying, cx);
         }
@@ -782,11 +866,21 @@ impl AppState {
         cx.notify();
     }
 
-    /// Expand or dock the built-in player inside `Page::NowPlaying` (theater <-> carousel card).
-    pub fn set_builtin_theater(&mut self, expanded: bool, cx: &mut Context<Self>) {
-        let next = expanded && (self.builtin.active || self.builtin.pending_stream.is_some());
-        if self.builtin.theater != next {
-            self.builtin.theater = next;
+    /// The user makes the player full screen, or puts it back in its card on Now Playing.
+    pub fn set_player_fullscreen(&mut self, full: bool, cx: &mut Context<Self>) {
+        self.builtin.keep_docked = !full;
+        self.show_player_fullscreen(full, cx);
+    }
+
+    /// Back in the card without the user asking for it: the ending starts, or another page opens.
+    pub fn dock_player(&mut self, cx: &mut Context<Self>) {
+        self.show_player_fullscreen(false, cx);
+    }
+
+    fn show_player_fullscreen(&mut self, full: bool, cx: &mut Context<Self>) {
+        let full = full && (self.builtin.active || self.builtin.pending_stream.is_some());
+        if self.builtin.theater != full {
+            self.builtin.theater = full;
             cx.notify();
         }
     }
@@ -801,6 +895,7 @@ impl AppState {
         }
         self.stop_active_stream();
         self.builtin.theater = false;
+        self.builtin.keep_docked = false;
         self.builtin.buffering = false;
         if self.builtin.active {
             self.save_position(true);

@@ -4,7 +4,9 @@ use super::engine::Cut;
 use super::files::{self, TorrentFiles};
 use super::proxy::{self, NO_HTTP_TRACKER, Route};
 use super::storage::VideoStorage;
-use super::{Builtin, Engine, EngineConfig, Removal, lock, none_chosen, stop_seeding};
+use super::{
+    Builtin, Engine, EngineConfig, PRELOAD_KEEP_SECS, Removal, lock, none_chosen, stop_seeding,
+};
 use crate::clients::{ClientError, ClientResult, ClientTorrent};
 use crate::lookup::{analyzer_media, watched_at};
 use crate::model::MediaId;
@@ -35,6 +37,8 @@ const SLOW: Duration = Duration::from_secs(10);
 /// The engine stops after this long without a torrent to download or seed.
 const IDLE: Duration = Duration::from_secs(60);
 const RETRY: Duration = Duration::from_secs(60);
+/// How long at most until preloads are looked at again.
+const PRELOAD_LOOK_SECS: i64 = 3600;
 /// Progress is only for showing and the seed ratio, so it is not written at every look.
 const SAVE_EVERY: Duration = Duration::from_secs(30);
 /// Quitting: librqbit's `stop` is done at its first await and then only sleeps, and the resume
@@ -196,6 +200,12 @@ impl Builtin {
 
     /// The torrent cannot go on; resuming it or the next start tries again.
     fn fail(&self, t: &BuiltinTorrent, error: &str) {
+        if matches!(self.row(&t.hash), Ok(Some(t)) if t.preload.is_some()) {
+            // Nobody asked for it.
+            tracing::debug!("preload of {}: {error}", t.name);
+            let _ = self.remove_torrent(&t.hash, false);
+            return;
+        }
         let _ = self.edit(&t.hash, |t| t.error = Some(error.to_string()));
         let message = format!("{}: {error}", t.name);
         self.emit(TorrentEvent::Notify(notify::download_error(&message)));
@@ -239,6 +249,26 @@ impl Builtin {
             let _ = std::fs::remove_file(part);
         }
         Ok(())
+    }
+
+    /// Remove the preloads nobody played in time (#415), and say when the next one goes.
+    fn expire_preloads(&self) -> Option<Duration> {
+        let rows = self.shared.db.builtin_torrents().unwrap_or_default();
+        let now = self.shared.clock.now();
+        let mut next = None;
+        for t in rows.iter().filter(|t| t.preload.is_some()) {
+            let left = t.added_at + PRELOAD_KEEP_SECS - now;
+            if left > 0 {
+                next = next.into_iter().chain([left]).min();
+            } else if t.folder.is_dir() {
+                let _ = self.remove_torrent(&t.hash, false);
+            } else {
+                // Its half file is on a drive that is not connected.
+                next = next.into_iter().chain([PRELOAD_LOOK_SECS]).min();
+            }
+        }
+        // Not longer: the timer does not run while the computer sleeps.
+        next.map(|s| Duration::from_secs(s.min(PRELOAD_LOOK_SECS) as u64))
     }
 
     /// The engine's own files of a torrent it does not have loaded.
@@ -368,6 +398,7 @@ impl Driver {
     /// One look at everything. Returns when to look again without being woken.
     async fn pass(&mut self, b: &Builtin) -> Option<Duration> {
         self.follow_route(b).await;
+        let expiry = b.expire_preloads();
         // Before the rows are read: a torrent that is added again waits for this.
         self.finish_removals(b).await;
         let rows = match b.shared.db.builtin_torrents() {
@@ -432,7 +463,7 @@ impl Driver {
             }
         }
         self.send(b);
-        next
+        [next, expiry].into_iter().flatten().min()
     }
 
     /// Bring one torrent to what its row says.
@@ -536,6 +567,14 @@ impl Driver {
         let t = self.progress(b, t, &stats);
         if !active(&t) {
             return None;
+        }
+        if t.preload.is_some() && t.half_done() {
+            let _ = b.edit(&t.hash, |row| {
+                if row.preload.is_some() {
+                    (row.paused, row.have) = (true, t.have);
+                }
+            });
+            return Some(Duration::ZERO);
         }
         if t.done_at.is_none() {
             return Some(FAST);
@@ -661,6 +700,11 @@ impl Driver {
         };
         let mut now = l.files.next_row(t, stats, b.shared.clock.now());
         now.uploaded = l.upload.update(stats.uploaded_bytes);
+        if t.preload.is_some() {
+            // Also a small one that is complete already: no episode until someone wants it.
+            now.unfinished.clone_from(&t.unfinished);
+            now.done_at = None;
+        }
         let files_changed = now.unfinished != t.unfinished || now.done_at != t.done_at;
         let numbers_due =
             (now.have, now.uploaded) != (t.have, t.uploaded) && l.saved_at.elapsed() >= SAVE_EVERY;
@@ -749,7 +793,9 @@ impl Driver {
                 files,
                 delete_files,
             } = removal;
-            if let Some(l) = self.loaded.get(&torrent.hash) {
+            if let Some(l) = self.loaded.get(&torrent.hash)
+                && torrent.preload.is_none()
+            {
                 // A file completed since the last look is kept.
                 let progress = l.stats(&torrent).file_progress;
                 if !progress.is_empty() {

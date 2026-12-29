@@ -28,8 +28,6 @@ pub const GAP_Y: f32 = 18.0;
 pub const COLUMNS: [usize; 2] = [3, 5];
 pub const ART_RADIUS: f32 = 8.0;
 const RING: f32 = 46.0;
-/// The ring on the large cards of the carousel.
-pub const CAROUSEL_RING: f32 = 60.0;
 /// What is left of the picture there of an episode that is not in the library.
 const MISSING: f32 = 0.45;
 /// How much the art grows on hover.
@@ -93,7 +91,7 @@ impl EpisodeAction {
 
 /// The round button in the middle of a picture, `size` px. `fill`: how far the pointer is on it,
 /// 0..1. `id` tells spinners apart.
-pub fn action_ring(
+fn action_ring(
     theme: &Theme,
     id: impl Into<ElementId>,
     action: EpisodeAction,
@@ -466,19 +464,8 @@ pub struct CarouselCardModel {
 }
 
 /// The card of [`CarouselCardModel`], to be placed by the caller, who gives it an id and the
-/// listeners. `ring` lies in the middle.
-pub fn carousel_card(theme: &Theme, m: &CarouselCardModel, ring: Option<Div>) -> Div {
-    carousel_card_with_media(theme, m, None, ring)
-}
-
-/// Like [`carousel_card`], replacing the static still with a live element (such as the built-in
-/// video surface) while keeping the card's exact rounded frame, shadow, border and tag badge.
-pub fn carousel_card_with_media(
-    theme: &Theme,
-    m: &CarouselCardModel,
-    media: Option<AnyElement>,
-    ring: Option<Div>,
-) -> Div {
+/// listeners. `media` takes the place of the picture: the video of the built-in player.
+pub fn carousel_card(theme: &Theme, m: &CarouselCardModel, media: Option<AnyElement>) -> Div {
     let layer = || crate::clip::layer(ART_RADIUS);
     let white = grey(255);
     let edge = px(layout::SPACE_MD * m.scale);
@@ -543,7 +530,6 @@ pub fn carousel_card_with_media(
         )
         .child(layer().border_1().border_color(theme.border))
         .children(tag)
-        .children(ring.map(|ring| layer().flex().items_center().justify_center().child(ring)))
 }
 
 /// The number on the picture of a card, with a mark before it.

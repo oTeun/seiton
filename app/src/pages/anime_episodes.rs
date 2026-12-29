@@ -367,6 +367,8 @@ struct CardMenu {
     in_list: bool,
     progress: u32,
     has_file: bool,
+    /// It is in the library, or plays while it downloads.
+    plays: bool,
     aired: bool,
     /// The anime has a folder to open (#303).
     has_folder: bool,
@@ -1031,6 +1033,7 @@ impl AnimePage {
             in_list: facts.in_list,
             progress: facts.progress,
             has_file: facts.has_file(n),
+            plays: facts.has_file(n) || self.state.read(cx).can_stream(id, n),
             aired: !matches!(facts.aired_at(n), Airing::Upcoming { .. }),
             has_folder: facts.has_folder,
             resume_at: self.state.read(cx).resumes_at(id, n),
@@ -1208,6 +1211,7 @@ impl AnimePage {
             in_list,
             progress,
             has_file,
+            plays,
             aired,
             has_folder,
             resume_at,
@@ -1220,7 +1224,7 @@ impl AnimePage {
         };
         let close = |this: &mut AnimePage| this.episode_menu = None;
         let mut actions: Vec<AnyElement> = Vec::new();
-        if has_file {
+        if plays {
             let label = match resume_at {
                 Some(at) => format!("Resume at {}", clock(at)),
                 None => "Play".into(),

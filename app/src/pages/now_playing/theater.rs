@@ -1,8 +1,8 @@
 //! Unified theater overlay for [`NowPlayingPage`] (#408, #414).
 //!
 //! Morphs the live video seamlessly between Now Playing's center carousel card (`t = 0.0`) and
-//! the full window (`t = 1.0`), reusing the exact same 720 px `np_bar` and `np_controls` column
-//! so docked and theater playback are one surface.
+//! the full screen (`t = 1.0`), with the same `np_bar` and `np_controls` as on the page, as wide as
+//! the screen.
 
 use gpui::{
     AnyElement, BoxShadow, ClickEvent, Context, FontWeight, InteractiveElement as _,
@@ -10,26 +10,20 @@ use gpui::{
     StatefulInteractiveElement as _, Styled as _, Window, WindowControlArea, black, div,
     linear_color_stop, linear_gradient, point, prelude::FluentBuilder as _, px,
 };
-use seiton_ui::button::icon_button_sized;
 use seiton_ui::clip;
 use seiton_ui::cut_text::cut_text;
-use seiton_ui::dialog::text_tooltip;
 use seiton_ui::episode::ART_RADIUS;
-use seiton_ui::icons::Icon;
 use seiton_ui::theme::{Theme, ThemePreset, grey, layout};
 use seiton_ui::typography::ui_size;
 use seiton_ui::video::video_view;
 
 use super::watched::Bar;
-use super::{COLUMN_W, NowPlayingPage, Playing, np_title};
+use super::{NowPlayingPage, Playing, np_title};
 
 /// Top bar height in theater mode.
 const TOP_BAR_H: f32 = 52.0;
-/// Bottom scrim height clearing the 720 px control column cleanly.
+/// How far the dark behind the controls reaches above them.
 const BOTTOM_PAD_TOP: f32 = 44.0;
-/// Dock chevron button size in the theater top bar.
-const TOP_BTN: f32 = 34.0;
-const TOP_BTN_ICON: f32 = 18.0;
 
 impl NowPlayingPage {
     /// Render the morphing video and unified theater controls above the Shell chrome (`t` in
@@ -131,15 +125,13 @@ impl NowPlayingPage {
                     cx.notify();
                     return;
                 }
-                if ev.click_count() == 2 {
-                    window.toggle_fullscreen();
-                    cx.notify();
-                } else {
-                    this.state.read(cx).builtin_toggle_pause();
-                }
+                this.click_video(ev.click_count(), cx);
             }));
 
         let controls_vis = self.controls_visible(p.paused || p.buffering);
+        if !controls_vis && t >= 1.0 {
+            self.hide_pointer(window, cx);
+        }
         let chrome_alpha = if controls_vis { t } else { 0.0 };
 
         let (top_bar, bottom_bar) = if chrome_alpha > 0.01 {
@@ -152,7 +144,7 @@ impl NowPlayingPage {
                 caption_right,
                 cx,
             );
-            let bottom = self.theater_bottom_bar(&overlay_theme, &app_theme, &p, r, fullscreen, cx);
+            let bottom = self.theater_bottom_bar(&overlay_theme, &app_theme, &p, r, cx);
             (
                 Some(top.opacity(chrome_alpha)),
                 Some(bottom.opacity(chrome_alpha)),
@@ -172,6 +164,9 @@ impl NowPlayingPage {
             .children(bottom_bar)
             .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, _, cx| {
                 if !this.titlebar_drag {
+                    if !this.pointer_moved(ev.position) {
+                        return;
+                    }
                     let was_hidden = !this.controls_visible(this.state.read(cx).now.paused);
                     this.bump_activity(cx);
                     if was_hidden {
@@ -211,16 +206,6 @@ impl NowPlayingPage {
                 (p.name.clone().into(), None)
             };
 
-        let dock = icon_button_sized(theme, Icon::ChevronDown, true, TOP_BTN, TOP_BTN_ICON)
-            .id("np-theater-dock")
-            .tooltip(text_tooltip("Episodes"))
-            .on_click(cx.listener(|this, _, _, cx| {
-                this.tracks_open = false;
-                this.score_open = false;
-                this.state
-                    .update(cx, |s, cx| s.set_builtin_theater(false, cx));
-            }));
-
         div()
             .id("np-theater-top")
             .absolute()
@@ -242,10 +227,6 @@ impl NowPlayingPage {
             .px(px(layout::SPACE_MD))
             .gap(px(layout::SPACE_SM))
             .text_color(theme.text)
-            .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
-                this.controls_hovered = *hovered;
-                cx.notify();
-            }))
             .when(!fullscreen, |el| {
                 el.window_control_area(WindowControlArea::Drag)
                     .on_mouse_down(
@@ -277,7 +258,6 @@ impl NowPlayingPage {
                     .items_center()
                     .gap(px(layout::SPACE_SM))
                     .children(caption_left)
-                    .child(dock)
                     .child(
                         div()
                             .min_w_0()
@@ -303,6 +283,7 @@ impl NowPlayingPage {
                             })),
                     ),
             )
+            .child(self.np_corner(theme, p, None, cx))
             .children(caption_right)
     }
 
@@ -312,10 +293,9 @@ impl NowPlayingPage {
         menu_theme: &Theme,
         p: &Playing,
         corner_r: f32,
-        fullscreen: bool,
         cx: &mut Context<Self>,
     ) -> gpui::Stateful<gpui::Div> {
-        let (bar, mark, list, score, buttons) = if let Some(r) = p.recognized.clone() {
+        let (bar, mark, buttons) = if let Some(r) = p.recognized.clone() {
             let show = self.show(p, &r, cx);
             let mid = self.episode(&show, p, r.number, cx);
             let bar = if p.buffering {
@@ -323,10 +303,8 @@ impl NowPlayingPage {
             } else {
                 Bar::of(p.live, p.position, p.starts, mid.offer.download.as_ref())
             };
-            let list = p.standing.button().map(|b| self.np_watched(theme, b, cx));
-            let score = self.finale_score_button(theme, menu_theme, p, &show, cx);
             let buttons = self.np_buttons(theme, p, Some((&show, &mid)), None, cx);
-            (bar, p.standing.marked_at(), list, score, buttons)
+            (bar, p.standing.marked_at(), buttons)
         } else {
             let bar = if p.buffering {
                 self.buffering_bar(cx)
@@ -334,7 +312,7 @@ impl NowPlayingPage {
                 Bar::of(true, p.position, None, None)
             };
             let buttons = self.np_buttons(theme, p, None, None, cx);
-            (bar, None, None, None, buttons)
+            (bar, None, buttons)
         };
 
         div()
@@ -353,24 +331,16 @@ impl NowPlayingPage {
                 linear_color_stop(grey(0).opacity(0.0), 1.0),
             ))
             .text_color(theme.text)
-            .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
-                this.controls_hovered = *hovered;
-                cx.notify();
-            }))
             .on_click(|_, _, cx| cx.stop_propagation())
             .child(
                 div()
                     .w_full()
-                    .max_w(px(COLUMN_W + 2.0 * layout::SPACE_XL))
-                    .mx_auto()
-                    .px(px(layout::SPACE_XL))
+                    .px(px(layout::SPACE_2XL))
                     .flex()
                     .flex_col()
                     .gap(px(layout::SPACE_LG))
                     .child(self.np_bar(theme, p, &bar, mark, cx))
-                    .child(self.np_controls(
-                        theme, menu_theme, p, list, score, buttons, true, fullscreen, cx,
-                    )),
+                    .child(self.np_controls(theme, menu_theme, p, None, buttons, cx)),
             )
     }
 }

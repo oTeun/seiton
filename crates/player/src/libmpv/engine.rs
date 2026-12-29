@@ -557,8 +557,7 @@ fn apply_command(
             let _ = lib.set_property_i64(handle, "aid", id);
         }
         EmbeddedCommand::SetRenderSize { width, height } => {
-            let w = width.clamp(64, 1920);
-            let h = height.clamp(64, 1080);
+            let (w, h) = (width.max(64), height.max(64));
             if (state.render_max_w, state.render_max_h) != (w, h) {
                 state.render_max_w = w;
                 state.render_max_h = h;

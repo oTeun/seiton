@@ -281,12 +281,17 @@ impl Strip {
 
     /// Move `days` on from the day it is on, or is on its way to.
     pub(in crate::pages) fn step_days(&mut self, days: i32, now: Instant) {
-        let from = if self.x.motion == Motion::Spring {
+        self.glide(self.heading() + days, now);
+    }
+
+    /// The day it is on its way to, else the one it is on.
+    pub(in crate::pages) fn heading(&self) -> i32 {
+        let to = if self.x.motion == Motion::Spring {
             self.x.goal
         } else {
             self.x.at
         };
-        self.glide(from.round() as i32 + days, now);
+        to.round() as i32
     }
 
     /// An arrow key. A held key repeats faster than the days can follow, so a repeat waits

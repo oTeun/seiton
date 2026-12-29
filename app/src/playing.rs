@@ -2,7 +2,7 @@
 //! library index (play next, open folder). Methods on `AppState`; the bar is in `nowbar.rs`.
 
 use std::collections::HashSet;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -27,6 +27,8 @@ use crate::state::{AppState, OrLog, Undo, UndoKind};
 
 /// How long "Updated to episode N" with Undo stays after the player closed.
 const CLOSED_UPDATE_SHOWN: Duration = Duration::from_secs(30);
+/// How long a player takes to close its file. Windows does not delete one that is open.
+pub(crate) const FILE_CLOSES: Duration = Duration::from_millis(500);
 
 /// A playback clock tick. Only the Shell (now playing bar) and NowPlayingPage
 /// show live playback progress, so they subscribe to this instead of notifying every `AppState` observer.
@@ -44,6 +46,16 @@ pub struct Recognized {
     pub total: Option<u32>,
 }
 
+/// Identity of a local HTTP stream started by Seiton so Now Playing, 85% updates and resume
+/// positions follow the anime & episode rather than parsing `http://127.0.0.1:...` (#399).
+#[derive(Clone, Debug)]
+pub struct StreamIdentity {
+    pub url: String,
+    pub anime_id: AnimeId,
+    pub episode: u32,
+    pub file_size: u64,
+}
+
 /// Playback state (NP-01..09).
 pub struct NowPlaying {
     pub session: NowPlayingSession,
@@ -59,9 +71,9 @@ pub struct NowPlaying {
     /// The episode that was watched and closed last.
     closed: Option<Watched>,
     /// The open file stands at its end (mpv's `keep-open`).
-    at_end: bool,
+    pub(crate) at_end: bool,
     /// Seiton asked mpv to close the open file: its viewer stops watching.
-    stopping: bool,
+    pub(crate) stopping: bool,
     /// Starts the next episode by itself once this one is over.
     pub countdown: Countdown,
     /// Playback position and duration in seconds, once mpv reports both.
@@ -74,6 +86,8 @@ pub struct NowPlaying {
     close_generation: u64,
     /// The file Seiton started last, until mpv has it open.
     pub(crate) started: Option<PathBuf>,
+    /// Active local HTTP stream identity started by Seiton (#399).
+    pub(crate) stream_id: Option<StreamIdentity>,
     /// The single episode playing from a file, whose position is saved for resuming (#146).
     resume: Option<ResumeTrack>,
 }
@@ -115,6 +129,7 @@ impl Default for NowPlaying {
             commit_undo: None,
             close_generation: 0,
             started: None,
+            stream_id: None,
             resume: None,
         }
     }
@@ -340,6 +355,16 @@ impl AppState {
     // ---- player events --------------------------------------------------------------------
 
     pub fn on_player_event(&mut self, ev: PlayerEvent, cx: &mut Context<Self>) {
+        // The file that made way for an episode that is still to come: `forget_playback` closed it.
+        if matches!(ev, PlayerEvent::Stopped(_) | PlayerEvent::Disconnected)
+            && self.builtin.pending_stream.is_some()
+            && self.uses_builtin_player()
+        {
+            self.now.stopping = false;
+            self.now.open = None;
+            self.now.connected &= !matches!(ev, PlayerEvent::Disconnected);
+            return;
+        }
         match ev {
             PlayerEvent::Connected => self.now.connected = true,
             PlayerEvent::Disconnected => {
@@ -379,6 +404,9 @@ impl AppState {
                 let out = self.now.session.position(time_pos, duration);
                 let acted = !out.is_empty();
                 self.handle_outputs(out, cx);
+                if !same_clock(before, self.now.position) {
+                    self.follow_preload(cx);
+                }
                 // #246: mpv reports the position many times a second. Draw only when something
                 // shown changed; pure clock ticks notify only the Shell nowbar and NowPlayingPage.
                 if !acted && !saved && phase == self.now.phase() {
@@ -425,7 +453,7 @@ impl AppState {
 
     /// #146: save (or forget) where the playing episode is, throttled unless `force` (pause,
     /// close). Local state: no list edit, no sync. True when `positions` changed.
-    fn save_position(&mut self, force: bool) -> bool {
+    pub(crate) fn save_position(&mut self, force: bool) -> bool {
         let (Some(t), Some((pos, duration))) = (self.now.resume.as_mut(), self.now.position) else {
             return false;
         };
@@ -516,7 +544,21 @@ impl AppState {
         }
     }
 
+    /// The file that plays makes way for another episode: its session ends and nothing of it, nor a
+    /// countdown after it, stays.
+    pub(crate) fn forget_playback(&mut self, cx: &mut Context<Self>) {
+        let out = self.now.close();
+        self.handle_outputs(out, cx);
+        self.now.clear_finished();
+        self.now.closed = None;
+        self.now.open = None;
+        self.now.started = None;
+        self.now.countdown.reset();
+    }
+
     fn media_closed(&mut self, cx: &mut Context<Self>) {
+        // Closing the player ends any local HTTP stream while leaving the download running (#398).
+        self.stop_active_stream();
         let out = self.now.close();
         self.handle_outputs(out, cx);
         self.expire_closed_update_later(cx);
@@ -543,21 +585,36 @@ impl AppState {
 
     // ---- the next episode (NP-01) ----------------------------------------------------------
 
-    /// The next episode to offer after the one that was watched, when the library has it.
+    /// The next episode to offer after the one that was watched (on disk, downloading, or
+    /// streamable when `stream-playback` is enabled).
     pub fn up_next(&self) -> Option<(AnimeId, u32)> {
         let done = self.now.finished()?;
         let r = done.recognized;
         let (_, next) = neighbor_episodes(&done.numbers, r.number, r.total);
         let next = next?;
-        self.library()?.find_episode(r.anime_id, next)?;
-        Some((r.anime_id, next))
+        if self
+            .library()
+            .is_some_and(|l| l.find_episode(r.anime_id, next).is_some())
+        {
+            return Some((r.anime_id, next));
+        }
+        let torrents = &self.services.torrents;
+        if cfg!(feature = "stream-playback")
+            && self.torrent.settings.download.client == seiton_torrent::ClientKind::Builtin
+            && (torrents.downloading_episode(r.anime_id, next).is_some()
+                || (self.can_stream(r.anime_id, next)
+                    && torrents.preloaded_release(r.anime_id, next).is_some()))
+        {
+            return Some((r.anime_id, next));
+        }
+        None
     }
 
     /// Whether Now Playing has something to show to who is on it. Not a reason to open it, or to
     /// show the bar ([`NowPlaying::is_active`]).
     pub fn has_now_page(&self) -> bool {
         let done = |w: Watched| w.recognized.number > 0;
-        self.now.is_active() || self.now.finished().is_some_and(done)
+        self.now.is_active() || self.builtin.is_on() || self.now.finished().is_some_and(done)
     }
 
     fn up_next_file(&self) -> Option<PathBuf> {
@@ -565,28 +622,58 @@ impl AppState {
         Some(self.library()?.find_episode(id, n)?.to_path_buf())
     }
 
-    /// The episode is over: count down to the next one, if its file is really there (the index can
-    /// be older than the disk, or the drive gone).
+    /// The episode is over: count down to the next one, if auto-next is enabled and it can play.
+    /// When the built-in player finishes an episode whose next episode has not aired yet, closes
+    /// playback (#414).
     fn episode_over(&mut self, how: Stop, watched: bool, cx: &mut Context<Self>) {
+        // #414: Not aired yet -> close the built-in player only after a real watched ending
+        // (never on a premature stream EOF at 10%).
+        if self.builtin.active
+            && how == Stop::End
+            && watched
+            && let Some(rec) = self.now.recognized.as_ref()
+            && rec.number > 0
+            && rec.total.is_none_or(|t| rec.number < t)
+        {
+            let next = rec.number + 1;
+            let upcoming = self.anime(rec.anime_id).is_some_and(|a| {
+                matches!(
+                    seiton_core::episodes::airing(a, next, None, Self::today()),
+                    seiton_core::episodes::Airing::Upcoming { .. }
+                )
+            });
+            if upcoming {
+                self.stop_builtin_player(cx);
+                return;
+            }
+        }
+        if self.builtin.active && !self.settings.mpv.auto_next {
+            self.stop_countdown(cx);
+            return;
+        }
         let countdown = &mut self.now.countdown;
         let Some(run) = countdown.finished(how, watched, Instant::now()) else {
             return;
         };
-        let Some(file) = self.up_next_file() else {
-            return self.stop_countdown(cx);
-        };
-        cx.spawn(async move |this, cx| {
-            if on_disk(file, cx).await {
-                let _ = this.update(cx, |s, cx| {
-                    s.now.countdown.found(run);
-                    s.follow_countdown(cx);
-                });
-            }
-            // Nobody looked: the page need not wait for it any longer.
-            cx.background_executor().timer(FOCUS_GRACE).await;
-            let _ = this.update(cx, |s, cx| s.follow_countdown(cx));
-        })
-        .detach();
+        if let Some(file) = self.up_next_file() {
+            cx.spawn(async move |this, cx| {
+                if on_disk(file, cx).await {
+                    let _ = this.update(cx, |s, cx| {
+                        s.now.countdown.found(run);
+                        s.follow_countdown(cx);
+                    });
+                }
+                // Nobody looked: the page need not wait for it any longer.
+                cx.background_executor().timer(FOCUS_GRACE).await;
+                let _ = this.update(cx, |s, cx| s.follow_countdown(cx));
+            })
+            .detach();
+        } else if cfg!(feature = "stream-playback") && self.up_next().is_some() {
+            self.now.countdown.found(run);
+            self.follow_countdown(cx);
+        } else {
+            self.stop_countdown(cx);
+        }
     }
 
     /// Something changed: start, keep or stop the countdown. Called for every change of the
@@ -630,10 +717,11 @@ impl AppState {
                     return;
                 }
             }
-            let Ok(Some(file)) = this.read_with(cx, |s, _| s.up_next_file()) else {
-                return;
+            let file = this.read_with(cx, |s, _| s.up_next_file()).ok().flatten();
+            let there = match file {
+                Some(file) => on_disk(file, cx).await,
+                None => cfg!(feature = "stream-playback"),
             };
-            let there = on_disk(file, cx).await;
             let _ = this.update(cx, |s, cx| {
                 s.follow_countdown(cx);
                 if !s.now.countdown.runs(run) {
@@ -656,6 +744,14 @@ impl AppState {
         cx: &mut Context<Self>,
     ) {
         self.now.closed = None;
+        // #399: when playing a local stream started by Seiton, use the known anime & episode
+        // directly instead of parsing the loopback HTTP address.
+        if let Some(stream) = self.now.stream_id.clone()
+            && path.as_deref() == Some(stream.url.as_str())
+        {
+            self.recognize_stream(stream, cx);
+            return;
+        }
         let rec = self.recognition();
         let roots = self.roots();
         // #430: a file in the library is what the library says it is. The matcher only runs for
@@ -778,6 +874,49 @@ impl AppState {
                 self.leave_empty_now_playing(cx);
             }
         }
+    }
+
+    /// #399: start a Now Playing update + resume session for a local torrent stream started by
+    /// Seiton, using the torrent file's full size so resume positions carry over once finished.
+    fn recognize_stream(&mut self, stream: StreamIdentity, cx: &mut Context<Self>) {
+        self.now.unrecognized = None;
+        let anime = self
+            .row(stream.anime_id)
+            .map(|r| r.anime.clone())
+            .or_else(|| self.anime(stream.anime_id).cloned());
+        let total = anime.as_ref().and_then(|a| a.total_episodes());
+        let title = anime
+            .as_ref()
+            .map(|a| self.title_of(a))
+            .unwrap_or_else(|| format!("#{}", stream.anime_id).into());
+        let ep = PlayingEpisode {
+            anime_id: stream.anime_id,
+            numbers: vec![stream.episode],
+            total,
+            outside_library: false,
+        };
+        self.now.main_episode = true;
+        let decision = self.decide_update(&ep);
+        self.now.recognized = Some(Recognized {
+            anime_id: stream.anime_id,
+            title,
+            number: stream.episode,
+            total,
+        });
+        let progress = self.row(stream.anime_id).map_or(0, |r| r.entry.progress);
+        self.now.resume = (stream.episode > progress).then(|| ResumeTrack {
+            anime_id: stream.anime_id,
+            episode: stream.episode,
+            file_size: stream.file_size,
+            tracker: ResumeTracker::default(),
+        });
+        let config = self.session_config();
+        self.now.session.set_config(config);
+        if self.now.session.episode() != Some(&ep) {
+            self.now.commit_undo = None;
+        }
+        let out = self.now.session.start(ep, decision);
+        self.handle_outputs(out, cx);
     }
 
     fn handle_outputs(&mut self, outputs: Vec<Output>, cx: &mut Context<Self>) {
@@ -1034,20 +1173,34 @@ impl AppState {
         }
     }
 
-    /// Pause or resume the connected mpv (sets the wanted state directly).
+    /// Pause or resume the active player (sets the wanted state directly).
     pub fn set_paused(&self, paused: bool) {
-        self.player_command(PlayerCommand::Pause(paused));
+        if self.builtin.active {
+            self.builtin
+                .send(seiton_player::EmbeddedCommand::Pause(paused));
+        } else {
+            self.player_command(PlayerCommand::Pause(paused));
+        }
     }
 
-    /// Seek the connected mpv to `seconds`.
+    /// Seek the active player to `seconds`.
     pub fn seek_to(&self, seconds: f64) {
-        self.player_command(PlayerCommand::Seek(seconds));
+        if self.builtin.active {
+            self.builtin
+                .send(seiton_player::EmbeddedCommand::Seek(seconds));
+        } else {
+            self.player_command(PlayerCommand::Seek(seconds));
+        }
     }
 
     /// The X on Now Playing: enough for now. Closes mpv when it is still open, and nothing starts
     /// by itself. The position is saved when it disconnects, as when the user closes it. With
     /// nothing left to stop it closes the page; the bottom bar keeps an Undo that is still there.
     pub fn stop_watching(&mut self, cx: &mut Context<Self>) {
+        if self.builtin.is_on() {
+            self.stop_builtin_player(cx);
+            return;
+        }
         let counts = self.now.countdown.is_on();
         self.stop_countdown(cx);
         if self.now.open.is_some() {
@@ -1057,6 +1210,18 @@ impl AppState {
             self.now.closed = None;
             self.leave_now_playing(cx);
         }
+    }
+
+    /// Files at `path`, or below it, are about to go: stop watching one of them. Whether that was
+    /// so, and the player needs [`FILE_CLOSES`] to let go of it.
+    pub(crate) fn stop_watching_below(&mut self, path: &Path, cx: &mut Context<Self>) -> bool {
+        let open = self.now.open.as_ref().and_then(|(open, _)| open.as_deref());
+        let playing = !path.as_os_str().is_empty()
+            && open.is_some_and(|open| Path::new(open).starts_with(path));
+        if playing {
+            self.stop_watching(cx);
+        }
+        playing
     }
 
     /// Tray tooltip and badge (NP-14).
@@ -1136,7 +1301,15 @@ pub fn start_player(state: &gpui::Entity<AppState>, cx: &mut gpui::App) {
     let weak = state.downgrade();
     cx.spawn(async move |cx| {
         while let Ok(ev) = rx.recv().await {
-            if weak.update(cx, |s, cx| s.on_player_event(ev, cx)).is_err() {
+            if weak
+                .update(cx, |s, cx| {
+                    // #406: one player at a time — ignore external mpv while built-in plays.
+                    if !s.builtin.active {
+                        s.on_player_event(ev, cx);
+                    }
+                })
+                .is_err()
+            {
                 break;
             }
         }

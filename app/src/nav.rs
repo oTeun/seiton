@@ -63,7 +63,7 @@ impl From<ListGroup> for ListTab {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Page {
     Home,
-    /// NAV-12: what is playing and how it was recognized.
+    /// NAV-12: what is playing and how it was recognized (also hosts the built-in player).
     NowPlaying,
     AnimeList(ListTab),
     Schedule,

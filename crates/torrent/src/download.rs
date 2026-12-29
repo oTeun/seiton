@@ -1416,6 +1416,7 @@ mod tests {
             status,
             error: error.map(str::to_string),
             content_path: String::new(),
+            preload: None,
         };
 
         assert_eq!(pending_removal_action(None), RemovalAction::Drop);

@@ -4,7 +4,7 @@
 
 use gpui::{Context, InteractiveElement as _, IntoElement as _, StatefulInteractiveElement as _};
 use seiton_store::Settings;
-use seiton_store::settings::EpisodeAhead;
+use seiton_store::settings::{EpisodeAhead, PlayerBackend};
 use seiton_ui::button::btn_ghost;
 use seiton_ui::theme::Theme;
 use seiton_ui::toggle::toggle_switch;
@@ -70,6 +70,8 @@ impl SettingsView {
         let f = &self.form.more;
         let (mpv_path, mpv_ipc, mpv_args) =
             (f.mpv_path.clone(), f.mpv_ipc.clone(), f.mpv_args.clone());
+        let streams = self.state.read(cx).torrent.settings.download.client
+            == seiton_torrent::ClientKind::Builtin;
         // #146: turning resume off also forgets the saved positions.
         let resume_on = s.mpv.resume;
         let resume = toggle_switch(theme, "mpv-resume", resume_on)
@@ -82,67 +84,129 @@ impl SettingsView {
             }))
             .into_any_element();
         let (advanced_open, advanced) = self.fold_trigger("playback-mpv-advanced", cx);
-        Section::new("mpv")
-            .keywords("player video install setup detect")
-            .row(
+        let builtin_enabled = crate::player_runtime::BuiltinPlayer::compiled();
+        let is_builtin = builtin_enabled && s.mpv.backend == PlayerBackend::Builtin;
+
+        let mut section = Section::new(if builtin_enabled { "Player" } else { "mpv" })
+            .keywords("player video builtin libmpv install setup detect");
+        if builtin_enabled {
+            section = section.row(
                 theme,
-                "Check my mpv setup",
+                "Video player",
                 "",
-                btn_ghost(theme, "Check setup…")
-                    .id("mpv-setup")
-                    .on_click(cx.listener(|_, _, _, cx| {
-                        cx.emit(super::SettingsEvent::OpenSetupHelper(
-                            crate::setup_helper::Tool::Mpv,
-                        ));
-                    }))
-                    .into_any_element(),
-            )
-            .stacked(
+                self.choice(
+                    theme,
+                    "player-backend",
+                    &[
+                        (PlayerBackend::Builtin, "Built-in"),
+                        (PlayerBackend::External, "External mpv"),
+                    ],
+                    s.mpv.backend,
+                    |s, v| s.mpv.backend = v,
+                    cx,
+                ),
+            );
+        }
+        if !is_builtin {
+            section = section
+                .row(
+                    theme,
+                    "Check my mpv setup",
+                    "",
+                    btn_ghost(theme, "Check setup…")
+                        .id("mpv-setup")
+                        .on_click(cx.listener(|_, _, _, cx| {
+                            cx.emit(super::SettingsEvent::OpenSetupHelper(
+                                crate::setup_helper::Tool::Mpv,
+                            ));
+                        }))
+                        .into_any_element(),
+                )
+                .stacked(
+                    theme,
+                    "mpv executable",
+                    "Leave empty to find mpv automatically.",
+                    self.path_field(theme, &mpv_path, cx).into_any_element(),
+                )
+                .stacked(
+                    theme,
+                    "Extra arguments",
+                    "",
+                    self.field(theme, &mpv_args, None).into_any_element(),
+                );
+        }
+        section = section.row(
+            theme,
+            "Resume playback",
+            "Turning off clears saved positions.",
+            resume,
+        );
+        if is_builtin {
+            section = section.row(
                 theme,
-                "mpv executable",
-                "Leave empty to find mpv automatically.",
-                self.path_field(theme, &mpv_path, cx).into_any_element(),
-            )
-            .stacked(
-                theme,
-                "Extra arguments",
+                "Auto-play next episode",
                 "",
-                self.field(theme, &mpv_args, None).into_any_element(),
-            )
-            .row(
-                theme,
-                "Resume playback",
-                "Turning off clears saved positions.",
-                resume,
-            )
-            .row(
-                theme,
-                "Detect external mpv",
-                "Adds IPC config to mpv.conf so Seiton sees external mpv windows.",
-                btn_ghost(theme, "Add to mpv.conf")
-                    .id("mpv-conf")
-                    .on_click(cx.listener(|this, _, _, cx| this.add_to_mpv_conf(cx)))
-                    .into_any_element(),
-            )
-            .row(
-                theme,
-                "IPC name",
-                "",
-                self.field(theme, &mpv_ipc, Some(220.0)).into_any_element(),
-            )
-            .advanced()
-            .fold(advanced_open, "Advanced", None, advanced)
+                self.setting_toggle(
+                    theme,
+                    "mpv-auto-next",
+                    s.mpv.auto_next,
+                    |s, v| s.mpv.auto_next = v,
+                    cx,
+                ),
+            );
+            if cfg!(feature = "stream-playback") && streams {
+                section = section.row(
+                    theme,
+                    "Preload next episode",
+                    "",
+                    self.setting_toggle(
+                        theme,
+                        "mpv-preload-next",
+                        s.mpv.preload_next,
+                        |s, v| s.mpv.preload_next = v,
+                        cx,
+                    ),
+                );
+            }
+        }
+        if !is_builtin {
+            section = section
+                .row(
+                    theme,
+                    "Detect external mpv",
+                    "Adds IPC config to mpv.conf so Seiton sees external mpv windows.",
+                    btn_ghost(theme, "Add to mpv.conf")
+                        .id("mpv-conf")
+                        .on_click(cx.listener(|this, _, _, cx| this.add_to_mpv_conf(cx)))
+                        .into_any_element(),
+                )
+                .row(
+                    theme,
+                    "IPC name",
+                    "",
+                    self.field(theme, &mpv_ipc, Some(220.0)).into_any_element(),
+                )
+                .advanced()
+                .fold(advanced_open, "Advanced", None, advanced);
+        }
+        section
     }
 
     /// Updating your list (moved from Library): recognition and when the list updates.
     fn updating_section(&mut self, theme: &Theme, s: &Settings, cx: &mut Context<Self>) -> Section {
         let percent = self.form.more.percent.clone();
         let on = s.recognition.detection_enabled;
+        let is_builtin = crate::player_runtime::BuiltinPlayer::compiled()
+            && s.mpv.backend == PlayerBackend::Builtin;
         Section::new("Updating your list")
             .keywords("recognition mpv update list watched detect")
             .row(
                 theme,
-                "Detect media playing in mpv",
+                if is_builtin {
+                    "Update list while watching"
+                } else {
+                    "Detect media playing in mpv"
+                },
                 "",
                 self.setting_toggle(
                     theme,

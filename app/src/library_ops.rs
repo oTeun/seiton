@@ -401,19 +401,26 @@ impl AppState {
 
     /// Play episode `n` of `id`; `resume`: from its saved position when there is one.
     pub fn play_episode_from(&mut self, id: AnimeId, n: u32, resume: bool, cx: &mut Context<Self>) {
-        let Some(index) = self.index_or_scan(cx) else {
-            return;
-        };
-        match index.find_episode(id, n) {
-            Some(path) => {
-                // The size the last scan saw: no disk access on the UI thread (a share can hang).
-                let size = index.row(path).map_or(0, |r| r.size);
-                let start = if resume {
-                    self.resume_start(id, n, size)
-                } else {
-                    None
-                };
-                let path = path.to_path_buf();
+        // Check local library first; if missing and streaming is enabled, play an active built-in
+        // download directly over the local Range stream (#399, #412).
+        let local = self.library().and_then(|index| {
+            let path = index.find_episode(id, n)?;
+            let size = index.row(path).map_or(0, |r| r.size);
+            Some((path.to_path_buf(), size))
+        });
+        if let Some((path, size)) = local {
+            // Stop any prior stream so old segments / "Too slow" state never bleed onto a local file.
+            // The epoch drops a search or stream that is still opening.
+            self.builtin.playback_epoch += 1;
+            self.stop_active_stream();
+            let start = if resume {
+                self.resume_start(id, n, size)
+            } else {
+                None
+            };
+            if self.uses_builtin_player() {
+                self.open_in_builtin(id, path, start, cx);
+            } else {
                 self.open_in_mpv(
                     path,
                     start,
@@ -421,14 +428,71 @@ impl AppState {
                     cx,
                 );
             }
-            None => self.flash(format!("Episode {n} not found"), true),
+            cx.notify();
+            return;
+        }
+
+        if cfg!(feature = "stream-playback") {
+            if let Some(dl) = self.services.torrents.downloading_episode(id, n) {
+                let start = if resume {
+                    self.resume_start(id, n, dl.file_size)
+                } else {
+                    None
+                };
+                self.play_downloading_episode(id, n, dl, start, cx);
+                cx.notify();
+                return;
+            }
+            // #400: Play an episode that is not downloaded yet.
+            let upcoming = self.anime(id).is_some_and(|a| {
+                matches!(
+                    seiton_core::episodes::airing(a, n, None, Self::today()),
+                    seiton_core::episodes::Airing::Upcoming { .. }
+                )
+            });
+            if upcoming {
+                return;
+            }
+            if self.connectivity == seiton_sync::Connectivity::Offline {
+                self.flash("Offline", true);
+                cx.notify();
+                return;
+            }
+            let start = if resume {
+                self.resume_position(id, n).map(|p| p.position_secs)
+            } else {
+                None
+            };
+            self.stream_undownloaded_episode(id, n, start, cx);
+            cx.notify();
+            return;
+        }
+
+        if self.index_or_scan(cx).is_some() {
+            self.flash(format!("Episode {n} not found"), true);
         }
         cx.notify();
     }
 
+    /// Whether episode `n`, not in the library, can be played while it downloads (#400).
+    pub fn can_stream(&self, id: AnimeId, n: u32) -> bool {
+        let Some(anime) = self.anime(id) else {
+            return false;
+        };
+        cfg!(feature = "stream-playback")
+            && self.torrent.settings.download.client == seiton_torrent::ClientKind::Builtin
+            && self.connectivity != seiton_sync::Connectivity::Offline
+            && anime.total_episodes().is_none_or(|total| n <= total)
+            && !self.owned_episodes(id).contains(&n)
+            && !matches!(
+                seiton_core::episodes::airing(anime, n, None, Self::today()),
+                seiton_core::episodes::Airing::Upcoming { .. }
+            )
+    }
+
     /// Open the file `path` (`name`, for the message) in the mpv that is running, else in a new
     /// one (#431): Seiton follows a single mpv.
-    fn open_in_mpv(
+    pub(crate) fn open_in_mpv(
         &mut self,
         path: PathBuf,
         start: Option<f64>,
@@ -918,6 +982,17 @@ impl AppState {
 
     /// LIBR-08: move to the recycle bin.
     pub fn trash_file(&mut self, path: &Path, cx: &mut Context<Self>) -> bool {
+        if self.stop_watching_below(path, cx) {
+            let path = path.to_path_buf();
+            cx.spawn(async move |this, cx| {
+                cx.background_executor()
+                    .timer(crate::playing::FILE_CLOSES)
+                    .await;
+                let _ = this.update(cx, |s, cx| s.trash_file(&path, cx));
+            })
+            .detach();
+            return true;
+        }
         let ok = match seiton_library::files::trash_path(path) {
             Ok(()) => {
                 let _ = self

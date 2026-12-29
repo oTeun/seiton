@@ -3139,6 +3139,83 @@ mod batch {
         }
     }
 
+    /// #415: playing the episode of a preload takes that release without a search, and so does
+    /// "Resume", also when downloads start by hand.
+    #[tokio::test]
+    async fn a_preload_becomes_the_download_of_its_episode() {
+        for resume in [false, true] {
+            preload_becomes_download(resume).await;
+        }
+    }
+
+    async fn preload_becomes_download(resume: bool) {
+        let b = Batch::new();
+        let id = AnimeId(154587);
+        let item = TorrentItem {
+            title: "[Group] Sousou no Frieren - 03".into(),
+            link: b.link.clone(),
+            source_id: "nyaa".into(),
+            ..Default::default()
+        };
+        let release = crate::search::TorrentPreview {
+            torrent: crate::search::ProviderTorrent {
+                name: item.title.clone(),
+                item: item.clone(),
+                ..Default::default()
+            },
+            episode: Some(3),
+            range: Some((3, 3)),
+            episodes: Vec::new(),
+        };
+        let mut job =
+            DownloadRequest::from_item(&item, Some(id), Some((3, 3)), DownloadOrigin::Search);
+        job.client = ClientKind::Builtin;
+        job.destination = Some(b.folder());
+        // Not when the episode got a download in the meantime.
+        let late = (b
+            .svc
+            .preload_release(&mut job.clone(), 3, release.clone(), || true))
+        .await;
+        assert_eq!((late, b.row()), (Ok(false), None));
+
+        let added = (b
+            .svc
+            .preload_release(&mut job, 3, release.clone(), || false))
+        .await;
+        assert_eq!(added, Ok(true));
+        assert!(b.row().unwrap().preload.is_some());
+        b.svc.adopt_builtin_torrents();
+        assert!(b.svc.downloads().is_empty());
+        assert_eq!(b.svc.preloaded_release(id, 3), Some(release));
+        assert_eq!(b.svc.preload_episode(id, 3).await, Ok(true));
+
+        b.svc.set_config(ServiceConfig {
+            data_dir: b.dir.path().to_path_buf(),
+            default_folder: Some(b.folder()),
+            ..Default::default()
+        });
+        let mut settings = b.svc.settings();
+        settings.download.queue_start = crate::settings::QueueStart::Manual;
+        b.svc.set_settings(settings);
+        if resume {
+            let hashes = vec![b.hash.clone()];
+            let done = (b.svc)
+                .transfer_action(ClientKind::Builtin, hashes, TransferAction::Resume)
+                .await;
+            assert_eq!(done, Ok(()));
+        } else {
+            let started = b.svc.search_and_start_stream(id, 3).await;
+            assert!(
+                matches!(started, Ok(crate::service::StreamSearchOutcome::Started(_))),
+                "{started:?}"
+            );
+        }
+        b.svc.process_downloads().await;
+        assert_eq!(b.svc.downloads().len(), 1);
+        assert!(b.row().unwrap().preload.is_none());
+        assert_eq!(b.svc.preload_episode(id, 3).await, Ok(false));
+    }
+
     fn episodes(eps: impl IntoIterator<Item = u32>) -> Option<FileSelection> {
         Some(FileSelection::Episodes(eps.into_iter().collect()))
     }

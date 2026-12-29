@@ -30,6 +30,7 @@ unicode-normalization = "0.1"
 chrono = { version = "0.4", default-features = false, features = ["clock", "serde", "std"] }
 futures-util = { version = "0.3", default-features = false, features = ["std"] }
 async-channel = "2"
+libloading = "0.8"
 raw-window-handle = "0.6"
 # Crates add the tokio and reqwest features they need.
 tokio = "1"

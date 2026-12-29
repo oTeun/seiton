@@ -733,8 +733,16 @@ impl AnimePage {
         let title = state.title_of(anime);
         let next = state
             .row(id)
-            .map(|r| seiton_library::next_episode_number(Some(&r.entry), anime.total_episodes()))
-            .filter(|n| state.available_episodes(id).contains(n));
+            .map(|r| {
+                let next =
+                    seiton_library::next_episode_number(Some(&r.entry), anime.total_episodes());
+                (next, next > r.entry.progress)
+            })
+            // One that is not here is not offered again after the last episode.
+            .filter(|(n, new)| {
+                state.available_episodes(id).contains(n) || (*new && state.can_stream(id, *n))
+            })
+            .map(|(n, _)| n);
         let mut alt: Vec<String> = alt_titles(&anime.titles, &title);
         alt.dedup();
         let eyebrow = eyebrow(anime);

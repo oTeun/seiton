@@ -5,15 +5,18 @@ use std::collections::HashMap;
 use gpui::{
     AnyElement, AppContext as _, Context, ElementId, Entity, FocusHandle, InteractiveElement as _,
     IntoElement, ListOffset, MouseButton, NavigationDirection, ParentElement as _, Pixels, Point,
-    Render, ScrollHandle, SharedString, Stateful, Styled as _, Window, div, point,
-    prelude::FluentBuilder as _, px,
+    Render, ScrollHandle, SharedString, Stateful, StatefulInteractiveElement as _, Styled as _,
+    Window, div, point, prelude::FluentBuilder as _, px,
 };
 use gpui_base::input::{InputEvent, InputState};
 use seiton_core::AnimeId;
-use seiton_ui::motion::{Animated, COLLAPSE, RESIZE};
+use seiton_ui::motion::{Animated, COLLAPSE, EASE_OUT_EXPO, MotionSpec, RESIZE};
 use seiton_ui::theme::{Theme, layout};
 use seiton_ui::typography::Typography;
 use seiton_ui::typography::ui_size;
+
+/// The player on its way between the card of Now Playing (`0.0`) and full screen (`1.0`).
+const THEATER_MOTION: MotionSpec = MotionSpec::new(380, EASE_OUT_EXPO);
 
 use crate::actions::*;
 use crate::chrome::Frame;
@@ -47,6 +50,8 @@ pub struct Shell {
     pub(crate) menu: Option<ContextMenu>,
     /// The releases of an episode, open below its button (#438).
     pub(crate) releases: Option<Entity<crate::pages::releases::Releases>>,
+    /// One-time torrent site prompt when playing an undownloaded episode with no site set (#400).
+    pub(crate) site_pick: Option<crate::episode_downloads::StreamNeedsProvider>,
     pub(crate) confirm: Option<Confirm>,
     /// Exit animations of the context menu and confirmations (MOTION.md 3.2).
     pub(crate) menu_fx: seiton_ui::motion::Presence<ContextMenu>,
@@ -69,6 +74,12 @@ pub struct Shell {
     pub(crate) anime: Entity<crate::pages::anime::AnimePage>,
     /// The Now Playing page, its own view (#299).
     pub(crate) now_playing: Entity<crate::pages::now_playing::NowPlayingPage>,
+    /// Animated blend between Now Playing's carousel card (`0.0`) and full-window theater (`1.0`).
+    theater_anim: Animated,
+    /// Last applied theater target so focus switches cleanly on expand/dock.
+    last_theater: bool,
+    /// When the window was last told to follow the player, into full screen or out of it.
+    fullscreen_asked: Option<(std::time::Instant, bool)>,
     /// The Anime List and Browse pages, their own view (#302).
     pub(crate) collections: Entity<crate::pages::CollectionPage>,
     /// Home, its own view (#299).
@@ -153,6 +164,18 @@ impl Shell {
                 cx.notify();
             }
         })
+        .detach();
+        // #413: redraw the mini player in the Now Playing bar on each video frame only when
+        // built-in playback is shrunk onto another page.
+        cx.subscribe(
+            &state,
+            |_, state, _: &crate::player_runtime::VideoFrameTick, cx| {
+                let s = state.read(cx);
+                if s.builtin.active && s.page() != Page::NowPlaying {
+                    cx.notify();
+                }
+            },
+        )
         .detach();
         let (collapsed, expanded, sidebar_full) = {
             let s = state.read(cx);
@@ -249,8 +272,38 @@ impl Shell {
                     _ => None,
                 };
                 if let Some((of, at)) = anchor {
-                    this.open_releases(of, at, window, cx);
+                    this.open_releases_mode(of, at, ev.play_on_pick, window, cx);
+                } else if ev.play_on_pick {
+                    let s = this.state.read(cx);
+                    let anime = s.anime(ev.id).cloned();
+                    let label = match ev.last {
+                        Some(last) => format!("Ep {}\u{2013}{last}", ev.episode).into(),
+                        None => format!("Ep {}", ev.episode).into(),
+                    };
+                    let of = crate::pages::releases::EpisodeRef {
+                        id: ev.id,
+                        n: ev.episode,
+                        last: ev.last,
+                        label,
+                        aired: true,
+                        follows: anime.is_some() && s.row(ev.id).is_some(),
+                    };
+                    let vp = window.viewport_size();
+                    let at = gpui::Bounds::new(
+                        gpui::point((vp.width - px(400.0)) / 2.0, px(110.0)),
+                        gpui::Size::default(),
+                    );
+                    this.open_releases_mode(of, at, true, window, cx);
                 }
+            },
+        )
+        .detach();
+        cx.subscribe_in(
+            &state,
+            window,
+            |this, _, ev: &crate::episode_downloads::StreamNeedsProvider, _, cx| {
+                this.site_pick = Some(*ev);
+                cx.notify();
             },
         )
         .detach();
@@ -327,6 +380,7 @@ impl Shell {
             selected: None,
             menu: None,
             releases: None,
+            site_pick: None,
             confirm: None,
             menu_fx: Default::default(),
             confirm_fx: Default::default(),
@@ -340,6 +394,9 @@ impl Shell {
             schedule,
             anime,
             now_playing,
+            theater_anim: Animated::new(0.0, THEATER_MOTION),
+            last_theater: false,
+            fullscreen_asked: None,
             collections,
             home,
             sidebar_body: None,
@@ -542,6 +599,66 @@ impl Shell {
                 )
                 .into_any_element(),
         )
+    }
+
+    /// One-time torrent site picker when playing an undownloaded episode with no site set (#400).
+    fn render_site_picker(
+        &self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<gpui::AnyElement> {
+        let pending = self.site_pick?;
+        let theme = Theme::of(cx).clone();
+        let sources: Vec<(String, String)> = self
+            .state
+            .read(cx)
+            .torrent
+            .sources
+            .iter()
+            .filter(|s| {
+                seiton_torrent::search::provider_settings(&s.id, s.search_url.is_some()).can_search
+            })
+            .map(|s| (s.id.clone(), s.name.clone()))
+            .collect();
+        let mut card = seiton_ui::dialog::dialog_card(&theme)
+            .child(seiton_ui::dialog::dialog_title(&theme, "Torrent site"));
+        if sources.is_empty() {
+            card = card.child(seiton_ui::dialog::dialog_body(&theme, "No torrent sites"));
+        } else {
+            let mut rows = div().flex().flex_col().gap(px(layout::SPACE_XS));
+            for (ix, (source_id, name)) in sources.into_iter().enumerate() {
+                rows = rows.child(
+                    seiton_ui::button::btn_ghost(&theme, name)
+                        .id(("site-pick", ix))
+                        .w_full()
+                        .justify_start()
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.site_pick = None;
+                            let id = source_id.clone();
+                            this.state.update(cx, |s, cx| {
+                                s.update_torrent_settings(|t| t.discovery.search_source_id = id);
+                                s.stream_undownloaded_episode(
+                                    pending.id,
+                                    pending.episode,
+                                    pending.start,
+                                    cx,
+                                );
+                            });
+                            cx.notify();
+                        })),
+                );
+            }
+            card = card.child(rows);
+        }
+        Some(seiton_ui::dialog::modal_dismissable(
+            "site-pick-modal",
+            window.viewport_size(),
+            card,
+            cx.listener(|this, _, _, cx| {
+                this.site_pick = None;
+                cx.notify();
+            }),
+        ))
     }
 
     /// Toasts (UX.md 4.2): drop the ones that faded out, redraw when the next one is due
@@ -797,6 +914,33 @@ impl Shell {
         .on_action(
             cx.listener(|this, _: &ClearSearch, window, cx| this.on_clear_search(window, cx)),
         )
+        .on_action(cx.listener(|this, _: &PlayerToggleFullscreen, _, cx| {
+            this.open_player_fullscreen(cx);
+        }))
+        .on_action(cx.listener(|this, _: &PlayerStop, _, cx| {
+            if this.state.read(cx).builtin.is_on() {
+                this.state.update(cx, |s, cx| s.stop_builtin_player(cx));
+            }
+        }))
+    }
+
+    /// The window is full screen while the player is, and never otherwise.
+    fn window_follows_player(&mut self, full: bool, window: &mut Window, cx: &mut Context<Self>) {
+        // The system answers later: until then the window still says what it was.
+        const ANSWERS: std::time::Duration = std::time::Duration::from_millis(600);
+        let asked = self
+            .fullscreen_asked
+            .filter(|(at, _)| at.elapsed() < ANSWERS)
+            .map(|(_, full)| full);
+        // Entering is asked for once: a window manager may refuse it, or take it back.
+        let may = !full || !self.last_theater || asked.is_some();
+        if full != window.is_fullscreen() && asked != Some(full) && may {
+            self.fullscreen_asked = Some((std::time::Instant::now(), full));
+            window.defer(cx, |window, _| window.toggle_fullscreen());
+        } else if asked.is_some() {
+            // Look again once it did, for one that was left before it had been entered.
+            window.request_animation_frame();
+        }
     }
 
     /// Esc: closes the topmost open thing, else clears the selection, leaves the anime page
@@ -805,6 +949,7 @@ impl Shell {
         if cx.stop_active_drag(window)
             || self.menu.take().is_some()
             || self.releases.take().is_some()
+            || self.site_pick.take().is_some()
             || self.anime.update(cx, |a, cx| a.close_on_escape(cx))
             || self.pages.browser.file_menu.take().is_some()
             || self.close_setup_helper()
@@ -827,12 +972,27 @@ impl Shell {
             || self.close_settings_select(cx)
             || self.schedule.update(cx, |p, cx| p.close_select(cx))
             || self.collections.update(cx, |p, cx| p.close_select(cx))
+            || self.now_playing.update(cx, |p, cx| p.close_popovers(cx))
         {
             cx.notify();
             return;
         }
         // #104: Esc clears the selection before the search box.
         if self.clear_selection(cx) {
+            return;
+        }
+        // The player (#408, #413): out of full screen, then out of the page to the bar below it.
+        let (page, theater, builtin_active) = {
+            let s = self.state.read(cx);
+            (s.page(), s.builtin.theater, s.builtin.is_on())
+        };
+        if page == Page::NowPlaying && builtin_active {
+            if theater {
+                self.state
+                    .update(cx, |s, cx| s.set_player_fullscreen(false, cx));
+                return;
+            }
+            self.state.update(cx, |s, cx| s.leave_now_playing(cx));
             return;
         }
         // Esc leaves the anime page for where it was opened from (issue #2).
@@ -843,6 +1003,51 @@ impl Shell {
             return;
         }
         self.clear_search_box(window, cx);
+    }
+
+    /// Space pauses the built-in player while it is in the bar, and otherwise selects the focused
+    /// anime. It keeps doing that once something is selected.
+    fn space(&mut self, cx: &mut Context<Self>) {
+        let playing = self.state.read(cx).builtin.active;
+        if playing && self.picked_ids(cx).is_empty() {
+            self.state.read(cx).builtin_toggle_pause();
+        } else {
+            self.toggle_focus(cx);
+        }
+    }
+
+    /// A click leaves the focus on what was clicked, which would take Space from the player in the
+    /// bar: give it back. With the keyboard, Space keeps pressing the focused control.
+    fn free_space_key(&self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.state.read(cx).builtin.active {
+            return;
+        }
+        let (shell, state) = (self.focus.clone(), self.state.clone());
+        // After the click, which may have opened another page.
+        window.defer(cx, move |window, cx| {
+            if state.read(cx).page() == Page::NowPlaying {
+                return;
+            }
+            use seiton_ui::focus::{CONTROL, DIALOG, MENU, in_scope};
+            let inside = |scope| in_scope(scope, window);
+            if inside(CONTROL)
+                && ![MENU, DIALOG, crate::actions::INPUT_CONTEXT]
+                    .into_iter()
+                    .any(inside)
+            {
+                window.focus(&shell, cx);
+            }
+        });
+    }
+
+    /// From the bar at the bottom to the whole screen.
+    pub(crate) fn open_player_fullscreen(&mut self, cx: &mut Context<Self>) {
+        if self.state.read(cx).builtin.is_on() {
+            self.state.update(cx, |s, cx| {
+                s.set_player_fullscreen(true, cx);
+                s.navigate(Page::NowPlaying, cx);
+            });
+        }
     }
 
     /// Actions on the focused or selected entries.
@@ -896,7 +1101,7 @@ impl Shell {
             .on_action(
                 cx.listener(|this, _: &ExtendRight, _, cx| this.step_focus(Step::Right, true, cx)),
             )
-            .on_action(cx.listener(|this, _: &ToggleSelected, _, cx| this.toggle_focus(cx)))
+            .on_action(cx.listener(|this, _: &ToggleSelected, _, cx| this.space(cx)))
             .on_action(
                 cx.listener(|this, _: &OpenItemMenu, window, cx| this.focus_menu(window, cx)),
             )
@@ -937,9 +1142,53 @@ impl Render for Shell {
         let sidebar_w = self.tick_sidebar(window, cx);
         let sidebar_body = self.sidebar_body_view(cx);
         let page = self.state.read(cx).page();
-        if Some(page) != self.last_page {
+        let page_changed = Some(page) != self.last_page;
+        if page_changed {
             self.enter_page(page, window, cx);
         }
+
+        // Unified Now Playing theater <-> carousel card morph (#408, #414).
+        let reduced = cx.reduce_motion();
+        let theater_want = {
+            let s = self.state.read(cx);
+            page == Page::NowPlaying && s.builtin.is_on() && s.builtin.theater
+        };
+        self.window_follows_player(theater_want, window, cx);
+        if page != Page::NowPlaying {
+            self.theater_anim = Animated::new(0.0, THEATER_MOTION);
+            self.last_theater = false;
+            if page_changed {
+                // Coming back finds the player in its card.
+                let state = self.state.clone();
+                cx.defer(move |cx| state.update(cx, |s, cx| s.dock_player(cx)));
+            }
+        } else if page_changed && theater_want {
+            self.theater_anim = Animated::new(1.0, THEATER_MOTION);
+            self.last_theater = true;
+            self.now_playing
+                .update(cx, |p, cx| p.focus_player(window, cx));
+        } else {
+            if theater_want != self.last_theater {
+                self.last_theater = theater_want;
+                self.now_playing
+                    .update(cx, |p, cx| p.focus_player(window, cx));
+            }
+            self.theater_anim
+                .set_target(if theater_want { 1.0 } else { 0.0 }, reduced);
+        }
+        let (theater_t, theater_moving) = self.theater_anim.value(reduced);
+        if theater_moving {
+            window.request_animation_frame();
+        }
+        let theater_layer_active = page == Page::NowPlaying
+            && {
+                let s = self.state.read(cx);
+                s.builtin.is_on()
+            }
+            && theater_t > 0.001;
+        self.now_playing.update(cx, |p, cx| {
+            p.set_hide_center_video(theater_layer_active, cx)
+        });
 
         // The glow carries the corners of what it fills (see `seiton_ui::clip`).
         let card_round =
@@ -951,17 +1200,74 @@ impl Render for Shell {
             bottom_left: window_r,
             ..Default::default()
         });
-        // Tab order (#14): titlebar, then sidebar, then the page; menus and dialogs keep
-        // Tab inside themselves.
-        let sidebar = self.render_sidebar(sidebar_w, sidebar_bleed, sidebar_body, cx);
-        let handle = (!self.sidebar_rail && sidebar_w > 0.0)
+        // Always lay out the Shell + Now Playing column so `center_card_bounds` is always real
+        // and dialogs/menus/toasts never drop in theater mode.
+        let chrome_fade = if theater_layer_active {
+            (1.0 - theater_t).clamp(0.0, 1.0)
+        } else {
+            1.0
+        };
+        let sidebar = self
+            .render_sidebar(sidebar_w, sidebar_bleed, sidebar_body, cx)
+            .opacity(chrome_fade);
+        let handle = (!self.sidebar_rail && sidebar_w > 0.0 && chrome_fade > 0.01)
             .then(|| self.sidebar_handle(sidebar_w, &theme, cx));
-        let main = self.render_main(&theme, glow, window, cx);
+        let main = self
+            .render_main(&theme, glow, window, cx)
+            .opacity(chrome_fade);
+        let titlebar = div()
+            .absolute()
+            .top_0()
+            .left_0()
+            .right_0()
+            .h(px(layout::TITLEBAR_HEIGHT))
+            .opacity(chrome_fade)
+            .child(self.render_titlebar(frame, window, cx));
+
+        // Unified theater overlay rendered directly from NowPlayingPage above the chrome and
+        // below dialogs, menus, releases, palette and toasts.
+        let theater_layer = theater_layer_active.then(|| {
+            let caption_theme = if theme.is_dark() {
+                theme.clone()
+            } else {
+                seiton_ui::theme::Theme::new(
+                    seiton_ui::theme::ThemePreset::DEFAULT.background,
+                    theme.accent_pick,
+                    theme.surface_style,
+                )
+            };
+            let (cap_l, cap_r) = if window.is_fullscreen() {
+                (None, None)
+            } else {
+                (
+                    self.render_caption_side(
+                        crate::chrome::CaptionSide::Left,
+                        frame,
+                        window,
+                        &caption_theme,
+                        cx,
+                    ),
+                    self.render_caption_side(
+                        crate::chrome::CaptionSide::Right,
+                        frame,
+                        window,
+                        &caption_theme,
+                        cx,
+                    ),
+                )
+            };
+            self.now_playing.update(cx, |p, cx| {
+                p.render_theater_layer(theater_t, frame.corner_radius(), cap_l, cap_r, window, cx)
+            })
+        });
 
         div()
             .id("shell-root")
             .key_context(SHELL_CONTEXT)
             .track_focus(&self.focus)
+            .capture_any_mouse_up(
+                cx.listener(|this, _, window, cx| this.free_space_key(window, cx)),
+            )
             .relative()
             .size_full()
             .flex()
@@ -970,9 +1276,10 @@ impl Render for Shell {
             .text_color(theme.text)
             .font_family(typography.family.clone())
             .text_size(ui_size(layout::TEXT_BODY))
-            .when(frame.corner_radius() > 0.0, |el| {
-                el.rounded(px(frame.corner_radius())).overflow_hidden()
-            })
+            .when(
+                !window.is_fullscreen() && frame.corner_radius() > 0.0,
+                |el| el.rounded(px(frame.corner_radius())).overflow_hidden(),
+            )
             .on_scroll_wheel(cx.listener(|this, ev, window, cx| {
                 this.on_swipe_wheel(ev, window, cx);
             }))
@@ -993,10 +1300,12 @@ impl Render for Shell {
             .child(sidebar)
             .child(main)
             .children(handle)
-            .child(self.render_titlebar(frame, window, cx))
+            .child(titlebar)
+            .children(theater_layer)
             .children(self.render_drop_shelf(&theme, sidebar_w, window, cx))
             .children(self.render_menu(window, cx))
             .children(self.releases.clone())
+            .children(self.render_site_picker(window, cx))
             .children(self.render_dialog(window, cx))
             .children(
                 self.torrents
@@ -1006,7 +1315,13 @@ impl Render for Shell {
             .children(self.render_setup_helper(window, cx))
             .children(self.render_toasts(window, cx))
             .children(self.render_swipe(&theme, cx))
-            .children(Self::render_resize_borders(frame))
+            .children(
+                (!window.is_fullscreen())
+                    .then(|| Self::render_resize_borders(frame))
+                    .into_iter()
+                    .flatten(),
+            )
             .children(self.sidebar_drag_cover(cx))
+            .into_any_element()
     }
 }

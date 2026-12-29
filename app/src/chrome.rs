@@ -246,7 +246,7 @@ impl Shell {
     /// the right. Linux CSD: self-drawn 24 px buttons with explicit handlers (gpui's
     /// control-area hit test is inert on Linux), placed and ordered by the desktop's
     /// `button-layout` (UI-11). macOS: the native traffic lights, nothing to draw.
-    fn render_caption_side(
+    pub(crate) fn render_caption_side(
         &self,
         side: CaptionSide,
         frame: Frame,
@@ -449,7 +449,7 @@ impl Shell {
 
 /// Which side of the titlebar a caption-button group is drawn on.
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum CaptionSide {
+pub(crate) enum CaptionSide {
     Left,
     Right,
 }

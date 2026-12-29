@@ -97,12 +97,14 @@ pub mod net;
 pub mod notify;
 pub mod pick;
 pub mod prefs;
+pub mod preload;
 pub mod qbit_config;
 pub mod repo;
 pub mod search;
 pub mod service;
 pub mod settings;
 pub mod stated;
+pub mod stream_play;
 pub mod util;
 mod xml;
 
@@ -114,7 +116,7 @@ pub use net::{Http, Launcher, ReqwestHttp, SystemLauncher};
 pub use notify::{Notification, NotificationKind};
 pub use service::{
     ClientWait, Clock, CompletedFiles, DownloadResult, INSPECT_CONCURRENCY, INSPECT_PAUSE,
-    InspectOutcome, SearchRequest, SearchResponse, ServiceConfig, SystemClock, TokioClock,
-    TorrentEvent, TorrentService, TransferAction,
+    InspectOutcome, SearchRequest, SearchResponse, ServiceConfig, StreamSearchOutcome, SystemClock,
+    TokioClock, TorrentEvent, TorrentService, TransferAction,
 };
 pub use settings::{ClientKind, ClientSecrets, TorrentSettings};

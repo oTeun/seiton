@@ -7,15 +7,22 @@ use gpui::{
     px,
 };
 use seiton_player::{DenyReason, Phase};
-use seiton_ui::button::{btn_ghost, btn_primary};
+use seiton_ui::button::{btn_ghost, btn_primary, icon_button};
+use seiton_ui::clip;
 use seiton_ui::cut_text::cut_text;
+use seiton_ui::dialog::text_tooltip;
 use seiton_ui::icons::{Icon, icon};
 use seiton_ui::poster::poster;
 use seiton_ui::theme::{Theme, layout};
 use seiton_ui::typography::ui_size;
+use seiton_ui::video::video_view;
 
 use crate::nav::Page;
 use crate::shell::Shell;
+
+/// 16:9 miniature video thumbnail dimensions in the Now Playing bar (#413).
+const MINI_W: f32 = 76.0;
+const MINI_H: f32 = 42.0;
 
 impl Shell {
     pub(crate) fn render_now_playing(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
@@ -33,8 +40,65 @@ impl Shell {
         let state = self.state.read(cx);
         let now = &state.now;
 
+        let builtin_active = state.builtin.active;
+        let builtin_paused = now.paused;
+        let builtin_frame = builtin_active
+            .then(|| state.builtin.surface.frame())
+            .flatten();
+        let builtin_dims = state.builtin.surface.dims();
+        let mini_controls = |theme: &Theme, cx: &mut Context<Self>| {
+            let pause_glyph = if builtin_paused {
+                Icon::PlayFilled
+            } else {
+                Icon::PauseFilled
+            };
+            let pause_tip = if builtin_paused {
+                "Play (Space)"
+            } else {
+                "Pause (Space)"
+            };
+            div()
+                .flex_none()
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(px(layout::SPACE_XS))
+                .child(
+                    icon_button(theme, pause_glyph, true)
+                        .id("np-mini-pause")
+                        .tooltip(text_tooltip(pause_tip))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            cx.stop_propagation();
+                            this.state.read(cx).builtin_toggle_pause();
+                        })),
+                )
+                .child(
+                    icon_button(theme, Icon::Fullscreen, true)
+                        .id("np-mini-fullscreen")
+                        .tooltip(text_tooltip("Full screen (F)"))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            cx.stop_propagation();
+                            this.open_player_fullscreen(cx);
+                        })),
+                )
+                .child(
+                    icon_button(theme, Icon::Close, true)
+                        .id("np-mini-stop")
+                        .tooltip(text_tooltip("Close (Q)"))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            cx.stop_propagation();
+                            this.state.update(cx, |s, cx| s.stop_builtin_player(cx));
+                        })),
+                )
+        };
+
         if let Some(name) = now.unrecognized.clone() {
             let open = self.pages.play.candidates_open;
+            let mini_thumb = builtin_active.then(|| {
+                let frame = builtin_frame.clone();
+                let picture = video_view(frame, builtin_dims, thumb_radius(), |_, _| {});
+                thumb(&theme, picture.into_any_element())
+            });
             let unrecognized = bar(&theme)
                 .id("np-bar-unrecognized")
                 .cursor_pointer()
@@ -42,7 +106,10 @@ impl Shell {
                     this.state
                         .update(cx, |s, cx| s.navigate(Page::NowPlaying, cx));
                 }))
-                .child(icon(Icon::Warning).size(px(18.0)).text_color(theme.warning))
+                .map(|el| match mini_thumb {
+                    Some(v) => el.child(v),
+                    None => el.child(icon(Icon::Warning).size(px(18.0)).text_color(theme.warning)),
+                })
                 .child(
                     div()
                         .flex_1()
@@ -67,7 +134,8 @@ impl Shell {
                             this.pages.play.candidates_open = false;
                             this.search_for_unrecognized(window, cx);
                         })),
-                );
+                )
+                .when(builtin_active, |el| el.child(mini_controls(&theme, cx)));
             if !open {
                 return Some(unrecognized.into_any_element());
             }
@@ -184,6 +252,13 @@ impl Shell {
             _ => None,
         };
 
+        let leading: AnyElement = if builtin_active && builtin_frame.is_some() {
+            let picture = video_view(builtin_frame, builtin_dims, thumb_radius(), |_, _| {});
+            thumb(&theme, picture.into_any_element()).into_any_element()
+        } else {
+            poster(&theme, ("np-poster-img", id.0 as usize), source, 32.0).into_any_element()
+        };
+
         Some(
             bar(&theme)
                 .id("np-bar")
@@ -192,12 +267,7 @@ impl Shell {
                     this.state
                         .update(cx, |s, cx| s.navigate(Page::NowPlaying, cx));
                 }))
-                .child(poster(
-                    &theme,
-                    ("np-poster-img", id.0 as usize),
-                    source,
-                    32.0,
-                ))
+                .child(leading)
                 .child(
                     div()
                         .flex_1()
@@ -226,12 +296,14 @@ impl Shell {
                         }),
                 )
                 .children(buttons)
+                .when(builtin_active, |el| el.child(mini_controls(&theme, cx)))
                 .into_any_element(),
         )
     }
 }
 
-fn bar(theme: &Theme) -> gpui::Div {
+/// The bar itself, also at the foot of Now Playing.
+pub(crate) fn bar(theme: &Theme) -> gpui::Div {
     div()
         .mt(px(layout::SPACE_XS_SM))
         .h(px(52.0))
@@ -246,4 +318,23 @@ fn bar(theme: &Theme) -> gpui::Div {
         .border_color(theme.border)
         .bg(theme.panel())
         .text_size(ui_size(layout::TEXT_BODY))
+}
+
+/// How round the picture in [`thumb`] is.
+pub(crate) fn thumb_radius() -> f32 {
+    clip::inner_radius(layout::PANEL_RADIUS, 4.0)
+}
+
+/// The small picture at the left of [`bar`].
+pub(crate) fn thumb(theme: &Theme, picture: AnyElement) -> gpui::Div {
+    let r = thumb_radius();
+    div()
+        .relative()
+        .flex_none()
+        .w(px(MINI_W))
+        .h(px(MINI_H))
+        .rounded(px(r))
+        .bg(gpui::black())
+        .child(picture)
+        .child(clip::layer(r).border_1().border_color(theme.border))
 }

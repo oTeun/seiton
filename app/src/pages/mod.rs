@@ -400,7 +400,7 @@ impl Shell {
             Page::Statistics | Page::History => {}
             Page::Browse => self.collections.update(cx, |p, cx| p.browse_opened(cx)),
             Page::Library => {}
-            Page::NowPlaying => self.now_playing.update(cx, |p, cx| p.opened(cx)),
+            Page::NowPlaying => self.now_playing.update(cx, |p, cx| p.opened(window, cx)),
             Page::Torrents => self.torrents.update(cx, |t, cx| t.torrents_page_opened(cx)),
             Page::Anime(id) => self.anime_page_opened(id, window, cx),
             Page::Settings => self.load_settings_fields(window, cx),

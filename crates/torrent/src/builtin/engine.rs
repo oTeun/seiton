@@ -207,8 +207,14 @@ fn common_options(config: &EngineConfig) -> SessionOptions {
             folder: Some(config.state_dir.clone()),
         }),
         connect: Some(ConnectionOptions::default()),
-        // Disk reads and hash checks at the same time. librqbit assumes 8; the app has 2 workers.
-        runtime_worker_threads: Some(tokio::runtime::Handle::current().metrics().num_workers()),
+        // Disk reads, hash checks and active FileStreams at the same time (#398): each open
+        // FileStream holds one permit, so keep at least 4 permits even on 2-core machines.
+        runtime_worker_threads: Some(
+            tokio::runtime::Handle::current()
+                .metrics()
+                .num_workers()
+                .max(4),
+        ),
         peer_limit: Some(MAX_PEERS),
         ..Default::default()
     }

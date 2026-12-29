@@ -34,6 +34,7 @@ mod search;
 mod sources;
 mod views;
 
+pub use automatic::StreamSearchOutcome;
 pub use search::{INSPECT_CONCURRENCY, INSPECT_PAUSE, InspectOutcome};
 
 // ---- clock --------------------------------------------------------------------------------
@@ -446,6 +447,12 @@ impl TorrentService {
         self.follow_proxy();
     }
 
+    /// How the built-in client tells the room left on a drive. Before [`Self::set_proxy`].
+    #[cfg(feature = "builtin-client")]
+    pub fn set_free_space(&self, free_space: crate::builtin::FreeSpace) {
+        self.inner.builtin.set_free_space(free_space);
+    }
+
     /// The built-in client's proxy, after a change of anything it depends on.
     #[cfg(feature = "builtin-client")]
     fn follow_proxy(&self) {
@@ -682,6 +689,49 @@ impl TorrentService {
     pub fn dismiss_rules_notice(&self) {
         self.report(self.inner.db.set_rules_notice(None));
         self.emit(TorrentEvent::SettingsChanged);
+    }
+
+    /// Find an active built-in download covering `(media_id, episode)` for play-while-downloading
+    /// (#399).
+    #[cfg(feature = "builtin-client")]
+    pub fn downloading_episode(
+        &self,
+        media_id: MediaId,
+        episode: u32,
+    ) -> Option<crate::builtin::DownloadingFile> {
+        if self.state().settings.download.client != ClientKind::Builtin {
+            return None;
+        }
+        let downloads = self.downloads();
+        self.inner
+            .builtin
+            .find_downloading_file(media_id, episode, |hash| {
+                downloads
+                    .iter()
+                    .filter(|d| {
+                        d.media_id == Some(media_id)
+                            && (d.info_hash.as_deref())
+                                .is_some_and(|h| h.eq_ignore_ascii_case(hash))
+                    })
+                    .map(|d| d.episodes_list())
+                    .find(|episodes| !episodes.is_empty())
+            })
+    }
+
+    /// Open a local HTTP Range stream for a file in the built-in torrent client (#398).
+    #[cfg(feature = "builtin-client")]
+    pub async fn open_stream(
+        &self,
+        hash: &str,
+        file_index: usize,
+    ) -> crate::clients::ClientResult<crate::builtin::StreamHandle> {
+        self.inner.builtin.open_stream(hash, file_index).await
+    }
+
+    /// Let the torrent of a stream go on when it is paused and the player waits for it.
+    #[cfg(feature = "builtin-client")]
+    pub fn resume_stream(&self, hash: &str) {
+        self.inner.builtin.resume_stream(hash);
     }
 
     fn next_wake(&self) -> Option<i64> {

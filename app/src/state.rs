@@ -270,6 +270,8 @@ pub struct AppState {
     pub(crate) player_commands: Option<async_channel::Sender<seiton_player::PlayerCommand>>,
     /// The anime being dragged towards a list status (NAV-13).
     pub(crate) dragged: Option<crate::anime_drag::Dragged>,
+    /// Built-in libmpv video player runtime (#406, #408).
+    pub builtin: crate::player_runtime::BuiltinPlayer,
 }
 
 impl AppState {
@@ -333,6 +335,7 @@ impl AppState {
             player_watch: None,
             player_commands: None,
             dragged: None,
+            builtin: crate::player_runtime::BuiltinPlayer::default(),
         };
         match list {
             Ok(list) => s.apply_list(list),
@@ -1177,7 +1180,10 @@ impl AppState {
     // ---- navigation -----------------------------------------------------------------------
 
     fn can_visit(&self, page: Page) -> bool {
-        page != Page::NowPlaying || self.now.is_active()
+        match page {
+            Page::NowPlaying => self.now.is_active() || self.builtin.is_on(),
+            _ => true,
+        }
     }
 
     pub fn page(&self) -> Page {
@@ -1193,7 +1199,7 @@ impl AppState {
     }
 
     pub fn navigate(&mut self, page: Page, cx: &mut Context<Self>) {
-        let page = if page == Page::NowPlaying && !self.now.is_active() {
+        let page = if !self.can_visit(page) {
             Page::Home
         } else {
             page
@@ -1237,11 +1243,11 @@ impl AppState {
     }
 
     pub fn go_back(&mut self, cx: &mut Context<Self>) {
-        let active = self.now.is_active();
-        if self
-            .nav
-            .go_back_matching(|p| p != Page::NowPlaying || active)
-        {
+        let active = self.now.is_active() || self.builtin.is_on();
+        if self.nav.go_back_matching(|p| match p {
+            Page::NowPlaying => active,
+            _ => true,
+        }) {
             self.nav_dir = seiton_ui::motion::NavDirection::Back;
             self.nav_restore = true;
             cx.notify();
@@ -1249,11 +1255,11 @@ impl AppState {
     }
 
     pub fn go_forward(&mut self, cx: &mut Context<Self>) {
-        let active = self.now.is_active();
-        if self
-            .nav
-            .go_forward_matching(|p| p != Page::NowPlaying || active)
-        {
+        let active = self.now.is_active() || self.builtin.is_on();
+        if self.nav.go_forward_matching(|p| match p {
+            Page::NowPlaying => active,
+            _ => true,
+        }) {
             self.nav_dir = seiton_ui::motion::NavDirection::Forward;
             self.nav_restore = true;
             cx.notify();

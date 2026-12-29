@@ -244,7 +244,35 @@ pub(super) fn rows<'a>(
             transfer: t.cloned(),
         });
     }
+    let ahead = transfers(ClientKind::Builtin).unwrap_or_default();
+    out.extend(ahead.iter().filter_map(preload_row));
     out
+}
+
+/// The next episode, fetched while the one before it plays (#415). It has no [`DownloadRequest`]
+/// yet, but is a download like any other to the user.
+fn preload_row(t: &ClientTorrent) -> Option<Row> {
+    let of = t.preload?;
+    // Downloads count up from 1.
+    let id = -1 - i64::from_str_radix(t.hash.get(..15)?, 16).ok()?;
+    Some(Row {
+        id,
+        ids: Vec::new(),
+        group: match t.status {
+            _ if t.error.is_some() => Group::Failed,
+            TorrentStatus::Paused | TorrentStatus::Stopped => Group::Paused,
+            _ => Group::Downloading,
+        },
+        media_id: Some(of.media_id),
+        episodes: Some((of.episode, of.episode)),
+        release: t.name.clone(),
+        link: None,
+        client: ClientKind::Builtin,
+        queued: false,
+        error: t.error.clone(),
+        destination: None,
+        transfer: Some(t.clone()),
+    })
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -287,6 +315,7 @@ pub(super) fn compare(a: (&Row, &str), b: (&Row, &str), by: Column, ascending: b
 #[cfg(test)]
 mod tests {
     use super::*;
+    use seiton_torrent::clients::PreloadOf;
 
     const NOW: i64 = 1_000_000;
 
@@ -316,6 +345,7 @@ mod tests {
             status,
             error: None,
             content_path: "/anime/Show/Show - 01.mkv".into(),
+            preload: None,
         }
     }
 
@@ -361,6 +391,38 @@ mod tests {
         // Another application never says anything.
         sent.client = ClientKind::External;
         assert_eq!(group(&sent, None), Some(Group::Finished));
+    }
+
+    #[test]
+    fn a_preload_is_a_row_like_any_other() {
+        let hash = "f".repeat(40);
+        let t = ClientTorrent {
+            name: "[Group] Show - 04".into(),
+            preload: Some(PreloadOf {
+                media_id: AnimeId(1),
+                episode: 4,
+            }),
+            ..at(&hash, 0.5, TorrentStatus::Downloading)
+        };
+        let row = |t: &ClientTorrent| {
+            let mut rows = rows(&[], |_| Some(std::slice::from_ref(t)), NOW);
+            assert_eq!(rows.len(), 1);
+            rows.remove(0)
+        };
+        let runs = row(&t);
+        assert!(runs.id < 0 && runs.ids.is_empty());
+        assert_eq!(
+            (runs.group, runs.episodes),
+            (Group::Downloading, Some((4, 4)))
+        );
+        assert_eq!(runs.progress(), Some(0.5));
+        assert!(runs.takes(Action::Pause) && runs.takes(Action::RemoveWithFiles));
+        let waits = row(&ClientTorrent {
+            status: TorrentStatus::Paused,
+            ..t
+        });
+        assert_eq!(waits.group, Group::Paused);
+        assert!(waits.takes(Action::Resume));
     }
 
     #[test]

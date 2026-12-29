@@ -340,6 +340,9 @@ pub struct Releases {
     at: Bounds<Pixels>,
     found: Found,
     torrents_seen: u64,
+    /// When true (#400, #401), picking a release also stars its group preference and starts
+    /// streaming playback right away.
+    play_on_pick: bool,
 }
 
 impl EventEmitter<ReleasesEvent> for Releases {}
@@ -369,6 +372,7 @@ impl Releases {
             at,
             found: Found::Releases(Rows::default()),
             torrents_seen,
+            play_on_pick: false,
         };
         if this.of.aired {
             this.search(cx);
@@ -432,14 +436,36 @@ impl Releases {
         }
     }
 
+    /// Configure this card to star the chosen release's group and start streaming it (#400).
+    pub fn with_play_on_pick(mut self, yes: bool) -> Self {
+        self.play_on_pick = yes;
+        self
+    }
+
     fn download(&mut self, t: &TorrentPreview, allow_replace: bool, cx: &mut Context<Self>) {
         let of = &self.of;
+        let play_on_pick = self.play_on_pick;
         let result = self.state.update(cx, |s, cx| {
+            if play_on_pick && can_star(&t.torrent) {
+                s.services.torrents.prefer_like(of.id, &t.torrent);
+                s.show_changed(cx);
+            }
             let svc = &s.services.torrents;
             let res = svc.download_release_checked(of.id, Self::want(of, svc), t, allow_replace);
             s.torrent.no_match.remove(&(of.id, of.n));
             s.torrent.downloads = svc.downloads();
             s.torrent.version += 1;
+            if play_on_pick && matches!(res, DownloadResult::Queued(_)) {
+                let expected_hash = crate::episode_downloads::provider_torrent_hash(&t.torrent);
+                s.wait_and_stream_episode(
+                    of.id,
+                    of.n,
+                    t.torrent.name.clone(),
+                    expected_hash,
+                    None,
+                    cx,
+                );
+            }
             cx.notify();
             res
         });
@@ -548,6 +574,13 @@ impl Releases {
         let picked = t.clone();
         let trailing: AnyElement = if let Some(st) = active_state {
             row_state_label(theme, st).into_any_element()
+        } else if self.play_on_pick {
+            icon_button(theme, Icon::Play, true)
+                .size(px(BUTTON))
+                .id(("release-play", ix))
+                .tooltip(text_tooltip("Play"))
+                .on_click(cx.listener(move |this, _, _, cx| this.download(&picked, true, cx)))
+                .into_any_element()
         } else if has_active {
             icon_button(theme, Icon::Replace, true)
                 .size(px(BUTTON))
@@ -768,8 +801,20 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.open_releases_mode(of, at, false, window, cx);
+    }
+
+    /// Show the releases of an episode with optional instant-stream mode (#400, #401).
+    pub(crate) fn open_releases_mode(
+        &mut self,
+        of: EpisodeRef,
+        at: Bounds<Pixels>,
+        play_on_pick: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let state = self.state.clone();
-        let card = cx.new(|cx| Releases::new(state, of, at, cx));
+        let card = cx.new(|cx| Releases::new(state, of, at, cx).with_play_on_pick(play_on_pick));
         cx.subscribe_in(&card, window, |this, _, ev, window, cx| {
             this.releases = None;
             if let ReleasesEvent::FindTorrents(id, n) = *ev {

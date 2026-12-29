@@ -815,7 +815,16 @@ impl SettingsView {
             &client,
             ClientKind::ALL
                 .iter()
-                .map(|k| (*k, SharedString::from(k.label())))
+                .map(|k| {
+                    // The others cannot be told which part to fetch first (#399).
+                    let streams = cfg!(feature = "stream-playback") && *k == ClientKind::Builtin;
+                    let label = if streams {
+                        SharedString::from(format!("{} \u{b7} plays while downloading", k.label()))
+                    } else {
+                        SharedString::from(k.label())
+                    };
+                    (*k, label)
+                })
                 .collect(),
             |this, v, _, cx| this.tor_set(cx, |s| s.download.client = v),
             cx,

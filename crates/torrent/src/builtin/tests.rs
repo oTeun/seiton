@@ -1109,6 +1109,20 @@ async fn a_full_disk_is_named() {
     c.close().await;
 }
 
+/// Before the drive is full: then nothing else can save its files.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_download_leaves_room_on_the_disk() {
+    let rig = Rig::new().await;
+    let torrent = rig.single(300_000).await;
+    let c = rig.client(seed_forever());
+    c.b.set_free_space(|_| Some(KEEP_FREE - 1));
+    c.b.add(file(&torrent, &rig.anime())).await.unwrap();
+    let t = c.until("stopped", |t| t.error.is_some()).await;
+    assert_eq!(t.error.as_deref(), Some("The disk is full."));
+    assert_eq!(t.progress, 0.0);
+    c.close().await;
+}
+
 /// Without a queue row: it can be cleared, or a download from Find torrents has no episode there.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn seeding_stops_once_the_last_wanted_episode_is_watched() {
@@ -1658,5 +1672,142 @@ async fn a_magnet_is_known_by_the_hash_of_the_engine() {
             assert!(matches!(added, Err(ClientError::Rejected(_))), "{magnet}");
             assert!(rows.is_empty());
         }
+    }
+}
+
+/// #415: half of an episode that may be watched next. The list says what it is; nothing takes it
+/// for a download before it is asked for.
+mod preload {
+    use super::*;
+    use crate::search::{ProviderTorrent, TorrentPreview};
+
+    const SHOW: MediaId = seiton_core::AnimeId(1);
+
+    fn next(episode: u32) -> Preload {
+        Preload {
+            episode,
+            release: TorrentPreview {
+                torrent: ProviderTorrent::default(),
+                episode: Some(episode),
+                range: Some((episode, episode)),
+                episodes: Vec::new(),
+            },
+        }
+    }
+
+    fn request(torrent: &[u8], folder: &Path) -> AddRequest {
+        AddRequest {
+            media_id: Some(SHOW),
+            ..file(torrent, folder)
+        }
+    }
+
+    async fn until(c: &Client, what: &str, done: impl Fn(Option<BuiltinTorrent>) -> bool) {
+        for _ in 0..400 {
+            if done(c.b.preloaded(SHOW, 1)) {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        panic!("not {what}: {:?}", c.b.shared.db.builtin_torrents());
+    }
+
+    fn is_news(e: &TorrentEvent) -> bool {
+        matches!(e, TorrentEvent::FilesCompleted(_) | TorrentEvent::Notify(_))
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn stops_at_half_and_becomes_a_download_when_asked_for() {
+        let rig = Rig::new().await;
+        let size = 8_000_000;
+        let torrent = rig.single(size).await;
+        let hash = TorrentFiles::read(&torrent).unwrap().hash;
+        let slow = BuiltinSettings {
+            down_limit_kib: 1000,
+            ..seed_forever()
+        };
+        let c = rig.client(slow);
+        let add = request(&torrent, &rig.anime());
+        c.b.preload(add.clone(), next(1)).await.unwrap();
+        until(&c, "at half", |t| t.is_some_and(|t| t.paused)).await;
+
+        let t = c.b.preloaded(SHOW, 1).unwrap();
+        assert!(t.half_done() && t.have < t.size, "{} of {size}", t.have);
+        // It does not go on by itself, also not when the player lets it.
+        c.b.pause_preload(SHOW, 1, false);
+        assert!(c.b.preloaded(SHOW, 1).unwrap().paused);
+        let [shown] = &c.b.list().await.unwrap()[..] else {
+            panic!("it is in the list");
+        };
+        let of = PreloadOf {
+            media_id: SHOW,
+            episode: 1,
+        };
+        assert_eq!(shown.preload, Some(of));
+        assert!(!c.b.exists(hash.clone()).await.unwrap());
+        assert!(c.b.find_downloading_file(SHOW, 1, |_| None).is_none());
+        assert_eq!(c.b.unfinished_files().len(), 1, "the library skips it");
+        assert!(!c.events().iter().any(is_news));
+
+        // One that waited before its half goes on.
+        c.b.edit(&hash, |t| t.have = 1).unwrap();
+        c.b.pause_preload(SHOW, 1, false);
+        assert!(!c.b.preloaded(SHOW, 1).unwrap().paused);
+
+        assert_eq!(c.b.preload_of(&hash), Some((SHOW, 1)));
+        c.b.set_settings(seed_forever());
+        assert_eq!(c.b.add(add).await, Ok(AddOutcome::Added));
+        assert!(c.b.preloaded(SHOW, 1).is_none());
+        // Paused while it is watched: it goes on when the player has nothing left.
+        c.b.edit(&hash, |t| t.paused = true).unwrap();
+        c.b.resume_stream(&hash);
+        assert!(c.b.find_downloading_file(SHOW, 1, |_| None).is_some());
+        c.until("seeding", |t| t.status == TorrentStatus::Seeding)
+            .await;
+        let got = std::fs::read(rig.anime().join(episode(0))).unwrap();
+        assert_eq!(got, bytes(size, 7));
+        assert!(c.events().iter().any(is_news));
+        c.close().await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn goes_after_a_day_also_when_it_is_whole() {
+        let rig = Rig::new().await;
+        // Complete before the first look at it.
+        let torrent = rig.single(100_000).await;
+        let hash = TorrentFiles::read(&torrent).unwrap().hash;
+        let c = rig.client(seed_forever());
+        let add = request(&torrent, &rig.anime());
+        c.b.preload(add, next(1)).await.unwrap();
+        until(&c, "paused", |t| t.is_some_and(|t| t.paused)).await;
+        assert_eq!(c.b.unfinished_files().len(), 1);
+        assert_eq!(on_disk(&rig.anime()).len(), 1);
+
+        let age = |secs: i64| {
+            let at = SystemClock.now() - secs;
+            c.b.edit(&hash, |t| t.added_at = at).unwrap();
+        };
+        age(PRELOAD_KEEP_SECS - 60);
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert!(c.b.preloaded(SHOW, 1).is_some());
+        age(PRELOAD_KEEP_SECS);
+        until(&c, "gone", |t| t.is_none()).await;
+        c.b.removal_done(&hash).await.unwrap();
+        assert_eq!(on_disk(&rig.anime()), Vec::<PathBuf>::new());
+        assert!(!c.events().iter().any(is_news));
+        c.close().await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn never_touches_a_download() {
+        let rig = Rig::new().await;
+        let torrent = rig.single(100_000).await;
+        let c = rig.client(seed_forever());
+        let add = request(&torrent, &rig.anime());
+        c.b.add(add.clone()).await.unwrap();
+        c.b.preload(add, next(1)).await.unwrap();
+        assert!(c.b.preloaded(SHOW, 1).is_none());
+        c.only().await;
+        c.close().await;
     }
 }

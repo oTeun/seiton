@@ -1102,6 +1102,7 @@ mod tests {
             status: TorrentStatus::Downloading,
             error: Some("Files missing".into()),
             content_path: String::new(),
+            preload: None,
         };
         assert_eq!(
             line(&handed, Some(&transfer), "Ep 10"),

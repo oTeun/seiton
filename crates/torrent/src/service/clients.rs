@@ -156,6 +156,13 @@ impl TorrentService {
         let client = self
             .client_for(kind)
             .ok_or("Not supported by this torrent client.")?;
+        #[cfg(feature = "builtin-client")]
+        let hashes = if kind == ClientKind::Builtin && action == TransferAction::Resume {
+            let hashes = hashes.into_iter();
+            hashes.filter(|h| !self.keep_preload(h)).collect()
+        } else {
+            hashes
+        };
         let r = match action {
             TransferAction::Pause => client.pause(hashes).await,
             TransferAction::Resume => client.resume(hashes).await,

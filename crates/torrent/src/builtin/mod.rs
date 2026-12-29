@@ -11,21 +11,33 @@ mod engine;
 mod files;
 mod proxy;
 mod storage;
+pub mod stream;
 #[cfg(test)]
 mod tests;
 mod video;
 
 pub use engine::{Engine, EngineConfig};
 pub use proxy::Socks5;
+pub use stream::{StreamHandle, StreamStats};
+
+/// One downloading file in the built-in client ready to stream (#398, #399).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DownloadingFile {
+    pub hash: String,
+    pub file_index: usize,
+    pub file_name: String,
+    pub file_size: u64,
+    pub release_name: String,
+}
 
 use crate::clients::{
     AddOutcome, AddRequest, ClientBackend, ClientError, ClientFile, ClientResult, ClientTorrent,
-    TorrentStatus,
+    PreloadOf, TorrentStatus,
 };
 use crate::magnet::extract_info_hash;
 use crate::model::MediaId;
 use crate::net::{BoxFuture, Http, HttpError, HttpRequest, HttpResponse, ReqwestHttp};
-use crate::repo::{BuiltinTorrent, TorrentDb};
+use crate::repo::{BuiltinTorrent, Preload, TorrentDb};
 use crate::service::{Clock, TorrentEvent};
 use crate::settings::BuiltinSettings;
 use engine::Cut;
@@ -35,9 +47,9 @@ use proxy::Route;
 use seiton_store::settings::ProxySettings;
 use std::collections::HashMap;
 use std::net::SocketAddr;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::time::Duration;
 use tokio::sync::{Notify, watch};
 
@@ -45,6 +57,14 @@ use tokio::sync::{Notify, watch};
 const ETA_UNKNOWN: i64 = 8_640_000;
 /// How long adding a torrent waits for the removal of the same one to finish.
 const REMOVAL_WAIT: Duration = Duration::from_secs(10);
+/// A preload nobody played goes after this long (#415).
+const PRELOAD_KEEP_SECS: i64 = 86_400;
+/// Downloads stop with this much room left on their drive. On a full one nothing else can save
+/// its files either, and Windows itself runs out of memory when it cannot grow its page file.
+const KEEP_FREE: u64 = 512 * 1024 * 1024;
+
+/// The bytes left on the drive of a folder, or `None` when that is unknown.
+pub type FreeSpace = fn(&Path) -> Option<u64>;
 
 /// The built-in client. Cheap to clone.
 #[derive(Clone)]
@@ -63,6 +83,8 @@ struct Shared {
     route_changed: Notify,
     /// What the engine has loaded, by hash: the live numbers for [`ClientBackend::list`].
     live: Mutex<HashMap<String, Arc<ManagedTorrent>>>,
+    /// Active librqbit session for reading per-piece bitfields while streaming (#412).
+    session: Mutex<Option<Arc<librqbit::Session>>>,
     /// Removed torrents whose files are still to be cleaned up. Their rows are gone.
     removals: Mutex<Vec<Removal>>,
     /// Why the engine could not start, while a torrent needs it.
@@ -71,6 +93,8 @@ struct Shared {
     closed: AtomicBool,
     /// Whether [`Builtin::run`] is running.
     running: watch::Sender<bool>,
+    /// See [`Builtin::set_free_space`].
+    free_space: OnceLock<FreeSpace>,
     /// Tests: stay on this computer and connect to these peers.
     local_peers: Option<Vec<SocketAddr>>,
 }
@@ -128,14 +152,27 @@ impl Builtin {
                 network: Mutex::default(),
                 route_changed: Notify::new(),
                 live: Mutex::default(),
+                session: Mutex::default(),
                 removals: Mutex::default(),
                 engine_error: Mutex::default(),
                 wake: Notify::new(),
                 closed: AtomicBool::new(false),
                 running: watch::Sender::new(false),
+                free_space: OnceLock::new(),
                 local_peers,
             }),
         }
+    }
+
+    /// How to tell the room left on a drive; without it only a full one stops a download.
+    pub fn set_free_space(&self, free_space: FreeSpace) {
+        let _ = self.shared.free_space.set(free_space);
+    }
+
+    /// Whether downloads to `folder` have to stop.
+    fn out_of_room(&self, folder: &Path) -> bool {
+        let free = self.shared.free_space.get().and_then(|free| free(folder));
+        free.is_some_and(|free| free < KEEP_FREE)
     }
 
     pub fn set_settings(&self, settings: BuiltinSettings) {
@@ -234,6 +271,116 @@ impl Builtin {
         }
     }
 
+    /// Find a currently downloading built-in torrent file matching `(media_id, episode)` (#399).
+    /// `queued`: the episodes the queue row of a torrent (by hash) is for, `None` when unknown.
+    pub fn find_downloading_file(
+        &self,
+        media_id: MediaId,
+        episode: u32,
+        queued: impl Fn(&str) -> Option<Vec<u32>>,
+    ) -> Option<DownloadingFile> {
+        let rows = self.shared.db.builtin_torrents().ok()?;
+        for t in rows {
+            if t.done_at.is_some()
+                || t.error.is_some()
+                || t.preload.is_some()
+                || t.media_id != Some(media_id)
+            {
+                continue;
+            }
+            let Ok(Some(files)) = self.torrent_files(&t.hash) else {
+                continue;
+            };
+            let list = files.client_files();
+            if list.is_empty() {
+                continue;
+            }
+            // The queue row knows the episode of a release numbered across seasons; its file name
+            // does not. Without one, a sole file still has to name the episode: episode 5 is
+            // never played for 6.
+            let sole = (list.len() == 1).then(|| queued(&t.hash)).flatten();
+            let matched = match sole {
+                Some(episodes) => episodes.contains(&episode).then(|| &list[0]),
+                None => list.iter().find(|f| {
+                    let name = f.path.rsplit('/').next().unwrap_or(&f.path);
+                    filename_matches_episode(name, episode)
+                        || (list.len() == 1 && filename_matches_episode(&t.name, episode))
+                }),
+            };
+            if let Some(f) = matched {
+                let file_name = f.path.rsplit('/').next().unwrap_or(&f.path).to_string();
+                return Some(DownloadingFile {
+                    hash: t.hash,
+                    file_index: f.index as usize,
+                    file_name,
+                    file_size: f.size,
+                    release_name: t.name,
+                });
+            }
+        }
+        None
+    }
+
+    /// Open a local HTTP Range stream for `file_index` of torrent `hash` (#398, #399).
+    /// Ensures the file is selected and unpaused, waits briefly for the engine to load it, and
+    /// returns a [`StreamHandle`] bound to `127.0.0.1`.
+    pub async fn open_stream(&self, hash: &str, file_index: usize) -> ClientResult<StreamHandle> {
+        let key = hash.to_ascii_lowercase();
+        let file_name = self
+            .torrent_files(&key)?
+            .and_then(|files| {
+                files
+                    .client_files()
+                    .into_iter()
+                    .find(|f| f.index as usize == file_index)
+                    .map(|f| f.path.rsplit('/').next().unwrap_or(&f.path).to_string())
+            })
+            .unwrap_or_else(|| format!("episode-{file_index}.mkv"));
+
+        // Make sure the torrent is unpaused and this file is wanted (important for batches, #399).
+        if let Some(row) = self.row(&key)? {
+            let idx = file_index as u32;
+            if row.paused || row.unwanted.contains(&idx) {
+                let _ = self.edit(&key, |t| {
+                    t.paused = false;
+                    t.unwanted.retain(|&u| u != idx && u != NONE_CHOSEN);
+                });
+            }
+        }
+
+        // Wait up to 10s for the driver to mount the torrent into `shared.live`.
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+        let handle = loop {
+            if let Some(h) = lock(&self.shared.live).get(&key).cloned() {
+                break h;
+            }
+            if let Some(err) = self.engine_error() {
+                return Err(ClientError::Other(err));
+            }
+            if tokio::time::Instant::now() >= deadline {
+                return Err(ClientError::Other(
+                    "Torrent is not active in the built-in client yet.".into(),
+                ));
+            }
+            self.shared.wake.notify_one();
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        };
+
+        let session = lock(&self.shared.session).clone();
+        StreamHandle::start(handle, session, file_index, file_name).await
+    }
+
+    /// Let the torrent that is watched go on when it is paused.
+    pub(crate) fn resume_stream(&self, hash: &str) {
+        let hash = hash.to_ascii_lowercase();
+        if let Ok(Some(t)) = self.row(&hash)
+            && t.paused
+            && t.done_at.is_none()
+        {
+            let _ = self.edit(&hash, |t| t.paused = false);
+        }
+    }
+
     /// Stop [`Self::run`] and wait until the engine wrote its resume data.
     pub async fn close(&self) {
         self.shared.closed.store(true, Ordering::Release);
@@ -294,7 +441,44 @@ impl Builtin {
         }
     }
 
+    /// Fetch the first half of an episode that may be watched next (#415). It is no download of the
+    /// user until [`Self::add_torrent`] is called for the same torrent.
+    pub(crate) async fn preload(&self, req: AddRequest, preload: Preload) -> ClientResult<()> {
+        self.add_row(req, Some(preload)).await.map(|_| ())
+    }
+
+    /// The preload of an episode.
+    pub(crate) fn preloaded(&self, id: MediaId, episode: u32) -> Option<BuiltinTorrent> {
+        let rows = self.shared.db.builtin_torrents().ok()?;
+        rows.into_iter().find(|t| {
+            t.media_id == Some(id) && t.preload.as_ref().is_some_and(|p| p.episode == episode)
+        })
+    }
+
+    /// The episode the torrent `hash` is the preload of.
+    pub(crate) fn preload_of(&self, hash: &str) -> Option<(MediaId, u32)> {
+        let t = self.row(&hash.to_lowercase()).ok()??;
+        Some((t.media_id?, t.preload?.episode))
+    }
+
+    /// Let a preload wait while the episode that plays needs the connection.
+    pub(crate) fn pause_preload(&self, id: MediaId, episode: u32, paused: bool) {
+        if let Some(t) = self.preloaded(id, episode)
+            && t.paused != (paused || t.half_done())
+        {
+            let _ = self.edit(&t.hash, |t| {
+                if t.preload.is_some() {
+                    t.paused = paused || t.half_done();
+                }
+            });
+        }
+    }
+
     async fn add_torrent(&self, req: AddRequest) -> ClientResult<AddOutcome> {
+        self.add_row(req, None).await
+    }
+
+    async fn add_row(&self, req: AddRequest, preload: Option<Preload>) -> ClientResult<AddOutcome> {
         let rejected = |e: &str| ClientError::Rejected(e.into());
         let files = req
             .torrent_file
@@ -315,7 +499,16 @@ impl Builtin {
             .destination
             .ok_or_else(|| rejected("No download folder."))?;
         self.removal_done(&hash).await?;
-        let before = self.row(&hash)?;
+        let mut before = self.row(&hash)?;
+        if preload.is_some() && before.is_some() {
+            return Ok(AddOutcome::AlreadyExists);
+        }
+        let mut promoted = before.as_ref().is_some_and(|t| t.preload.is_some());
+        if promoted && before.as_ref().is_some_and(|t| t.folder != folder) {
+            self.remove_torrent(&hash, false)?;
+            self.removal_done(&hash).await?;
+            (before, promoted) = (None, false);
+        }
         if let Some(t) = &before
             && (req.choose_files || !self.files_gone(t)?)
         {
@@ -324,6 +517,9 @@ impl Builtin {
             }
             // Asked for again: an interrupted download goes on, a finished one stays as it is.
             self.edit(&hash, |t| {
+                if t.preload.take().is_some() {
+                    t.added_at = self.shared.clock.now();
+                }
                 // With a choice to come, `choose` sets it.
                 if !req.choose_files {
                     t.media_id = req.media_id.or(t.media_id);
@@ -333,7 +529,12 @@ impl Builtin {
                     t.error = None;
                 }
             })?;
-            return Ok(AddOutcome::AlreadyExists);
+            // A preload was nobody's torrent: cancelling the download removes it.
+            return Ok(if promoted {
+                AddOutcome::Added
+            } else {
+                AddOutcome::AlreadyExists
+            });
         }
         let before = before.unwrap_or_default();
         let mut torrent = BuiltinTorrent {
@@ -352,6 +553,7 @@ impl Builtin {
                 Vec::new()
             },
             added_at: self.shared.clock.now(),
+            preload,
             ..Default::default()
         };
         if let Some(f) = &files {
@@ -521,7 +723,10 @@ impl ClientBackend for Builtin {
     }
 
     fn exists(&self, hash: String) -> BoxFuture<'_, ClientResult<bool>> {
-        Box::pin(async move { Ok(self.row(&hash.to_lowercase())?.is_some()) })
+        Box::pin(async move {
+            let row = self.row(&hash.to_lowercase())?;
+            Ok(row.is_some_and(|t| t.preload.is_none()))
+        })
     }
 
     fn list(&self) -> BoxFuture<'_, ClientResult<Vec<ClientTorrent>>> {
@@ -635,6 +840,10 @@ fn client_torrent(t: &BuiltinTorrent, stats: Option<&librqbit::TorrentStats>) ->
         status: status(t),
         error: t.error.clone(),
         content_path: files::content_path(t).to_string_lossy().into_owned(),
+        preload: (t.preload.as_ref().zip(t.media_id)).map(|(p, media_id)| PreloadOf {
+            media_id,
+            episode: p.episode,
+        }),
     }
 }
 
@@ -644,4 +853,42 @@ fn stop_seeding(s: &BuiltinSettings, uploaded: u64, size: u64, watched: bool) ->
         .seed_ratio_percent
         .is_some_and(|p| u128::from(uploaded) * 100 >= u128::from(size) * u128::from(p));
     ratio_reached || (s.seed_until_watched && watched)
+}
+
+/// Whether `name` parses as containing `episode` (handling single episodes and multi-episode
+/// ranges like `05-06`, #399).
+fn filename_matches_episode(name: &str, episode: u32) -> bool {
+    let parsed = seiton_parse::parse(name);
+    let nums: Vec<u32> = parsed
+        .episode_number
+        .iter()
+        .filter_map(|s| s.parse::<u32>().ok())
+        .collect();
+    match nums.as_slice() {
+        [] => false,
+        [n] => *n == episode,
+        [first, last, ..] if first <= last => (*first..=*last).contains(&episode),
+        _ => nums.contains(&episode),
+    }
+}
+
+#[cfg(test)]
+mod episode_match_tests {
+    use super::*;
+
+    #[test]
+    fn single_file_never_matches_wrong_episode() {
+        let ep5 = "[SubsPlease] Sousou no Frieren - 05 (1080p) [ABCDEF01].mkv";
+        assert!(filename_matches_episode(ep5, 5));
+        assert!(!filename_matches_episode(ep5, 6));
+        assert!(!filename_matches_episode(ep5, 1));
+    }
+
+    #[test]
+    fn multi_episode_range_matches_inclusive() {
+        let range = "[SubsPlease] Show - 05-06 (1080p).mkv";
+        assert!(filename_matches_episode(range, 5));
+        assert!(filename_matches_episode(range, 6));
+        assert!(!filename_matches_episode(range, 7));
+    }
 }

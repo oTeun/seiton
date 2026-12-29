@@ -261,6 +261,7 @@ impl PlayerPage {
         volume: f64,
         muted: bool,
         chapters: &[Chapter],
+        stream_segments: &[(f32, f32)],
         fullscreen: bool,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -273,7 +274,15 @@ impl PlayerPage {
             }
         };
 
-        let seek = self.render_seek_bar(theme, shown, duration, chapters, mark_pct, cx);
+        let seek = self.render_seek_bar(
+            theme,
+            shown,
+            duration,
+            chapters,
+            stream_segments,
+            mark_pct,
+            cx,
+        );
         let row = self.render_control_row(
             theme, paused, shown, duration, volume, muted, fullscreen, cx,
         );
@@ -308,13 +317,16 @@ impl PlayerPage {
             .into_any_element()
     }
 
-    /// Interactive seek bar with chapter ticks, 85% watched marker and hover/drag time preview.
+    /// Interactive seek bar with downloaded piece segments (#412), chapter ticks, 85% watched
+    /// marker and hover/drag time preview.
+    #[allow(clippy::too_many_arguments)]
     fn render_seek_bar(
         &self,
         theme: &Theme,
         at: f64,
         duration: f64,
         chapters: &[Chapter],
+        stream_segments: &[(f32, f32)],
         mark_pct: Option<u8>,
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
@@ -403,6 +415,24 @@ impl PlayerPage {
                     .child(label)
             });
 
+        let buffered_bands: Vec<AnyElement> = stream_segments
+            .iter()
+            .filter(|(s, e)| e > s)
+            .map(|&(s, e)| {
+                let s = s.clamp(0.0, 1.0);
+                let w = (e.clamp(0.0, 1.0) - s).max(0.0);
+                div()
+                    .absolute()
+                    .top_0()
+                    .bottom_0()
+                    .left(relative(s))
+                    .w(relative(w))
+                    .rounded_full()
+                    .bg(white().opacity(0.32))
+                    .into_any_element()
+            })
+            .collect();
+
         div()
             .id("player-seek")
             .relative()
@@ -424,6 +454,7 @@ impl PlayerPage {
                     .h(px(track_h))
                     .rounded_full()
                     .bg(white().opacity(0.24))
+                    .children(buffered_bands)
                     .child(div().h_full().w(relative(ratio)).rounded_full().bg(accent))
                     .children(chapter_marks)
                     .children(threshold_tick),

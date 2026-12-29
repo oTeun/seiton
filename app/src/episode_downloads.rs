@@ -130,7 +130,16 @@ impl EpisodeOffer {
         // What is there, or on a disconnected drive, is not downloaded again by a click.
         let download = download.filter(|_| !file && !away);
         let downloading = download.as_ref().is_some_and(EpisodeDownload::is_download);
-        let click = if file {
+        let stream_running = cfg!(feature = "stream-playback")
+            && matches!(
+                &download,
+                Some(EpisodeDownload::Running {
+                    client: ClientKind::Builtin,
+                    paused: false,
+                    ..
+                })
+            );
+        let click = if file || stream_running {
             EpisodeClick::Play
         } else if away {
             EpisodeClick::Nothing
@@ -142,7 +151,7 @@ impl EpisodeOffer {
             EpisodeClick::Nothing
         };
         let action = match &download {
-            _ if file => EpisodeAction::Play,
+            _ if file || stream_running => EpisodeAction::Play,
             Some(d) => d.action(),
             None if upcoming => EpisodeAction::NotAired,
             None => EpisodeAction::Download,

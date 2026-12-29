@@ -10,7 +10,9 @@ use gpui::{
 };
 use seiton_player::Phase;
 use seiton_ui::button::{btn_ghost, btn_primary};
+use seiton_ui::cut_text::cut_text;
 use seiton_ui::icons::{Icon, icon};
+use seiton_ui::loader::spinner;
 use seiton_ui::theme::{Theme, layout};
 use seiton_ui::typography::ui_size;
 
@@ -20,12 +22,175 @@ use super::PlayerPage;
 const PILL_TOP: f32 = 58.0;
 
 impl PlayerPage {
+    /// Buffering state while streaming before the first video frame arrives (#412).
+    pub(super) fn render_buffering(
+        &self,
+        theme: &Theme,
+        release_name: String,
+        speed_bps: u64,
+        live_peers: usize,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let rate = if speed_bps > 0 {
+            format!("{} · {live_peers} peers", format_speed(speed_bps))
+        } else if live_peers > 0 {
+            format!("{live_peers} peers")
+        } else {
+            "Connecting…".to_string()
+        };
+        div()
+            .id("player-buffering")
+            .absolute()
+            .inset_0()
+            .flex()
+            .items_center()
+            .justify_center()
+            .child(
+                div()
+                    .id("player-buf-card")
+                    .max_w(px(460.0))
+                    .px(px(layout::SPACE_XL))
+                    .py(px(layout::SPACE_LG))
+                    .rounded(px(layout::CARD_RADIUS))
+                    .border_1()
+                    .border_color(theme.float_border())
+                    .bg(theme.float_bg())
+                    .shadow(theme.float_shadow())
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .gap(px(layout::SPACE_SM))
+                    .on_click(|_, _, cx| cx.stop_propagation())
+                    .child(spinner("player-buf-spin", 22.0, theme.accent))
+                    .child(
+                        div()
+                            .max_w_full()
+                            .truncate()
+                            .text_size(ui_size(layout::TEXT_BODY))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(theme.text)
+                            .child(cut_text(release_name)),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .gap(px(layout::SPACE_MD))
+                            .child(
+                                div()
+                                    .text_size(ui_size(layout::TEXT_SMALL))
+                                    .text_color(theme.text_muted)
+                                    .child(rate),
+                            )
+                            .child(btn_ghost(theme, "Change").id("player-buf-change").on_click(
+                                cx.listener(|this, _, _, cx| {
+                                    cx.stop_propagation();
+                                    this.state
+                                        .update(cx, |s, cx| s.stream_try_another_release(cx));
+                                }),
+                            )),
+                    ),
+            )
+            .into_any_element()
+    }
+
+    /// Floating "Skip opening" / "Skip ending" button above the bottom-right controls (#416).
+    pub(super) fn render_skip_button(
+        &self,
+        theme: &Theme,
+        pos: f64,
+        duration: f64,
+        chapters: &[seiton_player::Chapter],
+        controls_visible: bool,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let seg = seiton_player::active_skip(chapters, pos, duration)?;
+        let target = seg.end;
+        let bottom = if controls_visible { 92.0 } else { 32.0 };
+        Some(
+            div()
+                .id("player-skip-anchor")
+                .absolute()
+                .right(px(layout::SPACE_XL))
+                .bottom(px(bottom))
+                .on_click(|_, _, cx| cx.stop_propagation())
+                .child(
+                    pill_shell(theme)
+                        .id("player-skip-btn")
+                        .pr(px(layout::SPACE_MD))
+                        .cursor_pointer()
+                        .hover(|s| s.border_color(theme.accent))
+                        .child(
+                            div()
+                                .text_size(ui_size(layout::TEXT_BODY))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(theme.text)
+                                .child(seg.kind.button_label()),
+                        )
+                        .child(icon(Icon::SkipNext).size(px(15.0)).text_color(theme.accent))
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            cx.stop_propagation();
+                            this.focus.focus(window, cx);
+                            this.state.read(cx).seek_to(target);
+                            this.bump_activity(cx);
+                        })),
+                )
+                .into_any_element(),
+        )
+    }
+
     pub(super) fn render_watched_pill(
         &self,
         theme: &Theme,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         let s = self.state.read(cx);
+        // #401, #412: "Too slow to play" inside the player takes priority while stalled.
+        if s.builtin
+            .stream
+            .as_ref()
+            .is_some_and(|st| st.too_slow.is_some())
+        {
+            let pill = pill_shell(theme)
+                .id("player-too-slow-pill")
+                .child(icon(Icon::Warning).size(px(15.0)).text_color(theme.warning))
+                .child(
+                    div()
+                        .text_size(ui_size(layout::TEXT_BODY))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(theme.text)
+                        .child("Too slow to play"),
+                )
+                .child(
+                    btn_primary(theme, "Try another")
+                        .id("player-slow-other")
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            cx.stop_propagation();
+                            this.state
+                                .update(cx, |s, cx| s.stream_try_another_release(cx));
+                        })),
+                )
+                .child(
+                    btn_ghost(theme, "Notify when ready")
+                        .id("player-slow-notify")
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            cx.stop_propagation();
+                            this.state
+                                .update(cx, |s, cx| s.stream_notify_when_ready(cx));
+                        })),
+                );
+            return Some(
+                div()
+                    .id("player-slow-anchor")
+                    .absolute()
+                    .top(px(PILL_TOP))
+                    .right(px(layout::SPACE_XL))
+                    .on_click(|_, _, cx| cx.stop_propagation())
+                    .child(pill)
+                    .into_any_element(),
+            );
+        }
         let rec = s.now.recognized.as_ref()?;
         let phase = s.now.phase();
         let can_undo = s.now.commit_undo.is_some();
@@ -116,4 +281,14 @@ fn pill_shell(theme: &Theme) -> gpui::Div {
         .border_color(theme.float_border())
         .bg(theme.float_bg())
         .shadow(theme.float_shadow())
+}
+
+fn format_speed(bps: u64) -> String {
+    if bps >= 1024 * 1024 {
+        format!("{:.1} MB/s", bps as f64 / (1024.0 * 1024.0))
+    } else if bps >= 1024 {
+        format!("{} KB/s", bps / 1024)
+    } else {
+        format!("{bps} B/s")
+    }
 }

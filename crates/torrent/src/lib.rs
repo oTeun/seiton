@@ -103,6 +103,7 @@ pub mod search;
 pub mod service;
 pub mod settings;
 pub mod stated;
+pub mod stream_play;
 pub mod util;
 mod xml;
 

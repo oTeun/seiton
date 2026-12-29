@@ -857,6 +857,7 @@ impl Driver {
                 {
                     let _ = b.shared.db.set_builtin_port(port);
                 }
+                *lock(&b.shared.session) = Some(engine.session.clone());
                 self.engine = Some((engine, with));
                 true
             }
@@ -877,6 +878,7 @@ impl Driver {
         self.idle_since = None;
         self.resolving.drain().for_each(|(_, task)| task.abort());
         lock(&b.shared.live).clear();
+        *lock(&b.shared.session) = None;
         for (hash, mut l) in self.loaded.drain() {
             l.save_numbers(b, &hash);
         }

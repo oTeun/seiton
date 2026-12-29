@@ -11,12 +11,24 @@ mod engine;
 mod files;
 mod proxy;
 mod storage;
+pub mod stream;
 #[cfg(test)]
 mod tests;
 mod video;
 
 pub use engine::{Engine, EngineConfig};
 pub use proxy::Socks5;
+pub use stream::{StreamHandle, StreamStats};
+
+/// One downloading file in the built-in client ready to stream (#398, #399).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DownloadingFile {
+    pub hash: String,
+    pub file_index: usize,
+    pub file_name: String,
+    pub file_size: u64,
+    pub release_name: String,
+}
 
 use crate::clients::{
     AddOutcome, AddRequest, ClientBackend, ClientError, ClientFile, ClientResult, ClientTorrent,
@@ -63,6 +75,8 @@ struct Shared {
     route_changed: Notify,
     /// What the engine has loaded, by hash: the live numbers for [`ClientBackend::list`].
     live: Mutex<HashMap<String, Arc<ManagedTorrent>>>,
+    /// Active librqbit session for reading per-piece bitfields while streaming (#412).
+    session: Mutex<Option<Arc<librqbit::Session>>>,
     /// Removed torrents whose files are still to be cleaned up. Their rows are gone.
     removals: Mutex<Vec<Removal>>,
     /// Why the engine could not start, while a torrent needs it.
@@ -128,6 +142,7 @@ impl Builtin {
                 network: Mutex::default(),
                 route_changed: Notify::new(),
                 live: Mutex::default(),
+                session: Mutex::default(),
                 removals: Mutex::default(),
                 engine_error: Mutex::default(),
                 wake: Notify::new(),
@@ -232,6 +247,101 @@ impl Builtin {
         if (self.shared.db.finish_builtin_downloads(now)).is_ok_and(|n| n > 0) {
             let _ = self.shared.events.try_send(TorrentEvent::DownloadsChanged);
         }
+    }
+
+    /// Find a currently downloading built-in torrent file matching `(media_id, episode)` (#399).
+    pub fn find_downloading_file(
+        &self,
+        media_id: MediaId,
+        episode: u32,
+    ) -> Option<DownloadingFile> {
+        let rows = self.shared.db.builtin_torrents().ok()?;
+        for t in rows {
+            if t.done_at.is_some() || t.error.is_some() || t.media_id != Some(media_id) {
+                continue;
+            }
+            let Ok(Some(files)) = self.torrent_files(&t.hash) else {
+                continue;
+            };
+            let list = files.client_files();
+            if list.is_empty() {
+                continue;
+            }
+            // Match a specific file in a batch by parsed episode number, or take the sole video.
+            let matched = if list.len() == 1 {
+                Some(&list[0])
+            } else {
+                list.iter().find(|f| {
+                    let name = f.path.rsplit('/').next().unwrap_or(&f.path);
+                    let parsed = seiton_parse::parse(name);
+                    parsed
+                        .episode_number
+                        .iter()
+                        .filter_map(|s| s.parse::<u32>().ok())
+                        .any(|n| n == episode)
+                })
+            };
+            if let Some(f) = matched {
+                let file_name = f.path.rsplit('/').next().unwrap_or(&f.path).to_string();
+                return Some(DownloadingFile {
+                    hash: t.hash,
+                    file_index: f.index as usize,
+                    file_name,
+                    file_size: f.size,
+                    release_name: t.name,
+                });
+            }
+        }
+        None
+    }
+
+    /// Open a local HTTP Range stream for `file_index` of torrent `hash` (#398, #399).
+    /// Ensures the file is selected and unpaused, waits briefly for the engine to load it, and
+    /// returns a [`StreamHandle`] bound to `127.0.0.1`.
+    pub async fn open_stream(&self, hash: &str, file_index: usize) -> ClientResult<StreamHandle> {
+        let key = hash.to_ascii_lowercase();
+        let file_name = self
+            .torrent_files(&key)?
+            .and_then(|files| {
+                files
+                    .client_files()
+                    .into_iter()
+                    .find(|f| f.index as usize == file_index)
+                    .map(|f| f.path.rsplit('/').next().unwrap_or(&f.path).to_string())
+            })
+            .unwrap_or_else(|| format!("episode-{file_index}.mkv"));
+
+        // Make sure the torrent is unpaused and this file is wanted (important for batches, #399).
+        if let Some(row) = self.row(&key)? {
+            let idx = file_index as u32;
+            if row.paused || row.unwanted.contains(&idx) {
+                let _ = self.edit(&key, |t| {
+                    t.paused = false;
+                    t.unwanted.retain(|&u| u != idx && u != NONE_CHOSEN);
+                });
+            }
+        }
+
+        // Wait up to 10s for the driver to mount the torrent into `shared.live`.
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+        let handle = loop {
+            if let Some(h) = lock(&self.shared.live).get(&key).cloned() {
+                break h;
+            }
+            if let Some(err) = self.engine_error() {
+                return Err(ClientError::Other(err));
+            }
+            if tokio::time::Instant::now() >= deadline {
+                return Err(ClientError::Other(
+                    "Torrent is not active in the built-in client yet.".into(),
+                ));
+            }
+            self.shared.wake.notify_one();
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        };
+
+        let session = lock(&self.shared.session).clone();
+        StreamHandle::start(handle, session, file_index, file_name).await
     }
 
     /// Stop [`Self::run`] and wait until the engine wrote its resume data.

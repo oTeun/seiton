@@ -8,6 +8,7 @@
 //! * [`resume`]: when to save resume positions and where to start again (#146).
 //! * [`thumbnail`]: one frame of a file as an episode thumbnail (#147).
 
+pub mod chapters;
 pub mod countdown;
 pub mod launch;
 pub mod libmpv;
@@ -15,6 +16,8 @@ pub mod mpv;
 pub mod resume;
 pub mod session;
 pub mod thumbnail;
+
+pub use chapters::{SkipKind, SkipSegment, active_skip, classify_chapter};
 
 pub use countdown::{Around, Countdown};
 pub use launch::{ConfResult, LaunchConfig};

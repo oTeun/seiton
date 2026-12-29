@@ -28,7 +28,7 @@ chrono.workspace = true
 futures-util.workspace = true
 rusqlite.workspace = true
 async-channel.workspace = true
-tokio = { workspace = true, features = ["rt", "macros", "time", "sync"] }
+tokio = { workspace = true, features = ["rt", "macros", "time", "sync", "net", "io-util"] }
 reqwest = { workspace = true, features = ["json", "gzip", "socks"] }
 sha1_smol = "1"
 base64 = "0.22"

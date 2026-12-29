@@ -44,6 +44,16 @@ pub struct Recognized {
     pub total: Option<u32>,
 }
 
+/// Identity of a local HTTP stream started by Seiton so Now Playing, 85% updates and resume
+/// positions follow the anime & episode rather than parsing `http://127.0.0.1:...` (#399).
+#[derive(Clone, Debug)]
+pub struct StreamIdentity {
+    pub url: String,
+    pub anime_id: AnimeId,
+    pub episode: u32,
+    pub file_size: u64,
+}
+
 /// Playback state (NP-01..09).
 pub struct NowPlaying {
     pub session: NowPlayingSession,
@@ -74,6 +84,8 @@ pub struct NowPlaying {
     close_generation: u64,
     /// The file Seiton started last, until mpv has it open.
     pub(crate) started: Option<PathBuf>,
+    /// Active local HTTP stream identity started by Seiton (#399).
+    pub(crate) stream_id: Option<StreamIdentity>,
     /// The single episode playing from a file, whose position is saved for resuming (#146).
     resume: Option<ResumeTrack>,
 }
@@ -115,6 +127,7 @@ impl Default for NowPlaying {
             commit_undo: None,
             close_generation: 0,
             started: None,
+            stream_id: None,
             resume: None,
         }
     }
@@ -522,6 +535,8 @@ impl AppState {
     }
 
     fn media_closed(&mut self, cx: &mut Context<Self>) {
+        // Closing the player ends any local HTTP stream while leaving the download running (#398).
+        self.stop_active_stream();
         let out = self.now.close();
         self.handle_outputs(out, cx);
         self.expire_closed_update_later(cx);
@@ -661,6 +676,14 @@ impl AppState {
         cx: &mut Context<Self>,
     ) {
         self.now.closed = None;
+        // #399: when playing a local stream started by Seiton, use the known anime & episode
+        // directly instead of parsing the loopback HTTP address.
+        if let Some(stream) = self.now.stream_id.clone()
+            && path.as_deref() == Some(stream.url.as_str())
+        {
+            self.recognize_stream(stream, cx);
+            return;
+        }
         let rec = self.recognition();
         let roots = self.roots();
         // #430: a file in the library is what the library says it is. The matcher only runs for
@@ -783,6 +806,49 @@ impl AppState {
                 self.leave_empty_now_playing(cx);
             }
         }
+    }
+
+    /// #399: start a Now Playing update + resume session for a local torrent stream started by
+    /// Seiton, using the torrent file's full size so resume positions carry over once finished.
+    fn recognize_stream(&mut self, stream: StreamIdentity, cx: &mut Context<Self>) {
+        self.now.unrecognized = None;
+        let anime = self
+            .row(stream.anime_id)
+            .map(|r| r.anime.clone())
+            .or_else(|| self.anime(stream.anime_id).cloned());
+        let total = anime.as_ref().and_then(|a| a.total_episodes());
+        let title = anime
+            .as_ref()
+            .map(|a| self.title_of(a))
+            .unwrap_or_else(|| format!("#{}", stream.anime_id).into());
+        let ep = PlayingEpisode {
+            anime_id: stream.anime_id,
+            numbers: vec![stream.episode],
+            total,
+            outside_library: false,
+        };
+        self.now.main_episode = true;
+        let decision = self.decide_update(&ep);
+        self.now.recognized = Some(Recognized {
+            anime_id: stream.anime_id,
+            title,
+            number: stream.episode,
+            total,
+        });
+        let progress = self.row(stream.anime_id).map_or(0, |r| r.entry.progress);
+        self.now.resume = (stream.episode > progress).then(|| ResumeTrack {
+            anime_id: stream.anime_id,
+            episode: stream.episode,
+            file_size: stream.file_size,
+            tracker: ResumeTracker::default(),
+        });
+        let config = self.session_config();
+        self.now.session.set_config(config);
+        if self.now.session.episode() != Some(&ep) {
+            self.now.commit_undo = None;
+        }
+        let out = self.now.session.start(ep, decision);
+        self.handle_outputs(out, cx);
     }
 
     fn handle_outputs(&mut self, outputs: Vec<Output>, cx: &mut Context<Self>) {

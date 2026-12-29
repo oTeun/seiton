@@ -684,6 +684,30 @@ impl TorrentService {
         self.emit(TorrentEvent::SettingsChanged);
     }
 
+    /// Find an active built-in download covering `(media_id, episode)` for play-while-downloading
+    /// (#399).
+    #[cfg(feature = "builtin-client")]
+    pub fn downloading_episode(
+        &self,
+        media_id: MediaId,
+        episode: u32,
+    ) -> Option<crate::builtin::DownloadingFile> {
+        if self.state().settings.download.client != ClientKind::Builtin {
+            return None;
+        }
+        self.inner.builtin.find_downloading_file(media_id, episode)
+    }
+
+    /// Open a local HTTP Range stream for a file in the built-in torrent client (#398).
+    #[cfg(feature = "builtin-client")]
+    pub async fn open_stream(
+        &self,
+        hash: &str,
+        file_index: usize,
+    ) -> crate::clients::ClientResult<crate::builtin::StreamHandle> {
+        self.inner.builtin.open_stream(hash, file_index).await
+    }
+
     fn next_wake(&self) -> Option<i64> {
         let followed = {
             let st = self.state();

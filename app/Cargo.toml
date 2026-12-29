@@ -7,6 +7,8 @@ build = "build.rs"
 
 [features]
 default = []
+# Milestone 1 (#397): play episodes while downloading via local HTTP Range stream.
+stream-playback = []
 # Milestone 2 (#397): built-in libmpv player inside Seiton. Off in releases until #411.
 builtin-player = []
 

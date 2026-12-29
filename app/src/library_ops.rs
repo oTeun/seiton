@@ -401,38 +401,55 @@ impl AppState {
 
     /// Play episode `n` of `id`; `resume`: from its saved position when there is one.
     pub fn play_episode_from(&mut self, id: AnimeId, n: u32, resume: bool, cx: &mut Context<Self>) {
-        let Some(index) = self.index_or_scan(cx) else {
-            return;
-        };
-        match index.find_episode(id, n) {
-            Some(path) => {
-                // The size the last scan saw: no disk access on the UI thread (a share can hang).
-                let size = index.row(path).map_or(0, |r| r.size);
-                let start = if resume {
-                    self.resume_start(id, n, size)
-                } else {
-                    None
-                };
-                let path = path.to_path_buf();
-                if self.uses_builtin_player() {
-                    self.open_in_builtin(id, path, start, cx);
-                } else {
-                    self.open_in_mpv(
-                        path,
-                        start,
-                        format!("{} \u{b7} Ep {n}", self.display_title(id)),
-                        cx,
-                    );
-                }
+        // Check local library first; if missing and streaming is enabled, play an active built-in
+        // download directly over the local Range stream (#399, #412).
+        let local = self.library().and_then(|index| {
+            let path = index.find_episode(id, n)?;
+            let size = index.row(path).map_or(0, |r| r.size);
+            Some((path.to_path_buf(), size))
+        });
+        if let Some((path, size)) = local {
+            let start = if resume {
+                self.resume_start(id, n, size)
+            } else {
+                None
+            };
+            if self.uses_builtin_player() {
+                self.open_in_builtin(id, path, start, cx);
+            } else {
+                self.open_in_mpv(
+                    path,
+                    start,
+                    format!("{} \u{b7} Ep {n}", self.display_title(id)),
+                    cx,
+                );
             }
-            None => self.flash(format!("Episode {n} not found"), true),
+            cx.notify();
+            return;
+        }
+
+        if cfg!(feature = "stream-playback")
+            && let Some(dl) = self.services.torrents.downloading_episode(id, n)
+        {
+            let start = if resume {
+                self.resume_start(id, n, dl.file_size)
+            } else {
+                None
+            };
+            self.play_downloading_episode(id, n, dl, start, cx);
+            cx.notify();
+            return;
+        }
+
+        if self.index_or_scan(cx).is_some() {
+            self.flash(format!("Episode {n} not found"), true);
         }
         cx.notify();
     }
 
     /// Open the file `path` (`name`, for the message) in the mpv that is running, else in a new
     /// one (#431): Seiton follows a single mpv.
-    fn open_in_mpv(
+    pub(crate) fn open_in_mpv(
         &mut self,
         path: PathBuf,
         start: Option<f64>,

@@ -347,11 +347,32 @@ impl Render for PlayerPage {
             tracks,
             chapters,
             handle,
+            stream_segments,
+            buffering_info,
         ) = {
             let s = self.state.read(cx);
             let (pos, dur) = s.now.position.unwrap_or((0.0, 0.0));
+            let frame = s.builtin.surface.frame();
+            let segments = s
+                .builtin
+                .stream
+                .as_ref()
+                .map(|st| st.stats.segments.clone())
+                .unwrap_or_default();
+            let buffering = frame
+                .is_none()
+                .then(|| {
+                    s.builtin.stream.as_ref().map(|st| {
+                        (
+                            st.release_name.clone(),
+                            st.stats.speed_bps,
+                            st.stats.live_peers,
+                        )
+                    })
+                })
+                .flatten();
             (
-                s.builtin.surface.frame(),
+                frame,
                 s.builtin.surface.dims(),
                 s.now.paused,
                 pos,
@@ -361,9 +382,11 @@ impl Render for PlayerPage {
                 s.builtin.tracks.clone(),
                 s.builtin.chapters.clone(),
                 s.builtin.handle(),
+                segments,
+                buffering,
             )
         };
-        let show_controls = self.controls_visible(paused);
+        let show_controls = self.controls_visible(paused || buffering_info.is_some());
         let fullscreen = window.is_fullscreen();
 
         let last_size = self.last_render_size.clone();
@@ -382,13 +405,30 @@ impl Render for PlayerPage {
         let top_bar = show_controls.then(|| self.render_top_bar(&theme, fullscreen, window, cx));
         let bottom_bar = show_controls.then(|| {
             self.render_bottom_bar(
-                &theme, paused, position, duration, volume, muted, &chapters, fullscreen, cx,
+                &theme,
+                paused,
+                position,
+                duration,
+                volume,
+                muted,
+                &chapters,
+                &stream_segments,
+                fullscreen,
+                cx,
             )
+        });
+        let buffering_overlay = buffering_info.map(|(release, speed, peers)| {
+            self.render_buffering(&theme, release, speed, peers, cx)
         });
         let tracks_popover = self
             .tracks_open
             .then(|| self.render_tracks_menu(&theme, &tracks, cx));
         let watched_pill = self.render_watched_pill(&theme, cx);
+        let skip_button = (!self.tracks_open)
+            .then(|| {
+                self.render_skip_button(&theme, position, duration, &chapters, show_controls, cx)
+            })
+            .flatten();
 
         div()
             .id("player-stage")
@@ -470,8 +510,10 @@ impl Render for PlayerPage {
                         }
                     })),
             )
+            .children(buffering_overlay)
             .children(top_bar)
             .children(watched_pill)
+            .children(skip_button)
             .children(bottom_bar)
             .children(tracks_popover)
     }

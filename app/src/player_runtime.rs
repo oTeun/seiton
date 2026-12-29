@@ -7,6 +7,7 @@
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
+use std::time::{Duration, Instant};
 
 use gpui::{Context, EventEmitter};
 use seiton_core::AnimeId;
@@ -15,10 +16,13 @@ use seiton_player::{
     TrackKind, TrackPreference,
 };
 use seiton_store::settings::PlayerBackend;
+use seiton_torrent::builtin::{DownloadingFile, StreamHandle, StreamStats};
+use seiton_torrent::stream_play::{SlowReason, StreamHealth, StreamHealthTracker};
 use seiton_ui::video::VideoSurface;
 use serde::{Deserialize, Serialize};
 
 use crate::nav::Page;
+use crate::playing::StreamIdentity;
 use crate::state::{AppState, OrLog};
 
 /// KV key in SQLite storing per-anime subtitle and audio track preferences (#409).
@@ -69,12 +73,27 @@ pub struct AnimeTracks {
     pub audio: Option<SavedTrackPref>,
 }
 
+/// Active local HTTP Range stream serving a downloading episode (#398, #399, #401, #412).
+pub struct ActiveStream {
+    pub handle: StreamHandle,
+    pub anime_id: AnimeId,
+    pub episode: u32,
+    pub release_name: String,
+    pub stats: StreamStats,
+    pub health: StreamHealthTracker,
+    pub too_slow: Option<SlowReason>,
+    epoch: u64,
+}
+
 /// Runtime state of the built-in libmpv player stored on [`AppState`].
 pub struct BuiltinPlayer {
     /// Lazily spawned libmpv engine handle.
     handle: Option<EmbeddedHandle>,
     /// True while the built-in player owns active playback (external mpv events are ignored, #406).
     pub active: bool,
+    /// Active local HTTP Range stream when playing a downloading episode (#399, #412).
+    pub stream: Option<ActiveStream>,
+    stream_epoch: u64,
     /// Latest rendered video frame (BGRA -> GPUI RenderImage).
     pub surface: VideoSurface,
     pub tracks: Vec<Track>,
@@ -92,6 +111,8 @@ impl Default for BuiltinPlayer {
         Self {
             handle: None,
             active: false,
+            stream: None,
+            stream_epoch: 0,
             surface: VideoSurface::new(),
             tracks: Vec::new(),
             chapters: Vec::new(),
@@ -364,9 +385,151 @@ impl AppState {
         cx.notify();
     }
 
+    /// Open a downloading episode via the built-in torrent client's local HTTP Range stream
+    /// (#398, #399, #401, #412). Uses the built-in player when enabled, else external mpv.
+    pub(crate) fn play_downloading_episode(
+        &mut self,
+        id: AnimeId,
+        episode: u32,
+        dl: DownloadingFile,
+        start: Option<f64>,
+        cx: &mut Context<Self>,
+    ) {
+        self.stop_active_stream();
+        let torrents = self.services.torrents.clone();
+        let hash = dl.hash.clone();
+        let file_index = dl.file_index;
+        let open =
+            gpui_tokio::Tokio::spawn(
+                cx,
+                async move { torrents.open_stream(&hash, file_index).await },
+            );
+        cx.spawn(async move |this, cx| match open.await {
+            Ok(Ok(stream_handle)) => {
+                let _ = this.update(cx, |s, cx| {
+                    let url = stream_handle.url().to_string();
+                    let stats = stream_handle.stats();
+                    let duration_est = s
+                        .row(id)
+                        .and_then(|r| r.anime.duration)
+                        .map(|m| f64::from(m) * 60.0);
+                    s.builtin.stream_epoch += 1;
+                    let epoch = s.builtin.stream_epoch;
+                    s.builtin.stream = Some(ActiveStream {
+                        handle: stream_handle,
+                        anime_id: id,
+                        episode,
+                        release_name: dl.release_name.clone(),
+                        stats,
+                        health: StreamHealthTracker::new(dl.file_size, duration_est),
+                        too_slow: None,
+                        epoch,
+                    });
+                    s.now.stream_id = Some(StreamIdentity {
+                        url: url.clone(),
+                        anime_id: id,
+                        episode,
+                        file_size: dl.file_size,
+                    });
+                    s.poll_active_stream(epoch, cx);
+                    if s.uses_builtin_player() {
+                        s.open_in_builtin(id, PathBuf::from(&url), start, cx);
+                    } else {
+                        let label = format!("{} \u{b7} Ep {episode}", s.display_title(id));
+                        s.open_in_mpv(PathBuf::from(&url), start, label, cx);
+                    }
+                    cx.notify();
+                });
+            }
+            Ok(Err(e)) => {
+                let _ = this.update(cx, |s, cx| {
+                    s.flash(format!("Could not stream episode: {e}"), true);
+                    cx.notify();
+                });
+            }
+            Err(_) => {}
+        })
+        .detach();
+    }
+
+    /// Refresh stream progress, downloaded piece segments and slow-stream health once a second
+    /// while streaming (#401, #412). Stops automatically as soon as the stream ends or finishes.
+    fn poll_active_stream(&mut self, epoch: u64, cx: &mut Context<Self>) {
+        cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(Duration::from_secs(1)).await;
+                let keep_going = this.update(cx, |s, cx| {
+                    let has_frame = s.builtin.surface.frame().is_some();
+                    let paused = s.now.paused;
+                    let Some(st) = s.builtin.stream.as_mut() else {
+                        return false;
+                    };
+                    if st.epoch != epoch {
+                        return false;
+                    }
+                    st.stats = st.handle.stats();
+                    let buffering = !st.stats.finished && (!has_frame && !paused);
+                    st.too_slow = match st.health.update(
+                        Instant::now(),
+                        st.stats.speed_bps,
+                        st.stats.live_peers,
+                        st.stats.finished,
+                        buffering,
+                    ) {
+                        StreamHealth::Ok => None,
+                        StreamHealth::TooSlow(reason) => Some(reason),
+                    };
+                    let done = st.stats.finished;
+                    cx.notify();
+                    !done
+                });
+                if !matches!(keep_going, Ok(true)) {
+                    break;
+                }
+            }
+        })
+        .detach();
+    }
+
+    /// Stop the local HTTP stream server while leaving the torrent download running (#398, #412).
+    pub(crate) fn stop_active_stream(&mut self) {
+        if let Some(st) = self.builtin.stream.take() {
+            st.handle.stop();
+        }
+        self.now.stream_id = None;
+    }
+
+    /// #401: "Notify me when ready" — stop streaming, leave the download running in the background.
+    pub fn stream_notify_when_ready(&mut self, cx: &mut Context<Self>) {
+        self.stop_builtin_player(cx);
+        self.flash("Notifying when ready", false);
+        cx.notify();
+    }
+
+    /// #401, #412: "Try another release" / "Change" — stop streaming and open the release picker.
+    pub fn stream_try_another_release(&mut self, cx: &mut Context<Self>) {
+        let target = self
+            .builtin
+            .stream
+            .as_ref()
+            .map(|st| (st.anime_id, st.episode))
+            .or_else(|| self.now.recognized.as_ref().map(|r| (r.anime_id, r.number)));
+        self.stop_builtin_player(cx);
+        if let Some((id, episode)) = target {
+            self.navigate(Page::Anime(id), cx);
+            cx.emit(crate::episode_downloads::ReleaseNotFound {
+                id,
+                episode,
+                last: None,
+            });
+        }
+        cx.notify();
+    }
+
     /// Stop watching in the built-in player (`Q` or `Esc`, #408): save position, stop libmpv,
-    /// release the video frame and return to the previous page.
+    /// release the video frame, close any stream (leaving download running) and return.
     pub fn stop_builtin_player(&mut self, cx: &mut Context<Self>) {
+        self.stop_active_stream();
         if self.builtin.active {
             self.save_position(true);
             self.now.stopping = true;

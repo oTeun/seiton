@@ -99,6 +99,21 @@ pub fn active_skip(chapters: &[Chapter], pos: f64, duration: f64) -> Option<Skip
     Some(SkipSegment { kind, start, end })
 }
 
+/// How far a skip goes in a file without chapters: an opening is almost always 90 s, and this
+/// ends just before the episode goes on.
+pub const SKIP_AHEAD_SECS: f64 = 85.0;
+/// Openings start before this.
+const OPENING_BEFORE_SECS: f64 = 5.0 * 60.0;
+/// Shorter episodes have no opening of 90 s.
+const FULL_EPISODE_SECS: f64 = 15.0 * 60.0;
+
+/// Where a skip of [`SKIP_AHEAD_SECS`] goes, early in an episode without any chapters: nothing
+/// tells where its opening is.
+pub fn skip_ahead(chapters: &[Chapter], pos: f64, duration: f64) -> Option<f64> {
+    let early = (0.0..OPENING_BEFORE_SECS).contains(&pos);
+    (chapters.is_empty() && early && duration >= FULL_EPISODE_SECS).then_some(pos + SKIP_AHEAD_SECS)
+}
+
 /// Start timestamp (seconds) of a real Ending chapter, if the file has one (#414).
 ///
 /// Unlike [`next_episode_prompt_at`], returns `None` for files without a usable ending chapter so
@@ -216,5 +231,17 @@ mod tests {
         assert_eq!(active_skip(&[], 10.0, 1440.0), None);
         let plain = vec![ch("Chapter 1", 0.0), ch("Chapter 2", 600.0)];
         assert_eq!(active_skip(&plain, 100.0, 1440.0), None);
+        // Chapters without an opening: there is none.
+        assert_eq!(skip_ahead(&plain, 100.0, 1440.0), None);
+    }
+
+    #[test]
+    fn without_chapters_it_skips_the_length_of_an_opening() {
+        assert_eq!(skip_ahead(&[], 100.0, 1440.0), Some(185.0));
+        assert_eq!(skip_ahead(&[], 299.0, 1440.0), Some(384.0));
+        assert_eq!(skip_ahead(&[], 300.0, 1440.0), None);
+        // A short, and a length that is not known yet.
+        assert_eq!(skip_ahead(&[], 100.0, 300.0), None);
+        assert_eq!(skip_ahead(&[], 0.0, f64::NAN), None);
     }
 }

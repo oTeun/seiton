@@ -1109,6 +1109,20 @@ async fn a_full_disk_is_named() {
     c.close().await;
 }
 
+/// Before the drive is full: then nothing else can save its files.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_download_leaves_room_on_the_disk() {
+    let rig = Rig::new().await;
+    let torrent = rig.single(300_000).await;
+    let c = rig.client(seed_forever());
+    c.b.set_free_space(|_| Some(KEEP_FREE - 1));
+    c.b.add(file(&torrent, &rig.anime())).await.unwrap();
+    let t = c.until("stopped", |t| t.error.is_some()).await;
+    assert_eq!(t.error.as_deref(), Some("The disk is full."));
+    assert_eq!(t.progress, 0.0);
+    c.close().await;
+}
+
 /// Without a queue row: it can be cleared, or a download from Find torrents has no episode there.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn seeding_stops_once_the_last_wanted_episode_is_watched() {
@@ -1661,7 +1675,8 @@ async fn a_magnet_is_known_by_the_hash_of_the_engine() {
     }
 }
 
-/// #415: half of an episode that may be watched next. Nothing sees it before it is asked for.
+/// #415: half of an episode that may be watched next. The list says what it is; nothing takes it
+/// for a download before it is asked for.
 mod preload {
     use super::*;
     use crate::search::{ProviderTorrent, TorrentPreview};
@@ -1721,7 +1736,14 @@ mod preload {
         // It does not go on by itself, also not when the player lets it.
         c.b.pause_preload(SHOW, 1, false);
         assert!(c.b.preloaded(SHOW, 1).unwrap().paused);
-        assert_eq!(c.b.list().await.unwrap(), []);
+        let [shown] = &c.b.list().await.unwrap()[..] else {
+            panic!("it is in the list");
+        };
+        let of = PreloadOf {
+            media_id: SHOW,
+            episode: 1,
+        };
+        assert_eq!(shown.preload, Some(of));
         assert!(!c.b.exists(hash.clone()).await.unwrap());
         assert!(c.b.find_downloading_file(SHOW, 1, |_| None).is_none());
         assert_eq!(c.b.unfinished_files().len(), 1, "the library skips it");

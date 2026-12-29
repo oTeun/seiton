@@ -7,7 +7,7 @@
 
 use crate::clients::{ClientError, ClientResult};
 use librqbit::api::{Api, TorrentIdOrHash};
-use librqbit::{ManagedTorrent, Session};
+use librqbit::{ManagedTorrent, ManagedTorrentState, Session};
 use std::collections::hash_map::RandomState;
 use std::hash::BuildHasher;
 use std::io::SeekFrom;
@@ -81,10 +81,14 @@ impl StreamHandle {
         file_id: usize,
         file_name: String,
     ) -> ClientResult<Self> {
-        torrent
-            .wait_until_initialized()
-            .await
-            .map_err(|e| ClientError::Other(format!("Torrent not ready to stream: {e}")))?;
+        torrent.wait_until_initialized().await.map_err(|e| {
+            // The engine's own error keeps its type; the one returned here is already text.
+            let shown = torrent.with_state(|s| match s {
+                ManagedTorrentState::Error(e) => super::driver::cause(e),
+                _ => super::driver::cause(&e),
+            });
+            ClientError::Other(shown)
+        })?;
         let total_len = torrent
             .with_metadata(|m| m.file_infos.get(file_id).map(|f| f.len))
             .map_err(|e| ClientError::Other(format!("Torrent metadata unavailable: {e}")))?

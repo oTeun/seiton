@@ -7,9 +7,9 @@ use std::sync::Arc;
 
 use gpui::{
     AnyElement, App, Bounds, BoxShadow, Corners, Div, Element, ElementId, GlobalElementId, Hsla,
-    ImageSource, InspectorElementId, IntoElement, LayoutId, ObjectFit, ParentElement as _, Pixels,
-    RenderImage, SharedString, Styled as _, StyledImage as _, Window, div, img, linear_color_stop,
-    linear_gradient, point, prelude::FluentBuilder as _, px, size,
+    ImageSource, InspectorElementId, IntoElement, LayoutId, ObjectFit, ParentElement as _,
+    PathBuilder, Pixels, RenderImage, SharedString, Styled as _, StyledImage as _, Window, canvas,
+    div, img, linear_color_stop, linear_gradient, point, prelude::FluentBuilder as _, px, size,
 };
 
 use crate::hover::blend;
@@ -32,6 +32,8 @@ const RING: f32 = 46.0;
 const MISSING: f32 = 0.45;
 /// How much the art grows on hover.
 const ZOOM: f32 = 0.07;
+/// Width of the ring that shows how much is there.
+const LOADING_RING: f32 = 3.0;
 /// Height of the watched / resume bar along the art's foot.
 const BAR_H: f32 = 3.0;
 
@@ -87,6 +89,46 @@ impl EpisodeAction {
     pub fn dims(self) -> bool {
         self.at_rest() || matches!(self, EpisodeAction::Pause | EpisodeAction::Wait)
     }
+}
+
+/// How much of an episode is there that plays while the rest comes in: the ring around its button.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Loading {
+    /// 0..1.
+    pub share: f32,
+    pub paused: bool,
+}
+
+/// The share `done` of a circle of `size` px, clockwise from the top.
+fn progress_ring(done: f32, size: f32, color: Hsla) -> impl IntoElement {
+    canvas(
+        |_, _, _| {},
+        move |at, _, window, _| {
+            let r = (size - LOADING_RING) / 2.0;
+            let c = at.center();
+            let on = |turn: f32| {
+                let (sin, cos) = (turn * std::f32::consts::TAU).sin_cos();
+                point(c.x + px(r * sin), c.y - px(r * cos))
+            };
+            let done = done.clamp(0.0, 1.0);
+            if done <= 0.0 {
+                return;
+            }
+            let mut path = PathBuilder::stroke(px(LOADING_RING));
+            path.move_to(on(0.0));
+            // In quarters at most: an arc to where it starts is none at all.
+            let steps = (done * 4.0).ceil();
+            for i in 1..=steps as u32 {
+                let to = on(done * i as f32 / steps);
+                path.arc_to(point(px(r), px(r)), px(0.0), false, true, to);
+            }
+            if let Ok(path) = path.build() {
+                window.paint_path(path, color);
+            }
+        },
+    )
+    .absolute()
+    .inset_0()
 }
 
 /// The round button in the middle of a picture, `size` px. `fill`: how far the pointer is on it,
@@ -195,8 +237,10 @@ pub struct EpisodeCardModel {
     pub action: EpisodeAction,
     /// No ring over the art: there is nothing to press. The art dims as `action` says.
     pub ringless: bool,
+    /// It plays while it downloads: how far that is, in the ring.
+    pub loading: Option<Loading>,
     /// Bar along the art's foot: 1.0 when watched, the resume share otherwise (#146), or how
-    /// far the download is.
+    /// far a download that cannot play yet is.
     pub progress: Option<f32>,
     /// Card width in px (a grid column).
     pub width: f32,
@@ -213,17 +257,21 @@ pub struct EpisodeCardSlots {
     pub overlay: Option<AnyElement>,
     /// A button in the art's top right corner, shown while the card is hovered.
     pub corner: Option<AnyElement>,
+    /// The corner shows without hovering.
+    pub corner_rests: bool,
 }
 
 /// Whether the ring shows without hovering.
 pub fn ring_at_rest(m: &EpisodeCardModel) -> bool {
-    m.action.at_rest() || m.not_downloaded || m.up_next
+    m.action.at_rest() || m.not_downloaded || m.up_next || m.loading.is_some()
 }
 
 /// Black over the art at rest: 50% for episodes without a file to watch, 18% for the next
-/// episode, none otherwise.
+/// episode, none otherwise. One that comes in is on its way from the first to the second.
 pub fn rest_dim(m: &EpisodeCardModel) -> f32 {
-    if m.action.dims() || m.not_downloaded {
+    if let Some(l) = m.loading {
+        if l.paused { 0.5 } else { 0.3 }
+    } else if m.action.dims() || m.not_downloaded {
         0.5
     } else if m.up_next {
         0.18
@@ -291,6 +339,14 @@ pub fn episode_card(theme: &Theme, m: &EpisodeCardModel, slots: EpisodeCardSlots
             action_ring(theme, id, m.action, RING, t)
         })
         .flatten();
+    let ring = ring.map(|ring| match m.loading {
+        Some(l) => ring
+            .relative()
+            .border_color(grey(255).opacity(0.0))
+            .child(progress_ring(1.0, RING, grey(255).opacity(0.3)))
+            .child(progress_ring(l.share, RING, theme.accent)),
+        None => ring,
+    });
     let ring = layer()
         .flex()
         .items_center()
@@ -312,7 +368,7 @@ pub fn episode_card(theme: &Theme, m: &EpisodeCardModel, slots: EpisodeCardSlots
             .absolute()
             .top(px(7.0))
             .right(px(7.0))
-            .opacity(t)
+            .opacity(if slots.corner_rests { 1.0 } else { t })
             .child(el)
     });
 
@@ -698,6 +754,7 @@ mod tests {
             not_downloaded: false,
             action,
             ringless: false,
+            loading: None,
             progress: None,
             width: 200.0,
             hover: 0.0,
@@ -723,6 +780,14 @@ mod tests {
         let c = card(EpisodeAction::NotAired);
         assert!(ring_at_rest(&c));
         assert_eq!(rest_dim(&c), 0.5);
+        // It plays while it comes in: the ring tells how far it is.
+        let mut c = card(EpisodeAction::Play);
+        c.not_downloaded = true;
+        for (paused, dim) in [(false, 0.3), (true, 0.5)] {
+            c.loading = Some(Loading { share: 0.4, paused });
+            assert!(ring_at_rest(&c));
+            assert_eq!(rest_dim(&c), dim);
+        }
         // While it downloads the bar tells enough; what waits for the user shows its button.
         for (action, rests) in [
             (EpisodeAction::Pause, false),

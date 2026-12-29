@@ -447,6 +447,12 @@ impl TorrentService {
         self.follow_proxy();
     }
 
+    /// How the built-in client tells the room left on a drive. Before [`Self::set_proxy`].
+    #[cfg(feature = "builtin-client")]
+    pub fn set_free_space(&self, free_space: crate::builtin::FreeSpace) {
+        self.inner.builtin.set_free_space(free_space);
+    }
+
     /// The built-in client's proxy, after a change of anything it depends on.
     #[cfg(feature = "builtin-client")]
     fn follow_proxy(&self) {

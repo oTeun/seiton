@@ -914,8 +914,11 @@ impl Shell {
         .on_action(
             cx.listener(|this, _: &ClearSearch, window, cx| this.on_clear_search(window, cx)),
         )
+        .on_action(cx.listener(|this, _: &PlayerToggleFullscreen, _, cx| {
+            this.open_player_fullscreen(cx);
+        }))
         .on_action(cx.listener(|this, _: &PlayerStop, _, cx| {
-            if this.state.read(cx).builtin.active {
+            if this.state.read(cx).builtin.is_on() {
                 this.state.update(cx, |s, cx| s.stop_builtin_player(cx));
             }
         }))
@@ -981,11 +984,7 @@ impl Shell {
         // The player (#408, #413): out of full screen, then out of the page to the bar below it.
         let (page, theater, builtin_active) = {
             let s = self.state.read(cx);
-            (
-                s.page(),
-                s.builtin.theater,
-                s.builtin.active || s.builtin.pending_stream.is_some(),
-            )
+            (s.page(), s.builtin.theater, s.builtin.is_on())
         };
         if page == Page::NowPlaying && builtin_active {
             if theater {
@@ -1004,6 +1003,51 @@ impl Shell {
             return;
         }
         self.clear_search_box(window, cx);
+    }
+
+    /// Space pauses the built-in player while it is in the bar, and otherwise selects the focused
+    /// anime. It keeps doing that once something is selected.
+    fn space(&mut self, cx: &mut Context<Self>) {
+        let playing = self.state.read(cx).builtin.active;
+        if playing && self.picked_ids(cx).is_empty() {
+            self.state.read(cx).builtin_toggle_pause();
+        } else {
+            self.toggle_focus(cx);
+        }
+    }
+
+    /// A click leaves the focus on what was clicked, which would take Space from the player in the
+    /// bar: give it back. With the keyboard, Space keeps pressing the focused control.
+    fn free_space_key(&self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.state.read(cx).builtin.active {
+            return;
+        }
+        let (shell, state) = (self.focus.clone(), self.state.clone());
+        // After the click, which may have opened another page.
+        window.defer(cx, move |window, cx| {
+            if state.read(cx).page() == Page::NowPlaying {
+                return;
+            }
+            use seiton_ui::focus::{CONTROL, DIALOG, MENU, in_scope};
+            let inside = |scope| in_scope(scope, window);
+            if inside(CONTROL)
+                && ![MENU, DIALOG, crate::actions::INPUT_CONTEXT]
+                    .into_iter()
+                    .any(inside)
+            {
+                window.focus(&shell, cx);
+            }
+        });
+    }
+
+    /// From the bar at the bottom to the whole screen.
+    pub(crate) fn open_player_fullscreen(&mut self, cx: &mut Context<Self>) {
+        if self.state.read(cx).builtin.is_on() {
+            self.state.update(cx, |s, cx| {
+                s.set_player_fullscreen(true, cx);
+                s.navigate(Page::NowPlaying, cx);
+            });
+        }
     }
 
     /// Actions on the focused or selected entries.
@@ -1057,7 +1101,7 @@ impl Shell {
             .on_action(
                 cx.listener(|this, _: &ExtendRight, _, cx| this.step_focus(Step::Right, true, cx)),
             )
-            .on_action(cx.listener(|this, _: &ToggleSelected, _, cx| this.toggle_focus(cx)))
+            .on_action(cx.listener(|this, _: &ToggleSelected, _, cx| this.space(cx)))
             .on_action(
                 cx.listener(|this, _: &OpenItemMenu, window, cx| this.focus_menu(window, cx)),
             )
@@ -1107,9 +1151,7 @@ impl Render for Shell {
         let reduced = cx.reduce_motion();
         let theater_want = {
             let s = self.state.read(cx);
-            page == Page::NowPlaying
-                && (s.builtin.active || s.builtin.pending_stream.is_some())
-                && s.builtin.theater
+            page == Page::NowPlaying && s.builtin.is_on() && s.builtin.theater
         };
         self.window_follows_player(theater_want, window, cx);
         if page != Page::NowPlaying {
@@ -1141,7 +1183,7 @@ impl Render for Shell {
         let theater_layer_active = page == Page::NowPlaying
             && {
                 let s = self.state.read(cx);
-                s.builtin.active || s.builtin.pending_stream.is_some()
+                s.builtin.is_on()
             }
             && theater_t > 0.001;
         self.now_playing.update(cx, |p, cx| {
@@ -1223,6 +1265,9 @@ impl Render for Shell {
             .id("shell-root")
             .key_context(SHELL_CONTEXT)
             .track_focus(&self.focus)
+            .capture_any_mouse_up(
+                cx.listener(|this, _, window, cx| this.free_space_key(window, cx)),
+            )
             .relative()
             .size_full()
             .flex()

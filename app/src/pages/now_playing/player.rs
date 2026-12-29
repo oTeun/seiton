@@ -4,16 +4,16 @@
 use std::time::{Duration, Instant};
 
 use gpui::{
-    AnyElement, Context, Div, ElementId, FontWeight, Hsla, InteractiveElement as _, IntoElement,
-    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ObjectFit, ParentElement as _,
-    Pixels, Point, SharedString, StatefulInteractiveElement as _, Styled as _, StyledImage as _,
-    Window, div, img, prelude::FluentBuilder as _, px, relative,
+    AnyElement, BoxShadow, Context, Div, ElementId, FontWeight, Hsla, InteractiveElement as _,
+    IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ObjectFit,
+    ParentElement as _, Pixels, Point, SharedString, StatefulInteractiveElement as _, Styled as _,
+    StyledImage as _, Window, div, img, point, prelude::FluentBuilder as _, px, relative,
 };
 use seiton_core::{AnimeId, ListStatus};
-use seiton_player::{Chapter, SkipKind};
-use seiton_ui::button::{btn_ghost, icon_button_sized};
+use seiton_player::Chapter;
+use seiton_ui::button::{btn_ghost, icon_button, icon_button_sized};
 use seiton_ui::dialog::text_tooltip;
-use seiton_ui::episode::{ART_ASPECT, EpisodeAction};
+use seiton_ui::episode::EpisodeAction;
 use seiton_ui::focus;
 use seiton_ui::frost::frosted;
 use seiton_ui::hover::wash_layer;
@@ -21,7 +21,7 @@ use seiton_ui::icons::{Icon, icon};
 use seiton_ui::loader::spinner;
 use seiton_ui::menu::{float, menu_list, popover_card, score_trigger, select_row};
 use seiton_ui::score::{score_field, score_text};
-use seiton_ui::theme::{Theme, ink, layout, wash, wash_level};
+use seiton_ui::theme::{Theme, grey, ink, layout, wash, wash_level};
 use seiton_ui::typography::{tabular, ui_size};
 use seiton_ui::video::video_view;
 
@@ -30,7 +30,9 @@ use super::{
     COLUMN_W, Episode, MediaKey, NowPlayingEvent, NowPlayingPage, Playing, SequelCard, Show,
 };
 use crate::episode_downloads::{EpisodeClick, EpisodeDownload, EpisodeOffer};
+use crate::nowbar::{bar, thumb, thumb_radius};
 use crate::pages::slider::{drag_tracker, fraction};
+use crate::player_runtime::PendingStep;
 
 /// Height of the bar's row, all of which seeks.
 pub(super) const BAR_ROW: f32 = 28.0;
@@ -58,7 +60,6 @@ const VOL_KNOB: f32 = 10.0;
 const ROUND: f32 = 56.0;
 const ROUND_ICON: f32 = 26.0;
 /// Width of the picture of the episode that plays, at the left of the buttons.
-const MINI_W: f32 = 76.0;
 /// Score dropdown width (wide enough for "No score" and chevron, matching `AnimePage`).
 const SCORE_W: f32 = 118.0;
 /// Vertical offset for floating seek-preview pill above the bar.
@@ -84,11 +85,11 @@ fn preview_pill_width(label: &str) -> f32 {
 }
 
 /// Left offset of the floating time/chapter pill above the seek knob, clamped inside the bar.
-fn drag_pill_left(ratio: f32, bar_w: f32, knob: f32, pill_w: f32) -> f32 {
+fn drag_pill_left(ratio: f32, bar_w: f32, pill_w: f32) -> f32 {
     if bar_w <= 0.0 {
         return 0.0;
     }
-    let center = (knob / 2.0) + ratio.clamp(0.0, 1.0) * (bar_w - knob).max(0.0);
+    let center = ratio.clamp(0.0, 1.0) * bar_w;
     (center - pill_w / 2.0).clamp(0.0, (bar_w - pill_w).max(0.0))
 }
 
@@ -160,7 +161,7 @@ pub(super) fn clock(secs: f64) -> String {
 /// it can.
 fn round(offer: &EpisodeOffer) -> (Icon, &'static str, bool) {
     let can = offer.click != EpisodeClick::Nothing;
-    if offer.download.as_ref().is_some_and(EpisodeDownload::stops) {
+    if offer.loading.is_none() && offer.download.as_ref().is_some_and(EpisodeDownload::stops) {
         return (Icon::StopFilled, "Cancel download", true);
     }
     match offer.action {
@@ -282,9 +283,10 @@ impl NowPlayingPage {
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         let waiting = p.buffering && {
-            let s = self.state.read(cx);
-            s.builtin.surface.frame().is_none()
-                && (s.builtin.stream.is_some() || s.builtin.pending_stream.is_some())
+            let b = &self.state.read(cx).builtin;
+            // Before a release is found there is none to change; the round button picks one.
+            let pending = b.pending_stream.map(|p| p.step == PendingStep::Connecting);
+            b.surface.frame().is_none() && pending.unwrap_or(b.stream.is_some())
         };
         if !waiting {
             return None;
@@ -300,8 +302,8 @@ impl NowPlayingPage {
         )
     }
 
-    /// Floating row directly above the seek bar: "Too slow to play" (#401) on the left and
-    /// "Skip opening / Skip ending" (#416) on the right, using `word_button` styling.
+    /// Directly above the bar: "Too slow to play" (#401) at the left, and in full screen the word
+    /// that skips the opening or the ending (#416) at the right.
     fn np_above_bar(
         &self,
         theme: &Theme,
@@ -311,23 +313,23 @@ impl NowPlayingPage {
         if self.tracks_open || self.score_open {
             return None;
         }
-        let (too_slow, skip_seg) = {
-            let s = self.state.read(cx);
-            let slow = (p.live || p.buffering)
-                && s.builtin.active
-                && s.builtin
-                    .stream
-                    .as_ref()
-                    .is_some_and(|st| st.too_slow.is_some());
-            let skip = (s.builtin.active && p.live)
-                .then(|| {
-                    let (at, of) = p.position?;
-                    seiton_player::active_skip(&s.builtin.chapters, at, of)
-                })
-                .flatten();
-            (slow, skip)
-        };
-        if !too_slow && skip_seg.is_none() {
+        let b = &self.state.read(cx).builtin;
+        let full = b.theater;
+        let too_slow = (p.live || p.buffering)
+            && b.active
+            && b.stream.as_ref().is_some_and(|st| st.too_slow.is_some());
+        let skip = (b.active && p.live && full)
+            .then(|| {
+                let (at, of) = p.position?;
+                let at = self.shown_position(p, at);
+                if let Some(seg) = seiton_player::active_skip(&b.chapters, at, of) {
+                    return Some((seg.kind.button_label().to_string(), seg.end));
+                }
+                let to = seiton_player::skip_ahead(&b.chapters, at, of)?;
+                Some((format!("Skip {} s", seiton_player::SKIP_AHEAD_SECS), to))
+            })
+            .flatten();
+        if !too_slow && skip.is_none() {
             return None;
         }
         let slow_pill = too_slow.then(|| {
@@ -356,27 +358,11 @@ impl NowPlayingPage {
                 );
             frosted(layout::CONTROL_RADIUS, card)
         });
-        let skip_pill = skip_seg.map(|seg| {
-            let label = match seg.kind {
-                SkipKind::Opening => "Skip opening",
-                SkipKind::Ending => "Skip ending",
-            };
-            let target = seg.end;
-            let btn = word_button(theme, Icon::SkipNext, theme.border_strong, theme.text)
-                .id("np-skip-segment")
-                .bg(theme.float_bg())
-                .text_color(theme.text)
-                .child(label)
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.state.read(cx).seek_to(target);
-                    this.bump_activity(cx);
-                    cx.notify();
-                }));
-            frosted(layout::CONTROL_RADIUS, btn)
-        });
-        // Docked, they sit in the lower corners of the card instead of across its edge.
-        let docked = !self.state.read(cx).builtin.theater;
-        let (inset, bottom) = if docked {
+        let skip = skip.map(|(label, to)| self.np_skip(theme, label, to, cx));
+        // Docked, it sits in the lower corner of the card instead of across its edge.
+        let (inset, bottom) = if full {
+            (0.0, px(ABOVE_BAR_BOTTOM))
+        } else {
             let row =
                 (f32::from(self.page.get().size.width) - 2.0 * layout::SPACE_XL).min(COLUMN_W);
             let card = f32::from(self.center_card_bounds.get().size.width);
@@ -384,8 +370,6 @@ impl NowPlayingPage {
                 ((row - card) / 2.0 + layout::SPACE_MD).max(0.0),
                 self.card_above + px(layout::SPACE_MD),
             )
-        } else {
-            (0.0, px(ABOVE_BAR_BOTTOM))
         };
         Some(
             div()
@@ -399,9 +383,59 @@ impl NowPlayingPage {
                 .justify_between()
                 .gap(px(layout::SPACE_MD))
                 .child(div().flex().flex_row().children(slow_pill))
-                .child(div().flex().flex_row().children(skip_pill))
+                .child(div().flex().flex_row().children(skip))
                 .into_any_element(),
         )
+    }
+
+    /// The word that skips to `to`. It has no box; a soft shadow keeps it readable on any picture.
+    fn np_skip(&self, theme: &Theme, label: String, to: f64, cx: &mut Context<Self>) -> AnyElement {
+        let shade = div()
+            .absolute()
+            .inset_0()
+            .m(px(layout::SPACE_SM))
+            .rounded_full()
+            .shadow(vec![BoxShadow {
+                color: grey(0).opacity(0.6),
+                offset: point(px(0.0), px(0.0)),
+                blur_radius: px(layout::SPACE_LG),
+                spread_radius: px(layout::SPACE_XS),
+                inset: false,
+            }]);
+        focus::control(div(), theme)
+            .id("np-skip-segment")
+            .relative()
+            .h(px(UTIL))
+            .pl(px(layout::SPACE_MD))
+            .cursor_pointer()
+            .text_size(ui_size(layout::TEXT_TITLE))
+            .font_weight(FontWeight::MEDIUM)
+            .whitespace_nowrap()
+            .opacity(0.85)
+            .hover(|s| s.opacity(1.0))
+            .child(shade)
+            .child(
+                div()
+                    .relative()
+                    .h_full()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(layout::SPACE_XS_SM))
+                    .text_color(theme.text)
+                    .child(label)
+                    .child(icon(Icon::SkipNext).size(px(18.0)).text_color(theme.text)),
+            )
+            .on_click(cx.listener(move |this, _, _, cx| {
+                let (media, from) = {
+                    let now = &this.state.read(cx).now;
+                    (now.media.clone(), now.position.map_or(0.0, |(at, _)| at))
+                };
+                this.commit_seek(media, from, to, cx);
+                this.bump_activity(cx);
+                cx.notify();
+            }))
+            .into_any_element()
     }
 
     /// Where the bar stands: under the pointer, or where mpv was sent, before mpv says so.
@@ -452,24 +486,9 @@ impl NowPlayingPage {
                 .h(px(TRACK))
                 .bg(theme.accent)
         });
-        let knob = div()
-            .absolute()
-            .inset_0()
-            .right(px(SEEK_KNOB))
-            .flex()
-            .items_center()
-            .child(
-                div()
-                    .relative()
-                    .left(relative(ratio))
-                    .size(px(SEEK_KNOB))
-                    .flex_none()
-                    .rounded_full()
-                    .bg(theme.solid)
-                    .shadow_sm()
-                    .opacity(if dragging { 1.0 } else { 0.0 })
-                    .group_hover("np-seek", |s| s.opacity(1.0)),
-            );
+        let knob = knob(theme, ratio, SEEK_KNOB, BAR_ROW)
+            .opacity(if dragging { 1.0 } else { 0.0 })
+            .group_hover("np-seek", |s| s.opacity(1.0));
         let preview = if dragging {
             Some((ratio, at))
         } else {
@@ -488,7 +507,7 @@ impl NowPlayingPage {
             div()
                 .absolute()
                 .top(px(PILL_TOP))
-                .left(px(drag_pill_left(pill_ratio, bar_w, SEEK_KNOB, pill_w)))
+                .left(px(drag_pill_left(pill_ratio, bar_w, pill_w)))
                 .px(px(layout::SPACE_XS_SM))
                 .py(px(layout::SPACE_2XS))
                 .rounded(px(layout::CONTROL_RADIUS))
@@ -543,7 +562,7 @@ impl NowPlayingPage {
                 if of <= 0.0 {
                     return;
                 }
-                let r = fraction(ev.position.x, bounds, SEEK_KNOB / 2.0);
+                let r = fraction(ev.position.x, bounds, 0.0);
                 this.seek_hover = Some(SeekHover {
                     ratio: r,
                     secs: f64::from(r) * of,
@@ -603,7 +622,7 @@ impl NowPlayingPage {
             self.seek_drag = None;
             return;
         };
-        let ratio = fraction(at.x, bounds, SEEK_KNOB / 2.0);
+        let ratio = fraction(at.x, bounds, 0.0);
         drag.secs = f64::from(ratio) * drag.duration;
         cx.notify();
     }
@@ -687,24 +706,7 @@ impl NowPlayingPage {
                             .bg(theme.solid),
                     ),
             )
-            .child(
-                div()
-                    .absolute()
-                    .inset_0()
-                    .right(px(VOL_KNOB))
-                    .flex()
-                    .items_center()
-                    .child(
-                        div()
-                            .relative()
-                            .left(relative(ratio))
-                            .size(px(VOL_KNOB))
-                            .flex_none()
-                            .rounded_full()
-                            .bg(theme.solid)
-                            .shadow_sm(),
-                    ),
-            )
+            .child(knob(theme, ratio, VOL_KNOB, UTIL))
             .child(drag_tracker(
                 self.vol_slot.clone(),
                 dragging,
@@ -738,7 +740,7 @@ impl NowPlayingPage {
 
     fn vol_moved(&mut self, at: Point<Pixels>, done: bool, _: &mut Window, cx: &mut Context<Self>) {
         if let Some(bounds) = self.vol_slot.get() {
-            let ratio = fraction(at.x, bounds, VOL_KNOB / 2.0);
+            let ratio = fraction(at.x, bounds, 0.0);
             let vol = f64::from(ratio) * 100.0;
             self.state
                 .update(cx, |s, cx| s.builtin_set_volume(vol, done, cx));
@@ -752,8 +754,7 @@ impl NowPlayingPage {
     // ---- the buttons -----------------------------------------------------------------------
 
     /// The player in the middle, the volume at the left, subtitles and full screen at the right.
-    /// `left` takes the place of the volume: the file to recognize, or the episode that plays
-    /// while the carousel is at another one. Equal sides keep the round button under the middle
+    /// `left` takes the place of the volume: the file to recognize. Equal sides keep the round button under the middle
     /// of the carousel.
     pub(super) fn np_controls(
         &self,
@@ -772,10 +773,10 @@ impl NowPlayingPage {
             (b.active, b.theater, b.volume, b.muted, b.tracks.clone())
         };
         let here = p.live || p.buffering;
-        let volume = (active && here).then(|| self.np_volume(theme, volume, muted, cx));
+        let builtin = self.state.read(cx).builtin.is_on();
+        let volume = (builtin && here).then(|| self.np_volume(theme, volume, muted, cx));
         let tracks = (active && here)
             .then(|| self.np_tracks_button(theme, menu_theme, UTIL, UTIL_ICON, &tracks, cx));
-        let builtin = active || self.state.read(cx).builtin.pending_stream.is_some();
         let view = (builtin && here).then(|| {
             let (glyph, tip) = if full {
                 (Icon::FullscreenExit, "Exit full screen (F)")
@@ -873,7 +874,8 @@ impl NowPlayingPage {
             .child(close)
     }
 
-    /// The episode that plays while the carousel is at another one: a click goes back to it.
+    /// The episode that plays while the carousel is at another one, in the bar that shows it on
+    /// the other pages: a click goes back to it.
     pub(super) fn np_mini(
         &self,
         theme: &Theme,
@@ -891,7 +893,7 @@ impl NowPlayingPage {
         let picture = match frame {
             // Too small to draw the video for.
             Some((frame, dims)) => {
-                video_view(Some(frame), dims, layout::CONTROL_RADIUS, |_, _| {}).into_any_element()
+                video_view(Some(frame), dims, thumb_radius(), |_, _| {}).into_any_element()
             }
             None => {
                 let e = self.episode(show, p, n, cx);
@@ -902,7 +904,7 @@ impl NowPlayingPage {
                         img(art)
                             .size_full()
                             .object_fit(ObjectFit::Cover)
-                            .rounded(px(layout::CONTROL_RADIUS))
+                            .rounded(px(thumb_radius()))
                     }))
                     .into_any_element()
             }
@@ -921,7 +923,7 @@ impl NowPlayingPage {
         };
         let paused = p.paused;
         let pause = p.live.then(|| {
-            icon_button_sized(theme, glyph, true, UTIL, UTIL_ICON)
+            icon_button(theme, glyph, true)
                 .id("np-mini-pause")
                 .tooltip(text_tooltip(tip))
                 .on_click(cx.listener(move |this, _, _, cx| {
@@ -929,53 +931,57 @@ impl NowPlayingPage {
                     this.state.read(cx).set_paused(!paused);
                 }))
         });
-        let back = focus::control(div(), theme)
-            .id("np-mini-back")
+        let full = self.state.read(cx).builtin.is_on().then(|| {
+            icon_button(theme, Icon::Fullscreen, true)
+                .id("np-mini-fullscreen")
+                .tooltip(text_tooltip("Full screen (F)"))
+                .on_click(cx.listener(|this, _, _, cx| {
+                    cx.stop_propagation();
+                    this.set_fullscreen(true, cx);
+                }))
+        });
+        let words = div()
+            .flex_1()
             .min_w_0()
             .flex()
-            .flex_row()
-            .items_center()
-            .gap(px(layout::SPACE_SM_MD))
-            .rounded(px(layout::CONTROL_RADIUS))
-            .cursor_pointer()
+            .flex_col()
+            .gap(px(layout::SPACE_2XS))
             .child(
                 div()
-                    .relative()
-                    .flex_none()
-                    .w(px(MINI_W))
-                    .h(px((MINI_W * ART_ASPECT).round()))
-                    .child(picture),
+                    .truncate()
+                    .font_weight(FontWeight::MEDIUM)
+                    .child(format!("Episode {n}")),
             )
             .child(
                 div()
-                    .min_w_0()
+                    .truncate()
+                    .text_size(ui_size(layout::TEXT_SMALL))
+                    .font_features(tabular())
+                    .text_color(theme.text_muted)
+                    .child(time),
+            );
+        let bar = bar(theme)
+            .id("np-mini-back")
+            .mt_0()
+            .cursor_pointer()
+            .child(thumb(theme, picture))
+            .child(words)
+            .child(
+                div()
+                    .flex_none()
                     .flex()
-                    .flex_col()
-                    .child(
-                        div()
-                            .truncate()
-                            .text_size(ui_size(layout::TEXT_BODY))
-                            .font_weight(FontWeight::MEDIUM)
-                            .child(format!("Episode {n}")),
-                    )
-                    .child(
-                        div()
-                            .truncate()
-                            .text_size(ui_size(layout::TEXT_SMALL))
-                            .font_features(tabular())
-                            .text_color(theme.text_muted)
-                            .child(time),
-                    ),
+                    .flex_row()
+                    .gap(px(layout::SPACE_XS))
+                    .children(pause)
+                    .children(full),
             )
             .on_click(cx.listener(move |this, _, _, cx| this.look_at(n, cx)));
         div()
-            .min_w_0()
-            .flex()
-            .flex_row()
-            .items_center()
-            .gap(px(layout::SPACE_SM))
-            .child(back)
-            .children(pause)
+            .absolute()
+            .left(px(layout::SPACE_LG))
+            .right(px(layout::SPACE_LG))
+            .bottom(px(layout::SPACE_LG))
+            .child(bar)
             .into_any_element()
     }
 
@@ -1154,10 +1160,11 @@ impl NowPlayingPage {
         .child(go(Icon::SkipNext, "Next episode", last + 1))
     }
 
-    /// Play episode `n`, or show that it is not in the library.
+    /// Play episode `n`, also while it downloads, or show that it is not in the library.
     fn go_to(&mut self, id: AnimeId, n: u32, cx: &mut Context<Self>) {
-        let library = self.state.read(cx).library();
-        if library.is_some_and(|l| l.find_episode(id, n).is_some()) {
+        let s = self.state.read(cx);
+        let there = s.library().is_some_and(|l| l.find_episode(id, n).is_some());
+        if there || s.can_stream(id, n) {
             self.state.update(cx, |s, cx| s.play_episode(id, n, cx));
         } else {
             self.look_at(n, cx);
@@ -1197,6 +1204,15 @@ impl NowPlayingPage {
             ));
         }
         if p.buffering {
+            let pending = self.state.read(cx).builtin.pending_stream;
+            if pending.is_some_and(|p| p.step == PendingStep::Pick) {
+                return round_plate(theme, Icon::Magnet, "Releases", true).on_click(cx.listener(
+                    |this, _, _, cx| {
+                        this.state
+                            .update(cx, |s, cx| s.stream_try_another_release(cx));
+                    },
+                ));
+            }
             return round_plate(theme, Icon::Spinner, "Buffering", false);
         }
         let of = mid.filter(|_| !p.live).map(|(s, e)| (s.id, e.n));
@@ -1265,6 +1281,19 @@ fn side_button(
     icon_button_sized(theme, glyph, enabled, SIDE, SIDE_ICON)
         .id(tip)
         .tooltip(text_tooltip(tip))
+}
+
+/// The knob of a bar in a row `row` high, its middle where the filled part ends.
+fn knob(theme: &Theme, ratio: f32, size: f32, row: f32) -> Div {
+    div()
+        .absolute()
+        .top(px((row - size) / 2.0))
+        .left(relative(ratio))
+        .ml(px(-size / 2.0))
+        .size(px(size))
+        .rounded_full()
+        .bg(theme.solid)
+        .shadow_sm()
 }
 
 /// The bar itself, filled up to `done`.
@@ -1338,6 +1367,7 @@ mod tests {
                 action,
                 click,
                 download,
+                loading: None,
             })
         };
         let play = offer(EpisodeAction::Play, EpisodeClick::Play, None);
@@ -1400,10 +1430,10 @@ mod tests {
 
     #[test]
     fn drag_pill_stays_inside_bar() {
-        assert_eq!(drag_pill_left(0.0, 400.0, SEEK_KNOB, 46.0), 0.0);
-        assert_eq!(drag_pill_left(1.0, 400.0, SEEK_KNOB, 46.0), 400.0 - 46.0);
-        assert_eq!(drag_pill_left(1.0, 400.0, SEEK_KNOB, 58.0), 400.0 - 58.0);
-        let mid = drag_pill_left(0.5, 400.0, SEEK_KNOB, 46.0);
+        assert_eq!(drag_pill_left(0.0, 400.0, 46.0), 0.0);
+        assert_eq!(drag_pill_left(1.0, 400.0, 46.0), 400.0 - 46.0);
+        assert_eq!(drag_pill_left(1.0, 400.0, 58.0), 400.0 - 58.0);
+        let mid = drag_pill_left(0.5, 400.0, 46.0);
         assert!((mid - (200.0 - 23.0)).abs() < 0.01);
     }
 

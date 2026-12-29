@@ -248,6 +248,7 @@ pub fn prepare(dirs: DataDirs, settings: &Settings) -> Result<Prepared, String> 
     .map_err(|e| e.to_string())?;
     // Before the proxy, which starts the built-in client.
     torrents.set_client_secrets(crate::torrent_service::load_secrets(&torrents.settings()));
+    torrents.set_free_space(seiton_platform::disk::free_space);
     torrents.set_proxy(&settings.proxy);
     let mappings = sync.clone();
     torrents.set_mapping_fetch(Arc::new(move |id| {

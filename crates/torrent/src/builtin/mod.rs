@@ -32,7 +32,7 @@ pub struct DownloadingFile {
 
 use crate::clients::{
     AddOutcome, AddRequest, ClientBackend, ClientError, ClientFile, ClientResult, ClientTorrent,
-    TorrentStatus,
+    PreloadOf, TorrentStatus,
 };
 use crate::magnet::extract_info_hash;
 use crate::model::MediaId;
@@ -47,9 +47,9 @@ use proxy::Route;
 use seiton_store::settings::ProxySettings;
 use std::collections::HashMap;
 use std::net::SocketAddr;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::time::Duration;
 use tokio::sync::{Notify, watch};
 
@@ -59,6 +59,12 @@ const ETA_UNKNOWN: i64 = 8_640_000;
 const REMOVAL_WAIT: Duration = Duration::from_secs(10);
 /// A preload nobody played goes after this long (#415).
 const PRELOAD_KEEP_SECS: i64 = 86_400;
+/// Downloads stop with this much room left on their drive. On a full one nothing else can save
+/// its files either, and Windows itself runs out of memory when it cannot grow its page file.
+const KEEP_FREE: u64 = 512 * 1024 * 1024;
+
+/// The bytes left on the drive of a folder, or `None` when that is unknown.
+pub type FreeSpace = fn(&Path) -> Option<u64>;
 
 /// The built-in client. Cheap to clone.
 #[derive(Clone)]
@@ -87,6 +93,8 @@ struct Shared {
     closed: AtomicBool,
     /// Whether [`Builtin::run`] is running.
     running: watch::Sender<bool>,
+    /// See [`Builtin::set_free_space`].
+    free_space: OnceLock<FreeSpace>,
     /// Tests: stay on this computer and connect to these peers.
     local_peers: Option<Vec<SocketAddr>>,
 }
@@ -150,9 +158,21 @@ impl Builtin {
                 wake: Notify::new(),
                 closed: AtomicBool::new(false),
                 running: watch::Sender::new(false),
+                free_space: OnceLock::new(),
                 local_peers,
             }),
         }
+    }
+
+    /// How to tell the room left on a drive; without it only a full one stops a download.
+    pub fn set_free_space(&self, free_space: FreeSpace) {
+        let _ = self.shared.free_space.set(free_space);
+    }
+
+    /// Whether downloads to `folder` have to stop.
+    fn out_of_room(&self, folder: &Path) -> bool {
+        let free = self.shared.free_space.get().and_then(|free| free(folder));
+        free.is_some_and(|free| free < KEEP_FREE)
     }
 
     pub fn set_settings(&self, settings: BuiltinSettings) {
@@ -410,8 +430,8 @@ impl Builtin {
         }
     }
 
-    /// Fetch the first half of an episode that may be watched next (#415). Nothing shows it until
-    /// [`Self::add_torrent`] is called for the same torrent, which makes it a normal download.
+    /// Fetch the first half of an episode that may be watched next (#415). It is no download of the
+    /// user until [`Self::add_torrent`] is called for the same torrent.
     pub(crate) async fn preload(&self, req: AddRequest, preload: Preload) -> ClientResult<()> {
         self.add_row(req, Some(preload)).await.map(|_| ())
     }
@@ -670,7 +690,6 @@ impl Builtin {
         let live = lock(&self.shared.live);
         Ok(rows
             .iter()
-            .filter(|t| t.preload.is_none())
             .map(|t| client_torrent(t, live.get(&t.hash).map(|h| h.stats()).as_ref()))
             .collect())
     }
@@ -804,6 +823,10 @@ fn client_torrent(t: &BuiltinTorrent, stats: Option<&librqbit::TorrentStats>) ->
         status: status(t),
         error: t.error.clone(),
         content_path: files::content_path(t).to_string_lossy().into_owned(),
+        preload: (t.preload.as_ref().zip(t.media_id)).map(|(p, media_id)| PreloadOf {
+            media_id,
+            episode: p.episode,
+        }),
     }
 }
 

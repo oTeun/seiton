@@ -20,13 +20,16 @@ pub(super) enum Group {
     Seeding,
     Paused,
     Finished,
+    /// Fetched ahead by the built-in client: the first half of a next episode (#415).
+    Preloaded,
 }
 
 impl Group {
-    pub const ALL: [Group; 6] = [
+    pub const ALL: [Group; 7] = [
         Group::Failed,
         Group::OnHold,
         Group::Downloading,
+        Group::Preloaded,
         Group::Seeding,
         Group::Paused,
         Group::Finished,
@@ -40,6 +43,7 @@ impl Group {
             Group::Seeding => "Seeding",
             Group::Paused => "Paused",
             Group::Finished => "Finished",
+            Group::Preloaded => "Preload",
         }
     }
 
@@ -51,7 +55,7 @@ impl Group {
             Group::Downloading => &[Action::Pause],
             Group::Seeding => &[Action::Stop],
             Group::Paused => &[Action::Resume],
-            Group::Finished => &[Action::Remove],
+            Group::Finished | Group::Preloaded => &[Action::Remove],
         }
     }
 }
@@ -119,7 +123,7 @@ impl Row {
         let at = self.transfer.as_ref().map(|t| t.progress as f32);
         match self.group {
             Group::Downloading => Some(at.unwrap_or(0.0)),
-            Group::Failed | Group::Paused => at,
+            Group::Failed | Group::Paused | Group::Preloaded => at,
             Group::OnHold | Group::Seeding | Group::Finished => None,
         }
     }
@@ -154,7 +158,8 @@ impl Row {
                 self.queued || self.transfer.is_some()
             }
             Action::Remove => true,
-            Action::RemoveWithFiles => self.transfer.is_some(),
+            // Of a preload the files go anyway: they are not whole.
+            Action::RemoveWithFiles => self.transfer.is_some() && self.group != Group::Preloaded,
             action => self.group != Group::Finished && self.group.actions().contains(&action),
         }
     }
@@ -244,7 +249,30 @@ pub(super) fn rows<'a>(
             transfer: t.cloned(),
         });
     }
+    let ahead = transfers(ClientKind::Builtin).unwrap_or_default();
+    out.extend(ahead.iter().filter_map(preload_row));
     out
+}
+
+/// A preload: nobody asked for it, so there is no download to go with it.
+fn preload_row(t: &ClientTorrent) -> Option<Row> {
+    let of = t.preload?;
+    // Downloads count up from 1.
+    let id = -1 - i64::from_str_radix(t.hash.get(..15)?, 16).ok()?;
+    Some(Row {
+        id,
+        ids: Vec::new(),
+        group: Group::Preloaded,
+        media_id: Some(of.media_id),
+        episodes: Some((of.episode, of.episode)),
+        release: t.name.clone(),
+        link: None,
+        client: ClientKind::Builtin,
+        queued: false,
+        error: None,
+        destination: None,
+        transfer: Some(t.clone()),
+    })
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -287,6 +315,7 @@ pub(super) fn compare(a: (&Row, &str), b: (&Row, &str), by: Column, ascending: b
 #[cfg(test)]
 mod tests {
     use super::*;
+    use seiton_torrent::clients::PreloadOf;
 
     const NOW: i64 = 1_000_000;
 
@@ -316,6 +345,7 @@ mod tests {
             status,
             error: None,
             content_path: "/anime/Show/Show - 01.mkv".into(),
+            preload: None,
         }
     }
 
@@ -361,6 +391,29 @@ mod tests {
         // Another application never says anything.
         sent.client = ClientKind::External;
         assert_eq!(group(&sent, None), Some(Group::Finished));
+    }
+
+    /// Nobody asked for it, but it takes room and bandwidth.
+    #[test]
+    fn a_preload_is_shown_without_a_download() {
+        let hash = "f".repeat(40);
+        let t = ClientTorrent {
+            name: "[Group] Show - 04".into(),
+            preload: Some(PreloadOf {
+                media_id: AnimeId(1),
+                episode: 4,
+            }),
+            ..at(&hash, 0.5, TorrentStatus::Paused)
+        };
+        let rows = rows(&[], |_| Some(std::slice::from_ref(&t)), NOW);
+        let [row] = &rows[..] else {
+            panic!("{rows:?}");
+        };
+        assert!(row.id < 0 && row.ids.is_empty());
+        assert_eq!((row.group, row.episodes), (Group::Preloaded, Some((4, 4))));
+        assert_eq!(row.progress(), Some(0.5));
+        assert!(row.takes(Action::Remove) && !row.takes(Action::RemoveWithFiles));
+        assert!(!row.takes(Action::Resume));
     }
 
     #[test]

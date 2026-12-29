@@ -77,6 +77,8 @@ pub struct AnimeTracks {
 /// Active local HTTP Range stream serving a downloading episode (#398, #399, #401, #412).
 pub struct ActiveStream {
     pub handle: StreamHandle,
+    /// The torrent it reads.
+    pub hash: String,
     pub anime_id: AnimeId,
     pub episode: u32,
     pub stats: StreamStats,
@@ -85,12 +87,23 @@ pub struct ActiveStream {
     epoch: u64,
 }
 
-/// Newly queued download waiting for the built-in client to register its metadata so streaming
-/// can begin immediately (#400, #412).
+/// An episode that is to play and has nothing to show yet (#400, #412).
+#[derive(Clone, Copy, Debug)]
 pub struct PendingStream {
     pub anime_id: AnimeId,
     pub episode: u32,
-    epoch: u64,
+    pub step: PendingStep,
+}
+
+/// How far a [`PendingStream`] is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PendingStep {
+    /// Looking for a release.
+    Searching,
+    /// No release is clearly the one: the user picks it.
+    Pick,
+    /// The client gets the torrent ready.
+    Connecting,
 }
 
 /// The next episode, asked to be preloaded while the one before it plays (#415).
@@ -118,7 +131,7 @@ pub struct BuiltinPlayer {
     keep_docked: bool,
     /// Active local HTTP Range stream when playing a downloading episode (#399, #412).
     pub stream: Option<ActiveStream>,
-    /// Freshly queued release waiting for torrent metadata before streaming starts (#400, #412).
+    /// The episode that plays as soon as there is something of it (#400, #412).
     pub pending_stream: Option<PendingStream>,
     next_preload: Option<NextPreload>,
     stream_epoch: u64,
@@ -127,6 +140,8 @@ pub struct BuiltinPlayer {
     pub(crate) playback_epoch: u64,
     /// True while libmpv reports `paused-for-cache` mid-stream (#401, #412).
     pub buffering: bool,
+    /// libmpv was told to open another file: frames that still come are of the one before it.
+    loading: bool,
     /// Latest rendered video frame (BGRA -> GPUI RenderImage).
     pub surface: VideoSurface,
     /// Single deduplicated render size sent to libmpv across both theater and docked card views.
@@ -154,6 +169,7 @@ impl Default for BuiltinPlayer {
             stream_epoch: 0,
             playback_epoch: 0,
             buffering: false,
+            loading: false,
             surface: VideoSurface::new(),
             last_render_size: std::sync::Arc::new(std::sync::Mutex::new((0, 0))),
             tracks: Vec::new(),
@@ -171,6 +187,11 @@ impl BuiltinPlayer {
     /// Whether this build has the `builtin-player` feature enabled (#397).
     pub const fn compiled() -> bool {
         cfg!(feature = "builtin-player")
+    }
+
+    /// It plays an episode, or is about to.
+    pub fn is_on(&self) -> bool {
+        self.active || self.pending_stream.is_some()
     }
 
     pub fn send(&self, cmd: EmbeddedCommand) {
@@ -303,8 +324,10 @@ impl AppState {
             .map(TrackPreference::from);
 
         self.builtin.active = true;
+        self.builtin.pending_stream = None;
         self.builtin.theater = !self.builtin.keep_docked;
         self.builtin.buffering = false;
+        self.builtin.loading = true;
         self.builtin.surface.clear(cx);
         if let Ok(mut last) = self.builtin.last_render_size.lock() {
             *last = (0, 0);
@@ -336,6 +359,9 @@ impl AppState {
                     || matches!(pe, PlayerEvent::Stopped(_) | PlayerEvent::Disconnected)
                 {
                     let stopped = matches!(pe, PlayerEvent::Stopped(_));
+                    if matches!(pe, PlayerEvent::MediaChanged { .. }) {
+                        self.builtin.loading = false;
+                    }
                     self.on_player_event(pe, cx);
                     // Tear down built-in ownership if playback stopped with no replacement load
                     // pending so external mpv is never ignored indefinitely.
@@ -355,7 +381,7 @@ impl AppState {
                 }
             }
             EmbeddedEvent::FrameReady(_) => {
-                if !self.builtin.active {
+                if !self.builtin.active || self.builtin.loading {
                     return;
                 }
                 // Empty when an earlier event already took this newer frame.
@@ -492,9 +518,13 @@ impl AppState {
         start: Option<f64>,
         cx: &mut Context<Self>,
     ) {
-        self.stop_active_stream();
-        self.builtin.playback_epoch += 1;
-        let play_epoch = self.builtin.playback_epoch;
+        let play_epoch = if self.uses_builtin_player() {
+            self.await_stream(id, episode, PendingStep::Connecting, cx)
+        } else {
+            self.stop_active_stream();
+            self.builtin.playback_epoch += 1;
+            self.builtin.playback_epoch
+        };
         let torrents = self.services.torrents.clone();
         let hash = dl.hash.clone();
         let file_index = dl.file_index;
@@ -522,6 +552,7 @@ impl AppState {
                     let epoch = s.builtin.stream_epoch;
                     s.builtin.stream = Some(ActiveStream {
                         handle: stream_handle,
+                        hash: dl.hash.clone(),
                         anime_id: id,
                         episode,
                         stats,
@@ -548,6 +579,7 @@ impl AppState {
             Ok(Err(e)) => {
                 let _ = this.update(cx, |s, cx| {
                     if s.builtin.playback_epoch == play_epoch {
+                        s.give_up_stream(cx);
                         s.flash(format!("Could not stream episode: {e}"), true);
                         cx.notify();
                     }
@@ -678,8 +710,12 @@ impl AppState {
         start: Option<f64>,
         cx: &mut Context<Self>,
     ) {
-        self.builtin.playback_epoch += 1;
-        let play_epoch = self.builtin.playback_epoch;
+        let play_epoch = if self.uses_builtin_player() {
+            self.await_stream(id, episode, PendingStep::Searching, cx)
+        } else {
+            self.builtin.playback_epoch += 1;
+            self.builtin.playback_epoch
+        };
         let torrents = self.services.torrents.clone();
         let search = gpui_tokio::Tokio::spawn(cx, async move {
             torrents.search_and_start_stream(id, episode).await
@@ -688,6 +724,7 @@ impl AppState {
             Ok(Ok(seiton_torrent::StreamSearchOutcome::NoProvider)) => {
                 let _ = this.update(cx, |s, cx| {
                     if s.builtin.playback_epoch == play_epoch {
+                        s.give_up_stream(cx);
                         cx.emit(crate::episode_downloads::StreamNeedsProvider {
                             id,
                             episode,
@@ -721,6 +758,11 @@ impl AppState {
             )) => {
                 let _ = this.update(cx, |s, cx| {
                     if s.builtin.playback_epoch == play_epoch {
+                        // Still there when the user closes the releases without a choice.
+                        if let Some(p) = &mut s.builtin.pending_stream {
+                            p.step = PendingStep::Pick;
+                            cx.notify();
+                        }
                         cx.emit(crate::episode_downloads::ReleaseNotFound {
                             id,
                             episode,
@@ -733,6 +775,7 @@ impl AppState {
             Ok(Err(e)) => {
                 let _ = this.update(cx, |s, cx| {
                     if s.builtin.playback_epoch == play_epoch {
+                        s.give_up_stream(cx);
                         s.flash(e, true);
                         cx.notify();
                     }
@@ -741,6 +784,70 @@ impl AppState {
             Err(_) => {}
         })
         .detach();
+    }
+
+    /// Episode `episode` of `id` is to play and has nothing to show yet: what played before it
+    /// stops now, and Now Playing says how far this one is. The epoch it is in.
+    fn await_stream(
+        &mut self,
+        id: AnimeId,
+        episode: u32,
+        step: PendingStep,
+        cx: &mut Context<Self>,
+    ) -> u64 {
+        let known =
+            (self.builtin.pending_stream).is_some_and(|p| (p.anime_id, p.episode) == (id, episode));
+        self.stop_active_stream();
+        self.builtin.playback_epoch += 1;
+        if self.uses_builtin_player() {
+            self.end_playback(cx);
+        }
+        self.builtin.pending_stream = Some(PendingStream {
+            anime_id: id,
+            episode,
+            step,
+        });
+        let anime = self.anime(id).cloned();
+        self.now.recognized = Some(crate::playing::Recognized {
+            anime_id: id,
+            title: (anime.as_ref())
+                .map(|a| self.title_of(a))
+                .unwrap_or_else(|| format!("#{id}").into()),
+            number: episode,
+            total: anime.as_ref().and_then(|a| a.total_episodes()),
+        });
+        // Only the first time: the user may be on another page by now.
+        if self.uses_builtin_player() && !known {
+            self.builtin.theater = !self.builtin.keep_docked;
+            self.navigate(Page::NowPlaying, cx);
+        }
+        cx.notify();
+        self.builtin.playback_epoch
+    }
+
+    /// The episode of [`Self::await_stream`] will not play.
+    fn give_up_stream(&mut self, cx: &mut Context<Self>) {
+        if self.builtin.pending_stream.is_some() {
+            self.stop_builtin_player(cx);
+        }
+    }
+
+    /// Close what plays because another episode takes its place, before that one can be opened.
+    fn end_playback(&mut self, cx: &mut Context<Self>) {
+        if self.builtin.active {
+            self.save_position(true);
+            self.builtin.send(EmbeddedCommand::Stop);
+        } else if self.now.media.is_some() {
+            self.save_position(true);
+            self.now.stopping = true;
+            self.player_command(seiton_player::PlayerCommand::Quit);
+        }
+        self.builtin.active = false;
+        self.builtin.buffering = false;
+        self.builtin.surface.clear(cx);
+        self.builtin.tracks.clear();
+        self.builtin.chapters.clear();
+        self.forget_playback(cx);
     }
 
     /// Wait briefly for a freshly queued torrent to register in the built-in client, showing the
@@ -754,52 +861,19 @@ impl AppState {
         start: Option<f64>,
         cx: &mut Context<Self>,
     ) {
-        self.stop_active_stream();
-        self.builtin.playback_epoch += 1;
-        let play_epoch = self.builtin.playback_epoch;
-        self.builtin.stream_epoch += 1;
-        let epoch = self.builtin.stream_epoch;
-        self.builtin.pending_stream = Some(PendingStream {
-            anime_id: id,
-            episode,
-            epoch,
-        });
-        // Populate `now.recognized` immediately so Now Playing never renders blank while metadata
-        // is being fetched before the first frame arrives.
-        let anime = self.anime(id).cloned();
-        let total = anime.as_ref().and_then(|a| a.total_episodes());
-        let title = anime
-            .as_ref()
-            .map(|a| self.title_of(a))
-            .unwrap_or_else(|| format!("#{id}").into());
-        self.now.recognized = Some(crate::playing::Recognized {
-            anime_id: id,
-            title,
-            number: episode,
-            total,
-        });
-        if self.uses_builtin_player() {
-            self.builtin.theater = !self.builtin.keep_docked;
-            self.builtin.surface.clear(cx);
-            self.navigate(Page::NowPlaying, cx);
-        }
-        cx.notify();
+        let play_epoch = self.await_stream(id, episode, PendingStep::Connecting, cx);
         cx.spawn(async move |this, cx| {
             for _ in 0..120 {
                 let state = this.update(cx, |s, cx| {
                     if s.builtin.playback_epoch != play_epoch {
                         return None;
                     }
-                    let pending = s.builtin.pending_stream.as_ref()?;
-                    if pending.epoch != epoch {
-                        return None;
-                    }
+                    s.builtin.pending_stream.as_ref()?;
                     if let Some(dl) = s.services.torrents.downloading_episode(id, episode)
                         && expected_hash
                             .as_deref()
                             .is_none_or(|h| dl.hash.eq_ignore_ascii_case(h))
                     {
-                        s.builtin.pending_stream = None;
                         s.play_downloading_episode(id, episode, dl, start, cx);
                         return Some(true);
                     }
@@ -815,12 +889,7 @@ impl AppState {
                 }
             }
             let _ = this.update(cx, |s, cx| {
-                if s.builtin.playback_epoch == play_epoch
-                    && s.builtin
-                        .pending_stream
-                        .as_ref()
-                        .is_some_and(|p| p.epoch == epoch)
-                {
+                if s.builtin.playback_epoch == play_epoch && s.builtin.pending_stream.is_some() {
                     s.stop_builtin_player(cx);
                     s.flash("Could not start stream", true);
                     cx.notify();
@@ -878,7 +947,7 @@ impl AppState {
     }
 
     fn show_player_fullscreen(&mut self, full: bool, cx: &mut Context<Self>) {
-        let full = full && (self.builtin.active || self.builtin.pending_stream.is_some());
+        let full = full && self.builtin.is_on();
         if self.builtin.theater != full {
             self.builtin.theater = full;
             cx.notify();

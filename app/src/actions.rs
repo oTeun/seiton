@@ -85,7 +85,7 @@ pub const SHELL_CONTEXT: &str = "Shell";
 pub const PLAYER_CONTEXT: &str = "Player";
 
 /// Key context of gpui-base's text input.
-const INPUT_CONTEXT: &str = "Input";
+pub(crate) const INPUT_CONTEXT: &str = "Input";
 
 /// The default keys. `secondary` is Cmd on macOS and Ctrl elsewhere. Bindings of a
 /// focused text input take precedence (its context is deeper), so Enter/Delete/Ctrl+C keep
@@ -172,10 +172,13 @@ pub fn bind_keys(cx: &mut App) {
     let mut shadows = vec![
         KeyBinding::new("space", NoAction, Some(INPUT_CONTEXT)),
         KeyBinding::new("space", NoAction, Some(seiton_ui::focus::CONTROL)),
-        // Built-in player contextual keys (#408, #413): Q stops built-in playback anywhere except
-        // inside a text input; the rest apply on the unified Now Playing surface.
+        // Built-in player contextual keys (#408, #413): Q and F work anywhere except inside a text
+        // input, and Space too while the player is in the bar (`Shell::space`); the rest apply on
+        // the unified Now Playing surface.
         KeyBinding::new("q", PlayerStop, Some(SHELL_CONTEXT)),
         KeyBinding::new("q", NoAction, Some(INPUT_CONTEXT)),
+        KeyBinding::new("f", PlayerToggleFullscreen, Some(SHELL_CONTEXT)),
+        KeyBinding::new("f", NoAction, Some(INPUT_CONTEXT)),
         KeyBinding::new("space", PlayerTogglePause, Some(PLAYER_CONTEXT)),
         KeyBinding::new("left", PlayerSeekBack, Some(PLAYER_CONTEXT)),
         KeyBinding::new("right", PlayerSeekForward, Some(PLAYER_CONTEXT)),

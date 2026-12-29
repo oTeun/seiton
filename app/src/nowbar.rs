@@ -52,7 +52,11 @@ impl Shell {
             } else {
                 Icon::PauseFilled
             };
-            let pause_tip = if builtin_paused { "Play" } else { "Pause" };
+            let pause_tip = if builtin_paused {
+                "Play (Space)"
+            } else {
+                "Pause (Space)"
+            };
             div()
                 .flex_none()
                 .flex()
@@ -71,13 +75,10 @@ impl Shell {
                 .child(
                     icon_button(theme, Icon::Fullscreen, true)
                         .id("np-mini-fullscreen")
-                        .tooltip(text_tooltip("Full screen"))
+                        .tooltip(text_tooltip("Full screen (F)"))
                         .on_click(cx.listener(|this, _, _, cx| {
                             cx.stop_propagation();
-                            this.state.update(cx, |s, cx| {
-                                s.set_player_fullscreen(true, cx);
-                                s.navigate(Page::NowPlaying, cx);
-                            });
+                            this.open_player_fullscreen(cx);
                         })),
                 )
                 .child(
@@ -94,21 +95,9 @@ impl Shell {
         if let Some(name) = now.unrecognized.clone() {
             let open = self.pages.play.candidates_open;
             let mini_thumb = builtin_active.then(|| {
-                let r = clip::inner_radius(layout::PANEL_RADIUS, 4.0);
-                div()
-                    .relative()
-                    .flex_none()
-                    .w(px(MINI_W))
-                    .h(px(MINI_H))
-                    .rounded(px(r))
-                    .bg(gpui::black())
-                    .child(video_view(
-                        builtin_frame.clone(),
-                        builtin_dims,
-                        r,
-                        |_, _| {},
-                    ))
-                    .child(clip::layer(r).border_1().border_color(theme.border))
+                let frame = builtin_frame.clone();
+                let picture = video_view(frame, builtin_dims, thumb_radius(), |_, _| {});
+                thumb(&theme, picture.into_any_element())
             });
             let unrecognized = bar(&theme)
                 .id("np-bar-unrecognized")
@@ -264,17 +253,8 @@ impl Shell {
         };
 
         let leading: AnyElement = if builtin_active && builtin_frame.is_some() {
-            let r = clip::inner_radius(layout::PANEL_RADIUS, 4.0);
-            div()
-                .relative()
-                .flex_none()
-                .w(px(MINI_W))
-                .h(px(MINI_H))
-                .rounded(px(r))
-                .bg(gpui::black())
-                .child(video_view(builtin_frame, builtin_dims, r, |_, _| {}))
-                .child(clip::layer(r).border_1().border_color(theme.border))
-                .into_any_element()
+            let picture = video_view(builtin_frame, builtin_dims, thumb_radius(), |_, _| {});
+            thumb(&theme, picture.into_any_element()).into_any_element()
         } else {
             poster(&theme, ("np-poster-img", id.0 as usize), source, 32.0).into_any_element()
         };
@@ -322,7 +302,8 @@ impl Shell {
     }
 }
 
-fn bar(theme: &Theme) -> gpui::Div {
+/// The bar itself, also at the foot of Now Playing.
+pub(crate) fn bar(theme: &Theme) -> gpui::Div {
     div()
         .mt(px(layout::SPACE_XS_SM))
         .h(px(52.0))
@@ -337,4 +318,23 @@ fn bar(theme: &Theme) -> gpui::Div {
         .border_color(theme.border)
         .bg(theme.panel())
         .text_size(ui_size(layout::TEXT_BODY))
+}
+
+/// How round the picture in [`thumb`] is.
+pub(crate) fn thumb_radius() -> f32 {
+    clip::inner_radius(layout::PANEL_RADIUS, 4.0)
+}
+
+/// The small picture at the left of [`bar`].
+pub(crate) fn thumb(theme: &Theme, picture: AnyElement) -> gpui::Div {
+    let r = thumb_radius();
+    div()
+        .relative()
+        .flex_none()
+        .w(px(MINI_W))
+        .h(px(MINI_H))
+        .rounded(px(r))
+        .bg(gpui::black())
+        .child(picture)
+        .child(clip::layer(r).border_1().border_color(theme.border))
 }

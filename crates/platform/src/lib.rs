@@ -7,6 +7,7 @@
 //! * [`instance`]: single instance via a named pipe / Unix socket.
 //! * [`shell`]: desktop notifications and "open folder".
 //! * [`autostart`]: start at login (Run key / XDG autostart / LaunchAgent).
+//! * [`disk`]: the room left on a drive.
 //! * [`window`]: native hide/show for close/minimize-to-tray.
 //! * [`network`]: OS network-change hint for offline detection (DATA-09; Windows connectivity
 //!   hint, NetworkManager on Linux).
@@ -17,6 +18,7 @@
 
 pub mod accessibility;
 pub mod autostart;
+pub mod disk;
 pub mod instance;
 pub mod network;
 pub mod programs;

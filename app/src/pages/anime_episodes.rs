@@ -22,7 +22,7 @@ use seiton_core::{Anime, AnimeId, FuzzyDate};
 use seiton_mapping::{AnimeMapping, EpisodeMeta};
 use seiton_player::resume::clock;
 use seiton_store::QueueItem;
-use seiton_ui::button::icon_button;
+use seiton_ui::button::{icon_button, icon_button_inline};
 use seiton_ui::clip;
 use seiton_ui::dialog::text_tooltip;
 use seiton_ui::episode::{
@@ -359,6 +359,15 @@ fn not_downloaded(in_list: bool, watched: bool, aired: bool, has_file: bool) -> 
     in_list && aired && !watched && !has_file
 }
 
+/// The icon and the name of the button for a download that is `paused`, or not.
+fn pause_button(paused: bool) -> (Icon, &'static str) {
+    if paused {
+        (Icon::Download, "Resume download")
+    } else {
+        (Icon::Pause, "Pause download")
+    }
+}
+
 /// What the episode menu offers for one card.
 #[derive(Clone, Copy)]
 struct CardMenu {
@@ -370,6 +379,8 @@ struct CardMenu {
     /// It is in the library, or plays while it downloads.
     plays: bool,
     aired: bool,
+    /// Its download, which can wait or go on: whether it is paused.
+    pauses: Option<bool>,
     /// The anime has a folder to open (#303).
     has_folder: bool,
     /// Saved position to resume at (#146).
@@ -800,22 +811,29 @@ impl AnimePage {
         let model = self.episode_card_model(facts, look, i, n, resume, &offer, hover, cx);
         let place = Place::default();
         let of = episode_ref(facts.anime, n);
+        // A click plays what comes in, so the corner pauses it; right click has Releases.
+        let pauses = (offer.download.as_ref()).filter(|_| offer.loading.is_some());
+        let pauses = pauses.map(|d| matches!(d, EpisodeDownload::Running { paused: true, .. }));
         // On disk or on a disconnected drive there is nothing to fetch: right click has Releases.
-        let corner =
+        let corner = if let Some(paused) = pauses {
+            Some(self.pause_corner(theme, id, n, paused, cx))
+        } else {
             (!look.gliding && !file && !away && of.has_card(self.state.read(cx))).then(|| {
                 self.episode_anchors
                     .borrow_mut()
                     .insert(n, (of.clone(), place.clone()));
                 self.releases_corner(theme, n, &of, &place, cx)
-            });
+            })
+        };
         let slots = EpisodeCardSlots {
             sync: self.episode_sync_icon(theme, id, n, sync, cx),
             overlay: self.flash_overlay(theme, n, look.reduced),
             corner,
+            corner_rests: pauses == Some(true),
         };
         let has_menu = has_card_menu(file, facts.in_list, !upcoming, facts.has_folder);
         let resume_at = self.state.read(cx).resumes_at(id, n);
-        let tip = card_tip(facts, n, resume_at, offer.download.as_ref());
+        let tip = card_tip(facts, n, resume_at, &offer);
         let pick_of = of.clone();
         let pick_place = place.clone();
         let card = div()
@@ -932,16 +950,42 @@ impl AnimePage {
                 file || facts.away.contains(&n),
             ),
             action: offer.action,
+            loading: offer.loading,
             // What is on a disconnected drive has nothing to press.
             ringless: !file && facts.away.contains(&n),
             progress: match &offer.download {
-                Some(d) => d.progress(),
-                None if watched => Some(1.0),
-                None => resume.map(|p| p.fraction()),
+                Some(d) if offer.loading.is_none() => d.progress(),
+                _ if watched => Some(1.0),
+                _ => resume.map(|p| p.fraction()),
             },
             width: look.card_w,
             hover,
         }
+    }
+
+    /// The button in the card's corner that lets the download of episode `n` wait, or go on.
+    fn pause_corner(
+        &self,
+        theme: &Theme,
+        id: AnimeId,
+        n: u32,
+        paused: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let (glyph, tip) = pause_button(paused);
+        icon_button_inline(theme, glyph, true)
+            .id(("anime-ep-pause", n as usize))
+            .tooltip(text_tooltip(tip))
+            .size(px(26.0))
+            .bg(grey(0).opacity(0.65))
+            .text_color(grey(255))
+            .on_click(cx.listener(move |this, _, _, cx| {
+                // The card under it must not play too.
+                cx.stop_propagation();
+                this.state
+                    .update(cx, |s, cx| s.click_download(id, n, None, cx));
+            }))
+            .into_any_element()
     }
 
     /// The button in the card's corner that opens the releases of episode `n`.
@@ -1035,6 +1079,10 @@ impl AnimePage {
             has_file: facts.has_file(n),
             plays: facts.has_file(n) || self.state.read(cx).can_stream(id, n),
             aired: !matches!(facts.aired_at(n), Airing::Upcoming { .. }),
+            pauses: match self.state.read(cx).episode_download(id, n) {
+                Some(EpisodeDownload::Running { paused, .. }) if !facts.has_file(n) => Some(paused),
+                _ => None,
+            },
             has_folder: facts.has_folder,
             resume_at: self.state.read(cx).resumes_at(id, n),
         };
@@ -1213,6 +1261,7 @@ impl AnimePage {
             has_file,
             plays,
             aired,
+            pauses,
             has_folder,
             resume_at,
         } = spec;
@@ -1286,6 +1335,18 @@ impl AnimePage {
                     .into_any_element(),
                 );
             }
+        }
+        if let Some(paused) = pauses {
+            let (glyph, label) = pause_button(paused);
+            actions.push(
+                item("ep-menu-pause", glyph, label.into())
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        close(this);
+                        this.state
+                            .update(cx, |s, cx| s.click_download(id, n, None, cx));
+                    }))
+                    .into_any_element(),
+            );
         }
         if aired {
             actions.push(
@@ -1705,12 +1766,7 @@ fn episode_summary(theme: &Theme, facts: &Facts, stats: &[PageStats]) -> Div {
 }
 
 /// The tooltip of episode `n`'s card: its title and what a click does.
-fn card_tip(
-    facts: &Facts,
-    n: u32,
-    resume_at: Option<f64>,
-    download: Option<&EpisodeDownload>,
-) -> String {
+fn card_tip(facts: &Facts, n: u32, resume_at: Option<f64>, offer: &EpisodeOffer) -> String {
     let tip = match facts.meta(n).and_then(|m| m.best_title()) {
         Some(t) => format!("Episode {n}: {t}"),
         None => format!("Episode {n}"),
@@ -1719,11 +1775,11 @@ fn card_tip(
     format!(
         "{tip}\n{}",
         card_hint(
-            facts.has_file(n),
+            facts.has_file(n) || offer.plays(),
             facts.away.contains(&n),
             upcoming,
             resume_at,
-            download
+            offer.download.as_ref()
         )
     )
 }

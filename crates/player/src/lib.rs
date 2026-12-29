@@ -18,8 +18,8 @@ pub mod session;
 pub mod thumbnail;
 
 pub use chapters::{
-    SkipKind, SkipSegment, active_skip, classify_chapter, ending_chapter_start,
-    next_episode_prompt_at,
+    SKIP_AHEAD_SECS, SkipKind, SkipSegment, active_skip, classify_chapter, ending_chapter_start,
+    next_episode_prompt_at, skip_ahead,
 };
 
 pub use countdown::{Around, Countdown};

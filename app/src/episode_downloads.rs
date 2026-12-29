@@ -16,7 +16,7 @@ use seiton_torrent::follow::Show;
 use seiton_torrent::pick::Want;
 use seiton_torrent::search::ProviderTorrent;
 use seiton_torrent::{ClientKind, ClientWait, TransferAction};
-use seiton_ui::episode::EpisodeAction;
+use seiton_ui::episode::{EpisodeAction, Loading};
 
 use crate::nav::Page;
 use crate::state::AppState;
@@ -130,6 +130,8 @@ pub struct EpisodeOffer {
     pub click: EpisodeClick,
     /// Only without a file.
     pub download: Option<EpisodeDownload>,
+    /// How much of it is there, when it can play before all of it is.
+    pub loading: Option<Loading>,
 }
 
 impl EpisodeOffer {
@@ -139,20 +141,29 @@ impl EpisodeOffer {
         upcoming: bool,
         download: Option<EpisodeDownload>,
         needs_pick: bool,
+        preload: Option<f32>,
     ) -> Self {
         // What is there, or on a disconnected drive, is not downloaded again by a click.
         let download = download.filter(|_| !file && !away);
         let downloading = download.as_ref().is_some_and(EpisodeDownload::is_download);
-        let stream_running = cfg!(feature = "stream-playback")
-            && matches!(
-                &download,
-                Some(EpisodeDownload::Running {
-                    client: ClientKind::Builtin,
-                    paused: false,
-                    ..
-                })
-            );
-        let click = if file || stream_running {
+        let loading = match &download {
+            Some(EpisodeDownload::Running {
+                client: ClientKind::Builtin,
+                progress,
+                paused,
+                ..
+            }) => Some(Loading {
+                share: *progress,
+                paused: *paused,
+            }),
+            _ if downloading || file || away => None,
+            _ => preload.map(|share| Loading {
+                share,
+                paused: false,
+            }),
+        };
+        let loading = loading.filter(|_| cfg!(feature = "stream-playback"));
+        let click = if file || loading.is_some() {
             EpisodeClick::Play
         } else if away {
             EpisodeClick::Nothing
@@ -164,7 +175,7 @@ impl EpisodeOffer {
             EpisodeClick::Nothing
         };
         let action = match &download {
-            _ if file || stream_running => EpisodeAction::Play,
+            _ if file || loading.is_some() => EpisodeAction::Play,
             Some(d) => d.action(),
             None if upcoming => EpisodeAction::NotAired,
             None => EpisodeAction::Download,
@@ -173,7 +184,13 @@ impl EpisodeOffer {
             action,
             click,
             download,
+            loading,
         }
+    }
+
+    /// The tooltip of what a click does, when the download does not say it.
+    pub fn plays(&self) -> bool {
+        self.click == EpisodeClick::Play
     }
 }
 
@@ -649,7 +666,15 @@ impl AppState {
         } else {
             (self.episode_download(id, n), self.torrent.needs_pick(id, n))
         };
-        EpisodeOffer::new(file, away, upcoming, download, pick)
+        let preload = self.preload_of(id, n).map(|t| t.progress as f32);
+        EpisodeOffer::new(file, away, upcoming, download, pick, preload)
+    }
+
+    /// Episode `n` as it is fetched ahead of being asked for (#415).
+    pub fn preload_of(&self, id: AnimeId, n: u32) -> Option<&ClientTorrent> {
+        let of =
+            |t: &&ClientTorrent| (t.preload).is_some_and(|p| (p.media_id, p.episode) == (id, n));
+        self.torrent.builtin_transfers.iter().find(of)
     }
 
     /// The download of an episode without a file, `None` when there is none.
@@ -818,8 +843,12 @@ impl AppState {
         forget: Vec<i64>,
         cx: &mut Context<Self>,
     ) {
+        let closes = self.stop_watching_transfers(client, &hashes, action, cx);
         let svc = self.services.torrents.clone();
         let task = gpui_tokio::Tokio::spawn(cx, async move {
+            if closes {
+                tokio::time::sleep(crate::playing::FILE_CLOSES).await;
+            }
             svc.transfer_action(client, hashes, action).await?;
             forget.into_iter().for_each(|id| svc.remove_download(id));
             svc.transfers(client).await.map_err(|e| e.to_string())
@@ -841,6 +870,35 @@ impl AppState {
             });
         })
         .detach();
+    }
+
+    /// The episode that plays goes with its torrent: stop it first. Whether its player still has
+    /// to close the file.
+    fn stop_watching_transfers(
+        &mut self,
+        client: ClientKind,
+        hashes: &[String],
+        action: TransferAction,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let with_files = action == TransferAction::RemoveWithFiles;
+        if !with_files && action != TransferAction::Remove {
+            return false;
+        }
+        let is_one = |hash: &str| hashes.iter().any(|h| h.eq_ignore_ascii_case(hash));
+        let streams = |s: &Self| {
+            let stream = s.builtin.stream.as_ref();
+            client == ClientKind::Builtin && stream.is_some_and(|st| is_one(&st.hash))
+        };
+        if streams(self) {
+            self.stop_watching(cx);
+            return true;
+        }
+        let paths: Vec<PathBuf> = (self.transfers_of(client).unwrap_or_default().iter())
+            .filter(|t| with_files && is_one(&t.hash))
+            .map(|t| PathBuf::from(&t.content_path))
+            .collect();
+        paths.iter().any(|path| self.stop_watching_below(path, cx))
     }
 
     fn start_episode_download(
@@ -1154,6 +1212,7 @@ mod tests {
             status,
             error: None,
             content_path: String::new(),
+            preload: None,
         }]
     }
 
@@ -1173,7 +1232,7 @@ mod tests {
         let searching = Some(EpisodeDownload::Searching { active: false });
         let held = Some(EpisodeDownload::Held(1));
         let offer = |file, away, upcoming, download, pick| {
-            let o = EpisodeOffer::new(file, away, upcoming, download, pick);
+            let o = EpisodeOffer::new(file, away, upcoming, download, pick, None);
             (o.action, o.click)
         };
         use {EpisodeAction as A, EpisodeClick as C};
@@ -1196,6 +1255,41 @@ mod tests {
         assert_eq!(offer(false, false, false, held, true).1, C::Download);
         // On a disconnected drive.
         assert_eq!(offer(false, true, false, None, false).1, C::Nothing);
+    }
+
+    /// Only the built-in client can play what is not complete.
+    #[cfg(feature = "stream-playback")]
+    #[test]
+    fn what_comes_in_plays() {
+        let running = |client, paused| {
+            Some(EpisodeDownload::Running {
+                progress: 0.4,
+                paused,
+                download_speed: 0,
+                eta: None,
+                client,
+                hash: "ab".into(),
+            })
+        };
+        let offer = |file, download, preload| {
+            let o = EpisodeOffer::new(file, false, false, download, false, preload);
+            (o.click, o.loading.map(|l| (l.share, l.paused)))
+        };
+        use {ClientKind as K, EpisodeClick as C};
+        for paused in [false, true] {
+            let builtin = running(K::Builtin, paused);
+            assert_eq!(offer(false, builtin, None), (C::Play, Some((0.4, paused))));
+            let other = running(K::QBittorrent, paused);
+            assert_eq!(offer(false, other, None), (C::Download, None));
+        }
+        // Fetched ahead; its own download says more.
+        assert_eq!(offer(false, None, Some(0.5)), (C::Play, Some((0.5, false))));
+        let builtin = running(K::Builtin, false);
+        assert_eq!(
+            offer(false, builtin, Some(0.5)),
+            (C::Play, Some((0.4, false)))
+        );
+        assert_eq!(offer(true, None, Some(0.5)), (C::Play, None));
     }
 
     #[test]

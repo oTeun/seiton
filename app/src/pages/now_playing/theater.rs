@@ -23,7 +23,7 @@ use super::{NowPlayingPage, Playing, np_title};
 /// Top bar height in theater mode.
 const TOP_BAR_H: f32 = 52.0;
 /// How far the dark behind the controls reaches above them.
-const BOTTOM_PAD_TOP: f32 = 44.0;
+const BOTTOM_PAD_TOP: f32 = 112.0;
 
 impl NowPlayingPage {
     /// Render the morphing video and unified theater controls above the Shell chrome (`t` in

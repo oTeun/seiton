@@ -54,6 +54,7 @@ use crate::actions::{
     PlayerToggleMute, PlayerTogglePause, PlayerVolumeDown, PlayerVolumeUp,
 };
 use crate::episode_downloads::{EpisodeClick, EpisodeOffer};
+use crate::player_runtime::PendingStep;
 use crate::playing::Recognized;
 use crate::shell::{ContextMenu, Shell};
 use crate::state::AppState;
@@ -188,6 +189,8 @@ struct Column {
     about: Playing,
     /// At the left of the buttons.
     left: Option<AnyElement>,
+    /// Over the foot of the page.
+    foot: Option<AnyElement>,
     /// The score, after the last episode (#417).
     score: Option<AnyElement>,
     buttons: Div,
@@ -515,7 +518,7 @@ impl NowPlayingPage {
         self.seek_drag = None;
         self.vol_dragging = false;
         self.bump_activity(cx);
-        if self.state.read(cx).builtin.active {
+        if self.state.read(cx).builtin.is_on() {
             self.focus.focus(window, cx);
         }
         cx.notify();
@@ -615,8 +618,8 @@ impl NowPlayingPage {
         el: Stateful<Div>,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
-        let builtin_active = self.state.read(cx).builtin.active;
-        el.when(builtin_active, |el| {
+        let on = self.state.read(cx).builtin.is_on();
+        el.when(on, |el| {
             el.key_context(PLAYER_CONTEXT)
                 .track_focus(&self.focus)
                 .on_action(cx.listener(|this, _: &PlayerTogglePause, _, cx| {
@@ -749,9 +752,12 @@ impl NowPlayingPage {
     fn buffering_bar(&self, cx: &App) -> Bar {
         let s = self.state.read(cx);
         if let Some(st) = s.builtin.stream.as_ref() {
+            let transfer = (s.torrent.builtin_transfers.iter()).find(|t| t.hash == st.hash);
             let speed = st.stats.speed_bps;
             let peers = st.stats.live_peers;
-            let text = if speed > 0 {
+            let text = if let Some(error) = transfer.and_then(|t| t.error.clone()) {
+                error
+            } else if speed > 0 {
                 let mb = speed as f64 / 1_048_576.0;
                 let rate = if mb >= 1.0 {
                     format!("{mb:.1} MB/s")
@@ -769,8 +775,14 @@ impl NowPlayingPage {
             });
             Bar::Download { text, done }
         } else {
+            let step = s.builtin.pending_stream.map(|p| p.step);
             Bar::Download {
-                text: "Connecting".into(),
+                text: match step {
+                    Some(PendingStep::Searching) => "Searching",
+                    Some(PendingStep::Pick) => "Pick a release",
+                    Some(PendingStep::Connecting) | None => "Connecting",
+                }
+                .into(),
                 done: None,
             }
         }
@@ -889,6 +901,7 @@ impl NowPlayingPage {
                 column,
             ))
             .child(corner)
+            .children(c.foot)
             .into_any_element()
     }
 
@@ -1000,7 +1013,7 @@ impl NowPlayingPage {
             )
         };
         let score = self.finale_score_button(theme, p, &show, cx);
-        let left = elsewhere.then(|| self.np_mini(theme, p, &show, cx));
+        let foot = elsewhere.then(|| self.np_mini(theme, p, &show, cx));
         Column {
             head,
             cards: self.np_cards(theme, stage, strip_range, window, cx, |this, n, cx| {
@@ -1015,7 +1028,8 @@ impl NowPlayingPage {
             bar,
             mark: p.standing.marked_at().filter(|_| !elsewhere),
             about,
-            left,
+            left: None,
+            foot,
             score,
             buttons,
         }
@@ -1262,6 +1276,7 @@ impl NowPlayingPage {
             mark: None,
             about: p.clone(),
             left: Some(self.np_choose(theme, found.get(mid).map(|c| c.0), cx)),
+            foot: None,
             score: None,
             buttons: self.np_buttons(theme, p, None, None, cx),
         }

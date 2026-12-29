@@ -7119,6 +7119,7 @@ dependencies = [
  "keyring",
  "notify-rust",
  "raw-window-handle",
+ "rustix 1.1.5",
  "serde",
  "serde_json",
  "tauri-winrt-notification",

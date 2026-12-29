@@ -158,7 +158,7 @@ impl SettingsView {
                 section = section.row(
                     theme,
                     "Preload next episode",
-                    "Removed after a day if not watched.",
+                    "",
                     self.setting_toggle(
                         theme,
                         "mpv-preload-next",

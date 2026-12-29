@@ -210,14 +210,19 @@ impl Shell {
 
     /// The selected entries among those shown, or the single selected entry of the page (#98).
     pub(crate) fn selected_ids(&self, cx: &Context<Self>) -> Vec<AnimeId> {
-        let ids = match self.shown_collection(cx) {
-            Some(page) => page.read(cx).collection_selected(cx),
-            None => self.collection_selected(cx),
-        };
+        let ids = self.picked_ids(cx);
         if ids.is_empty() {
             self.page_selected(cx).into_iter().collect()
         } else {
             ids
+        }
+    }
+
+    /// The same without the focused one.
+    pub(crate) fn picked_ids(&self, cx: &Context<Self>) -> Vec<AnimeId> {
+        match self.shown_collection(cx) {
+            Some(page) => page.read(cx).collection_selected(cx),
+            None => self.collection_selected(cx),
         }
     }
 

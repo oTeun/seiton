@@ -1181,9 +1181,7 @@ impl AppState {
 
     fn can_visit(&self, page: Page) -> bool {
         match page {
-            Page::NowPlaying => {
-                self.now.is_active() || self.builtin.active || self.builtin.pending_stream.is_some()
-            }
+            Page::NowPlaying => self.now.is_active() || self.builtin.is_on(),
             _ => true,
         }
     }
@@ -1245,8 +1243,7 @@ impl AppState {
     }
 
     pub fn go_back(&mut self, cx: &mut Context<Self>) {
-        let active =
-            self.now.is_active() || self.builtin.active || self.builtin.pending_stream.is_some();
+        let active = self.now.is_active() || self.builtin.is_on();
         if self.nav.go_back_matching(|p| match p {
             Page::NowPlaying => active,
             _ => true,
@@ -1258,8 +1255,7 @@ impl AppState {
     }
 
     pub fn go_forward(&mut self, cx: &mut Context<Self>) {
-        let active =
-            self.now.is_active() || self.builtin.active || self.builtin.pending_stream.is_some();
+        let active = self.now.is_active() || self.builtin.is_on();
         if self.nav.go_forward_matching(|p| match p {
             Page::NowPlaying => active,
             _ => true,

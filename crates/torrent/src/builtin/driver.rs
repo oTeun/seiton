@@ -62,6 +62,8 @@ impl StartedWith {
     }
 }
 
+const DISK_FULL: &str = "The disk is full.";
+
 struct Loaded {
     handle: Arc<ManagedTorrent>,
     files: TorrentFiles,
@@ -474,6 +476,11 @@ impl Driver {
         settings: &BuiltinSettings,
         t: &BuiltinTorrent,
     ) -> Option<Duration> {
+        if active(t) && t.done_at.is_none() && b.out_of_room(&t.folder) {
+            b.fail(t, DISK_FULL);
+            // The next look pauses it.
+            return Some(Duration::ZERO);
+        }
         if !self.loaded.contains_key(&t.hash) {
             if !active(t) {
                 return None;
@@ -972,10 +979,10 @@ fn engine_error(e: &anyhow::Error) -> String {
     cause(e)
 }
 
-fn cause(e: &anyhow::Error) -> String {
+pub(super) fn cause(e: &anyhow::Error) -> String {
     let mut io = e.chain().filter_map(|c| c.downcast_ref::<std::io::Error>());
     if io.any(|e| e.kind() == std::io::ErrorKind::StorageFull) {
-        return "The disk is full.".into();
+        return DISK_FULL.into();
     }
     e.root_cause().to_string()
 }

@@ -982,6 +982,17 @@ impl AppState {
 
     /// LIBR-08: move to the recycle bin.
     pub fn trash_file(&mut self, path: &Path, cx: &mut Context<Self>) -> bool {
+        if self.stop_watching_below(path, cx) {
+            let path = path.to_path_buf();
+            cx.spawn(async move |this, cx| {
+                cx.background_executor()
+                    .timer(crate::playing::FILE_CLOSES)
+                    .await;
+                let _ = this.update(cx, |s, cx| s.trash_file(&path, cx));
+            })
+            .detach();
+            return true;
+        }
         let ok = match seiton_library::files::trash_path(path) {
             Ok(()) => {
                 let _ = self

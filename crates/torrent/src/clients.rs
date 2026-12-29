@@ -82,6 +82,16 @@ pub struct ClientTorrent {
     /// Why it stopped by itself; resuming tries again.
     pub error: Option<String>,
     pub content_path: String,
+    /// Only the built-in client has these.
+    #[serde(default)]
+    pub preload: Option<PreloadOf>,
+}
+
+/// The episode a torrent is fetched for before anybody asked for it (#415).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PreloadOf {
+    pub media_id: MediaId,
+    pub episode: u32,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -449,6 +459,7 @@ impl ClientBackend for QBittorrent {
                     status: qbit_status(t["state"].as_str().unwrap_or_default()),
                     error: qbit_error(t["state"].as_str().unwrap_or_default()),
                     content_path: qbit_content_path(t),
+                    preload: None,
                 })
                 .collect())
         })
@@ -867,6 +878,7 @@ impl ClientBackend for Transmission {
                                 t["downloadDir"].as_str().unwrap_or_default(),
                                 t["name"].as_str().unwrap_or_default()
                             ),
+                            preload: None,
                         })
                         .collect()
                 })

@@ -250,10 +250,12 @@ impl Builtin {
     }
 
     /// Find a currently downloading built-in torrent file matching `(media_id, episode)` (#399).
+    /// `queued`: the episodes the queue row of a torrent (by hash) is for, `None` when unknown.
     pub fn find_downloading_file(
         &self,
         media_id: MediaId,
         episode: u32,
+        queued: impl Fn(&str) -> Option<Vec<u32>>,
     ) -> Option<DownloadingFile> {
         let rows = self.shared.db.builtin_torrents().ok()?;
         for t in rows {
@@ -267,19 +269,17 @@ impl Builtin {
             if list.is_empty() {
                 continue;
             }
-            // Match a specific file in a batch by parsed episode number, or take the sole video.
-            let matched = if list.len() == 1 {
-                Some(&list[0])
-            } else {
-                list.iter().find(|f| {
+            // The queue row knows the episode of a release numbered across seasons; its file name
+            // does not. Without one, a sole file still has to name the episode: episode 5 is
+            // never played for 6.
+            let sole = (list.len() == 1).then(|| queued(&t.hash)).flatten();
+            let matched = match sole {
+                Some(episodes) => episodes.contains(&episode).then(|| &list[0]),
+                None => list.iter().find(|f| {
                     let name = f.path.rsplit('/').next().unwrap_or(&f.path);
-                    let parsed = seiton_parse::parse(name);
-                    parsed
-                        .episode_number
-                        .iter()
-                        .filter_map(|s| s.parse::<u32>().ok())
-                        .any(|n| n == episode)
-                })
+                    filename_matches_episode(name, episode)
+                        || (list.len() == 1 && filename_matches_episode(&t.name, episode))
+                }),
             };
             if let Some(f) = matched {
                 let file_name = f.path.rsplit('/').next().unwrap_or(&f.path).to_string();
@@ -754,4 +754,42 @@ fn stop_seeding(s: &BuiltinSettings, uploaded: u64, size: u64, watched: bool) ->
         .seed_ratio_percent
         .is_some_and(|p| u128::from(uploaded) * 100 >= u128::from(size) * u128::from(p));
     ratio_reached || (s.seed_until_watched && watched)
+}
+
+/// Whether `name` parses as containing `episode` (handling single episodes and multi-episode
+/// ranges like `05-06`, #399).
+fn filename_matches_episode(name: &str, episode: u32) -> bool {
+    let parsed = seiton_parse::parse(name);
+    let nums: Vec<u32> = parsed
+        .episode_number
+        .iter()
+        .filter_map(|s| s.parse::<u32>().ok())
+        .collect();
+    match nums.as_slice() {
+        [] => false,
+        [n] => *n == episode,
+        [first, last, ..] if first <= last => (*first..=*last).contains(&episode),
+        _ => nums.contains(&episode),
+    }
+}
+
+#[cfg(test)]
+mod episode_match_tests {
+    use super::*;
+
+    #[test]
+    fn single_file_never_matches_wrong_episode() {
+        let ep5 = "[SubsPlease] Sousou no Frieren - 05 (1080p) [ABCDEF01].mkv";
+        assert!(filename_matches_episode(ep5, 5));
+        assert!(!filename_matches_episode(ep5, 6));
+        assert!(!filename_matches_episode(ep5, 1));
+    }
+
+    #[test]
+    fn multi_episode_range_matches_inclusive() {
+        let range = "[SubsPlease] Show - 05-06 (1080p).mkv";
+        assert!(filename_matches_episode(range, 5));
+        assert!(filename_matches_episode(range, 6));
+        assert!(!filename_matches_episode(range, 7));
+    }
 }

@@ -71,6 +71,7 @@ icons! {
     VolumeHigh => "volume-high",
     VolumeMuted => "volume-muted",
     Subtitles => "subtitles",
+    Theater => "theater",
     Fullscreen => "fullscreen",
     FullscreenExit => "fullscreen-exit",
     Close => "close",

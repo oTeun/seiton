@@ -3,11 +3,10 @@
 use std::collections::HashMap;
 
 use gpui::{
-    AnyElement, AppContext as _, Context, ElementId, Entity, FocusHandle, Focusable as _,
-    InteractiveElement as _, IntoElement, ListOffset, MouseButton, NavigationDirection,
-    ParentElement as _, Pixels, Point, Render, ScrollHandle, SharedString, Stateful,
-    StatefulInteractiveElement as _, Styled as _, Window, div, point, prelude::FluentBuilder as _,
-    px,
+    AnyElement, AppContext as _, Context, ElementId, Entity, FocusHandle, InteractiveElement as _,
+    IntoElement, ListOffset, MouseButton, NavigationDirection, ParentElement as _, Pixels, Point,
+    Render, ScrollHandle, SharedString, Stateful, StatefulInteractiveElement as _, Styled as _,
+    Window, div, point, prelude::FluentBuilder as _, px,
 };
 use gpui_base::input::{InputEvent, InputState};
 use seiton_core::AnimeId;
@@ -75,8 +74,6 @@ pub struct Shell {
     pub(crate) anime: Entity<crate::pages::anime::AnimePage>,
     /// The Now Playing page, its own view (#299).
     pub(crate) now_playing: Entity<crate::pages::now_playing::NowPlayingPage>,
-    /// Built-in libmpv theater view embedded inside `Page::NowPlaying` (#408).
-    pub(crate) player: Entity<crate::pages::player::PlayerPage>,
     /// Animated blend between Now Playing's carousel card (`0.0`) and full-window theater (`1.0`).
     theater_anim: Animated,
     /// Last applied theater target so focus switches cleanly on expand/dock.
@@ -349,7 +346,6 @@ impl Shell {
             this.on_now_playing_event(ev, window, cx)
         })
         .detach();
-        let player = cx.new(|cx| crate::pages::player::PlayerPage::new(state.clone(), cx));
         let collections = {
             let (state, search) = (state.clone(), search.clone());
             cx.new(|cx| crate::pages::CollectionPage::new(state, search, window, cx))
@@ -396,7 +392,6 @@ impl Shell {
             schedule,
             anime,
             now_playing,
-            player,
             theater_anim: Animated::new(0.0, THEATER_MOTION),
             last_theater: false,
             collections,
@@ -423,32 +418,7 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        if self.record_shortcut_key(keystroke, cx) || self.palette_key(keystroke, window, cx) {
-            return true;
-        }
-        // #413: Q stops built-in playback on every page (including docked Now Playing and mini
-        // player bar), unless theater owns keys or a text input is focused.
-        let (builtin_active, in_theater) = {
-            let s = self.state.read(cx);
-            (
-                s.builtin.active,
-                s.page() == Page::NowPlaying && s.builtin.theater,
-            )
-        };
-        if keystroke.key == "q"
-            && !keystroke.modifiers.control
-            && !keystroke.modifiers.alt
-            && !keystroke.modifiers.platform
-            && !keystroke.modifiers.shift
-            && builtin_active
-            && !in_theater
-            && !self.search.read(cx).focus_handle(cx).is_focused(window)
-            && self.focus.is_focused(window)
-        {
-            self.state.update(cx, |s, cx| s.stop_builtin_player(cx));
-            return true;
-        }
-        false
+        self.record_shortcut_key(keystroke, cx) || self.palette_key(keystroke, window, cx)
     }
 
     /// Outside-press handler for a floated select: closes whichever is open.
@@ -647,27 +617,14 @@ impl Shell {
             })
             .map(|s| (s.id.clone(), s.name.clone()))
             .collect();
-        let mut card = seiton_ui::menu::popover_card(&theme)
-            .w(px(320.0))
-            .p(px(layout::SPACE_LG))
-            .gap(px(layout::SPACE_SM))
-            .child(
-                div()
-                    .text_size(ui_size(layout::TEXT_TITLE))
-                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                    .text_color(theme.text)
-                    .child("Torrent site"),
-            );
+        let mut card = seiton_ui::dialog::dialog_card(&theme)
+            .child(seiton_ui::dialog::dialog_title(&theme, "Torrent site"));
         if sources.is_empty() {
-            card = card.child(
-                div()
-                    .text_size(ui_size(layout::TEXT_SMALL))
-                    .text_color(theme.text_muted)
-                    .child("No torrent sites"),
-            );
+            card = card.child(seiton_ui::dialog::dialog_body(&theme, "No torrent sites"));
         } else {
+            let mut rows = div().flex().flex_col().gap(px(layout::SPACE_XS));
             for (ix, (source_id, name)) in sources.into_iter().enumerate() {
-                card = card.child(
+                rows = rows.child(
                     seiton_ui::button::btn_ghost(&theme, name)
                         .id(("site-pick", ix))
                         .w_full()
@@ -688,33 +645,17 @@ impl Shell {
                         })),
                 );
             }
+            card = card.child(rows);
         }
-        let vp = window.viewport_size();
-        Some(
-            gpui::deferred(
-                div()
-                    .id("site-pick-scrim")
-                    .absolute()
-                    .inset_0()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .occlude()
-                    .bg(gpui::black().opacity(0.45))
-                    .on_any_mouse_down(cx.listener(|this, _, _, cx| {
-                        this.site_pick = None;
-                        cx.notify();
-                    }))
-                    .child(
-                        div()
-                            .max_w(vp.width - px(layout::SPACE_XL))
-                            .on_any_mouse_down(|_, _, cx| cx.stop_propagation())
-                            .child(seiton_ui::frost::frosted(layout::CARD_RADIUS, card)),
-                    ),
-            )
-            .priority(2)
-            .into_any_element(),
-        )
+        Some(seiton_ui::dialog::modal_dismissable(
+            "site-pick-modal",
+            window.viewport_size(),
+            card,
+            cx.listener(|this, _, _, cx| {
+                this.site_pick = None;
+                cx.notify();
+            }),
+        ))
     }
 
     /// Toasts (UX.md 4.2): drop the ones that faded out, redraw when the next one is due
@@ -970,6 +911,14 @@ impl Shell {
         .on_action(
             cx.listener(|this, _: &ClearSearch, window, cx| this.on_clear_search(window, cx)),
         )
+        .on_action(cx.listener(|this, _: &PlayerStop, window, cx| {
+            if this.state.read(cx).builtin.active {
+                if window.is_fullscreen() {
+                    window.toggle_fullscreen();
+                }
+                this.state.update(cx, |s, cx| s.stop_builtin_player(cx));
+            }
+        }))
     }
 
     /// Esc: closes the topmost open thing, else clears the selection, leaves the anime page
@@ -1001,6 +950,7 @@ impl Shell {
             || self.close_settings_select(cx)
             || self.schedule.update(cx, |p, cx| p.close_select(cx))
             || self.collections.update(cx, |p, cx| p.close_select(cx))
+            || self.now_playing.update(cx, |p, cx| p.close_popovers(cx))
         {
             cx.notify();
             return;
@@ -1009,17 +959,26 @@ impl Shell {
         if self.clear_selection(cx) {
             return;
         }
-        // Esc on the built-in player: close tracks menu -> exit full screen -> stop & return (#408).
+        // Consistent Esc ladder (#408, #413): OS fullscreen -> theater -> docked Now Playing -> mini bar.
         let (page, theater, builtin_active) = {
             let s = self.state.read(cx);
-            (s.page(), s.builtin.theater, s.builtin.active)
+            (
+                s.page(),
+                s.builtin.theater,
+                s.builtin.active || s.builtin.pending_stream.is_some(),
+            )
         };
-        if page == Page::NowPlaying && theater {
-            if self.player.update(cx, |p, cx| p.handle_escape(window, cx)) {
+        if page == Page::NowPlaying && builtin_active {
+            if window.is_fullscreen() {
+                window.toggle_fullscreen();
+                cx.notify();
                 return;
             }
-        } else if page == Page::NowPlaying && builtin_active {
-            // #413: Esc while docked in Now Playing shrinks to the bottom mini player bar.
+            if theater {
+                self.state
+                    .update(cx, |s, cx| s.set_builtin_theater(false, cx));
+                return;
+            }
             self.state.update(cx, |s, cx| s.leave_now_playing(cx));
             return;
         }
@@ -1130,7 +1089,7 @@ impl Render for Shell {
             self.enter_page(page, window, cx);
         }
 
-        // Unified Now Playing theater <-> carousel card transition (#408, #414).
+        // Unified Now Playing theater <-> carousel card morph (#408, #414).
         let reduced = cx.reduce_motion();
         let theater_want = {
             let s = self.state.read(cx);
@@ -1142,19 +1101,15 @@ impl Render for Shell {
             self.theater_anim = Animated::new(0.0, THEATER_MOTION);
             self.last_theater = false;
         } else if page_changed && theater_want {
-            // Opening straight into full-window playback from another page snaps directly to
-            // theater; docking to the carousel (ending or back arrow) animates smoothly 1.0 -> 0.0.
             self.theater_anim = Animated::new(1.0, THEATER_MOTION);
             self.last_theater = true;
-            self.player.update(cx, |p, cx| p.opened(window, cx));
+            self.now_playing
+                .update(cx, |p, cx| p.focus_player(window, cx));
         } else {
             if theater_want != self.last_theater {
                 self.last_theater = theater_want;
-                if theater_want {
-                    self.player.update(cx, |p, cx| p.opened(window, cx));
-                } else {
-                    self.focus(window, cx);
-                }
+                self.now_playing
+                    .update(cx, |p, cx| p.focus_player(window, cx));
             }
             self.theater_anim
                 .set_target(if theater_want { 1.0 } else { 0.0 }, reduced);
@@ -1163,94 +1118,14 @@ impl Render for Shell {
         if theater_moving {
             window.request_animation_frame();
         }
-        let animating_theater = page == Page::NowPlaying && theater_t > 0.001 && theater_t < 0.999;
-        self.now_playing
-            .update(cx, |p, cx| p.set_hide_center_video(animating_theater, cx));
-
-        // Fully expanded theater inside Page::NowPlaying.
-        if page == Page::NowPlaying && theater_t >= 0.999 {
-            return div()
-                .id("shell-root")
-                .key_context(SHELL_CONTEXT)
-                .track_focus(&self.focus)
-                .relative()
-                .size_full()
-                .bg(gpui::black())
-                .text_color(theme.text)
-                .font_family(typography.family.clone())
-                .text_size(ui_size(layout::TEXT_BODY))
-                .when(
-                    !window.is_fullscreen() && frame.corner_radius() > 0.0,
-                    |el| el.rounded(px(frame.corner_radius())).overflow_hidden(),
-                )
-                .map(|el| Self::with_app_actions(el, cx))
-                .child(self.player.clone())
-                .children(self.releases.clone())
-                .children(self.render_site_picker(window, cx))
-                .children(self.render_palette(window, cx))
-                .children(self.render_toasts(window, cx))
-                .children(
-                    (!window.is_fullscreen())
-                        .then(|| Self::render_resize_borders(frame))
-                        .into_iter()
-                        .flatten(),
-                )
-                .into_any_element();
-        }
-
-        // Morphing video overlay while animating between full-window theater and Now Playing's
-        // center carousel card.
-        let theater_morph = animating_theater.then(|| {
-            let vp = window.viewport_size();
-            let measured = self.now_playing.read(cx).center_card_bounds();
-            let card = if measured.size.width > px(1.0) && measured.size.height > px(1.0) {
-                measured
-            } else {
-                let panel_w = (f32::from(vp.width) - sidebar_w).max(320.0);
-                let cw = (panel_w * 0.48).clamp(320.0, 560.0);
-                let ch = cw * seiton_ui::episode::ART_ASPECT;
-                gpui::Bounds::new(
-                    point(
-                        px(sidebar_w + (panel_w - cw) * 0.5),
-                        px((f32::from(vp.height) - ch) * 0.44),
-                    ),
-                    gpui::size(px(cw), px(ch)),
-                )
-            };
-            let lerp = |a: f32, b: f32| a + (b - a) * theater_t;
-            let x = lerp(f32::from(card.origin.x), 0.0);
-            let y = lerp(f32::from(card.origin.y), 0.0);
-            let w = lerp(f32::from(card.size.width), f32::from(vp.width));
-            let h = lerp(f32::from(card.size.height), f32::from(vp.height));
-            let r = lerp(
-                seiton_ui::episode::ART_RADIUS,
-                if window.is_fullscreen() {
-                    0.0
-                } else {
-                    frame.corner_radius()
-                },
-            );
-            let (vframe, vdims) = {
+        let theater_layer_active = page == Page::NowPlaying
+            && {
                 let s = self.state.read(cx);
-                (s.builtin.surface.frame(), s.builtin.surface.dims())
-            };
-            div()
-                .id("theater-morph")
-                .absolute()
-                .inset_0()
-                .occlude()
-                .bg(gpui::black().opacity(theater_t * 0.92))
-                .child(
-                    div()
-                        .absolute()
-                        .left(px(x))
-                        .top(px(y))
-                        .w(px(w))
-                        .h(px(h))
-                        .rounded(px(r))
-                        .bg(gpui::black())
-                        .child(seiton_ui::video::video_view(vframe, vdims, r, |_, _| {})),
-                )
+                s.builtin.active || s.builtin.pending_stream.is_some()
+            }
+            && theater_t > 0.001;
+        self.now_playing.update(cx, |p, cx| {
+            p.set_hide_center_video(theater_layer_active, cx)
         });
 
         // The glow carries the corners of what it fills (see `seiton_ui::clip`).
@@ -1263,12 +1138,66 @@ impl Render for Shell {
             bottom_left: window_r,
             ..Default::default()
         });
-        // Tab order (#14): titlebar, then sidebar, then the page; menus and dialogs keep
-        // Tab inside themselves.
-        let sidebar = self.render_sidebar(sidebar_w, sidebar_bleed, sidebar_body, cx);
-        let handle = (!self.sidebar_rail && sidebar_w > 0.0)
+        // Always lay out the Shell + Now Playing column so `center_card_bounds` is always real
+        // and dialogs/menus/toasts never drop in theater mode.
+        let chrome_fade = if theater_layer_active {
+            (1.0 - theater_t).clamp(0.0, 1.0)
+        } else {
+            1.0
+        };
+        let sidebar = self
+            .render_sidebar(sidebar_w, sidebar_bleed, sidebar_body, cx)
+            .opacity(chrome_fade);
+        let handle = (!self.sidebar_rail && sidebar_w > 0.0 && chrome_fade > 0.01)
             .then(|| self.sidebar_handle(sidebar_w, &theme, cx));
-        let main = self.render_main(&theme, glow, window, cx);
+        let main = self
+            .render_main(&theme, glow, window, cx)
+            .opacity(chrome_fade);
+        let titlebar = div()
+            .absolute()
+            .top_0()
+            .left_0()
+            .right_0()
+            .h(px(layout::TITLEBAR_HEIGHT))
+            .opacity(chrome_fade)
+            .child(self.render_titlebar(frame, window, cx));
+
+        // Unified theater overlay rendered directly from NowPlayingPage above the chrome and
+        // below dialogs, menus, releases, palette and toasts.
+        let theater_layer = theater_layer_active.then(|| {
+            let caption_theme = if theme.is_dark() {
+                theme.clone()
+            } else {
+                seiton_ui::theme::Theme::new(
+                    seiton_ui::theme::ThemePreset::DEFAULT.background,
+                    theme.accent_pick,
+                    theme.surface_style,
+                )
+            };
+            let (cap_l, cap_r) = if window.is_fullscreen() {
+                (None, None)
+            } else {
+                (
+                    self.render_caption_side(
+                        crate::chrome::CaptionSide::Left,
+                        frame,
+                        window,
+                        &caption_theme,
+                        cx,
+                    ),
+                    self.render_caption_side(
+                        crate::chrome::CaptionSide::Right,
+                        frame,
+                        window,
+                        &caption_theme,
+                        cx,
+                    ),
+                )
+            };
+            self.now_playing.update(cx, |p, cx| {
+                p.render_theater_layer(theater_t, frame.corner_radius(), cap_l, cap_r, window, cx)
+            })
+        });
 
         div()
             .id("shell-root")
@@ -1282,9 +1211,10 @@ impl Render for Shell {
             .text_color(theme.text)
             .font_family(typography.family.clone())
             .text_size(ui_size(layout::TEXT_BODY))
-            .when(frame.corner_radius() > 0.0, |el| {
-                el.rounded(px(frame.corner_radius())).overflow_hidden()
-            })
+            .when(
+                !window.is_fullscreen() && frame.corner_radius() > 0.0,
+                |el| el.rounded(px(frame.corner_radius())).overflow_hidden(),
+            )
             .on_scroll_wheel(cx.listener(|this, ev, window, cx| {
                 this.on_swipe_wheel(ev, window, cx);
             }))
@@ -1305,7 +1235,8 @@ impl Render for Shell {
             .child(sidebar)
             .child(main)
             .children(handle)
-            .child(self.render_titlebar(frame, window, cx))
+            .child(titlebar)
+            .children(theater_layer)
             .children(self.render_drop_shelf(&theme, sidebar_w, window, cx))
             .children(self.render_menu(window, cx))
             .children(self.releases.clone())
@@ -1318,9 +1249,13 @@ impl Render for Shell {
             .children(self.render_palette(window, cx))
             .children(self.render_setup_helper(window, cx))
             .children(self.render_toasts(window, cx))
-            .children(theater_morph)
             .children(self.render_swipe(&theme, cx))
-            .children(Self::render_resize_borders(frame))
+            .children(
+                (!window.is_fullscreen())
+                    .then(|| Self::render_resize_borders(frame))
+                    .into_iter()
+                    .flatten(),
+            )
             .children(self.sidebar_drag_cover(cx))
             .into_any_element()
     }

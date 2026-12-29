@@ -81,3 +81,44 @@ fn libmpv_decodes_frames_tracks_and_chapters() {
 
     handle.send(EmbeddedCommand::Quit);
 }
+
+/// mpv does not report an unchanged property again, so the next episode, as long as the one
+/// before, came without a duration: no seek bar and never marked watched.
+#[test]
+#[ignore]
+fn next_file_of_the_same_length_reports_its_position() {
+    let path =
+        std::env::var("SEITON_TEST_VIDEO").expect("set SEITON_TEST_VIDEO to a local video file");
+    let next = std::env::temp_dir().join(format!("seiton-next-{}.mkv", std::process::id()));
+    std::fs::copy(&path, &next).expect("copy the video");
+    let next = next.to_string_lossy().into_owned();
+
+    let (player, rx) = EmbeddedPlayer::start().expect("start libmpv");
+    let handle = player.handle();
+    let plays = |path: &str| {
+        handle.send(EmbeddedCommand::Load {
+            path: path.into(),
+            start: 0.0,
+            sub_pref: None,
+            audio_pref: None,
+        });
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let mut opened = false;
+        while Instant::now() < deadline {
+            match rx.try_recv() {
+                Ok(EmbeddedEvent::Player(PlayerEvent::MediaChanged { path: Some(p), .. })) => {
+                    opened = p == path;
+                }
+                Ok(EmbeddedEvent::Player(PlayerEvent::Position { .. })) if opened => return true,
+                Ok(_) => {}
+                Err(_) => std::thread::sleep(Duration::from_millis(20)),
+            }
+        }
+        false
+    };
+    let (first, second) = (plays(&path), plays(&next));
+    handle.send(EmbeddedCommand::Quit);
+    let _ = std::fs::remove_file(&next);
+    assert!(first, "expected a position in the first file");
+    assert!(second, "expected a position in the next file");
+}

@@ -100,11 +100,7 @@ impl Shell {
             ));
         }
         let on_player = state.page() == crate::nav::Page::NowPlaying && state.builtin.theater;
-        let x = if on_player {
-            px(MARGIN + 8.0)
-        } else {
-            viewport.width - px(WIDTH + MARGIN + 8.0)
-        };
+        let x = viewport.width - px(WIDTH + MARGIN + 8.0);
         let bottom = viewport.height
             - px(if on_player {
                 PLAYER_BOTTOM_OFFSET

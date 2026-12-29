@@ -112,6 +112,11 @@ impl SharedFrame {
     pub fn latest(&self) -> Option<VideoFrame> {
         self.inner.lock().ok().and_then(|g| g.clone())
     }
+
+    /// Take the frame out, so its pixels (8 MB at 1080p) are handed on instead of copied.
+    pub fn take(&self) -> Option<VideoFrame> {
+        self.inner.lock().ok().and_then(|mut g| g.take())
+    }
 }
 
 /// Normalize ISO 639-1/2 language codes so `en` and `eng` or `ja` and `jpn` match (#409).

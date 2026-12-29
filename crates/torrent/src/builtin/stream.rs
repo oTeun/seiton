@@ -14,14 +14,18 @@ use std::io::SeekFrom;
 use std::net::{Ipv4Addr, SocketAddr};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncSeekExt, AsyncWriteExt, BufReader};
 use tokio::net::{TcpListener, TcpStream};
-use tokio::sync::{Notify, oneshot};
+use tokio::sync::{oneshot, watch};
 
 /// Chunk size for streaming from `FileStream` to the local loopback socket.
 const CHUNK_BYTES: usize = 64 * 1024;
 /// Maximum HTTP request header block we will read from localhost.
 const MAX_HEADER_LINES: usize = 64;
+/// Maximum HTTP request header size (8 KiB) and read timeout (5 s).
+const MAX_HEADER_BYTES: usize = 8 * 1024;
+const HEADER_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// Live buffer and transfer stats for an active stream (#401, #412).
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -39,9 +43,14 @@ pub struct StreamStats {
 ///
 /// Dropping or calling [`Self::stop`] shuts down the loopback server and drops any open
 /// `FileStream`, while leaving the torrent download running.
-#[derive(Clone)]
 pub struct StreamHandle {
     inner: Arc<StreamInner>,
+}
+
+impl Drop for StreamHandle {
+    fn drop(&mut self) {
+        self.stop();
+    }
 }
 
 struct StreamInner {
@@ -53,7 +62,7 @@ struct StreamInner {
     file_id: usize,
     total_len: u64,
     closed: AtomicBool,
-    shutdown: Notify,
+    shutdown_tx: watch::Sender<bool>,
     active: Mutex<Option<ActiveTransfer>>,
 }
 
@@ -93,6 +102,7 @@ impl StreamHandle {
             percent_encoding::utf8_percent_encode(&file_name, percent_encoding::NON_ALPHANUMERIC);
         let url = format!("http://127.0.0.1:{}/{token}/{encoded_name}", addr.port());
 
+        let (shutdown_tx, shutdown_rx) = watch::channel(false);
         let inner = Arc::new(StreamInner {
             url,
             token,
@@ -102,13 +112,13 @@ impl StreamHandle {
             file_id,
             total_len,
             closed: AtomicBool::new(false),
-            shutdown: Notify::new(),
+            shutdown_tx,
             active: Mutex::new(None),
         });
 
         let server_inner = inner.clone();
         tokio::spawn(async move {
-            accept_loop(listener, server_inner).await;
+            accept_loop(listener, server_inner, shutdown_rx).await;
         });
 
         Ok(Self { inner })
@@ -132,7 +142,7 @@ impl StreamHandle {
             {
                 let _ = tx.send(());
             }
-            self.inner.shutdown.notify_waiters();
+            let _ = self.inner.shutdown_tx.send(true);
         }
     }
 
@@ -206,8 +216,8 @@ pub async fn preload_first_half(
         }
         while *pause.borrow() {
             tokio::select! {
-                _ = stop.changed() => {
-                    if *stop.borrow() {
+                res = stop.changed() => {
+                    if res.is_err() || *stop.borrow() {
                         return Ok(read_total);
                     }
                 }
@@ -221,7 +231,12 @@ pub async fn preload_first_half(
         let want = ((target - read_total) as usize).min(buf.len());
         let n = tokio::select! {
             biased;
-            _ = stop.changed() => break,
+            res = stop.changed() => {
+                if res.is_err() || *stop.borrow() {
+                    break;
+                }
+                continue;
+            }
             r = stream.read(&mut buf[..want]) => r.map_err(|e| e.to_string())?,
         };
         if n == 0 {
@@ -283,11 +298,18 @@ pub fn merge_piece_segments(bits: impl IntoIterator<Item = bool>, total: usize) 
     out
 }
 
-async fn accept_loop(listener: TcpListener, inner: Arc<StreamInner>) {
+async fn accept_loop(
+    listener: TcpListener,
+    inner: Arc<StreamInner>,
+    mut shutdown_rx: watch::Receiver<bool>,
+) {
     loop {
+        if *shutdown_rx.borrow() || inner.closed.load(Ordering::Acquire) {
+            break;
+        }
         let accepted = tokio::select! {
             biased;
-            _ = inner.shutdown.notified() => break,
+            _ = shutdown_rx.changed() => break,
             res = listener.accept() => res,
         };
         let Ok((socket, _)) = accepted else {
@@ -297,18 +319,38 @@ async fn accept_loop(listener: TcpListener, inner: Arc<StreamInner>) {
             break;
         }
         let inner = inner.clone();
+        let conn_shutdown = shutdown_rx.clone();
         tokio::spawn(async move {
-            let _ = handle_connection(socket, inner).await;
+            let _ = handle_connection(socket, inner, conn_shutdown).await;
         });
     }
 }
 
-async fn handle_connection(socket: TcpStream, inner: Arc<StreamInner>) -> std::io::Result<()> {
+async fn handle_connection(
+    socket: TcpStream,
+    inner: Arc<StreamInner>,
+    mut shutdown_rx: watch::Receiver<bool>,
+) -> std::io::Result<()> {
     let _ = socket.set_nodelay(true);
     let mut reader = BufReader::new(socket);
 
+    // Read HTTP request line + headers with size cap, timeout, and shutdown awareness.
+    let mut header_bytes = 0usize;
     let mut request_line = String::new();
-    if reader.read_line(&mut request_line).await? == 0 {
+    let got = tokio::time::timeout(HEADER_TIMEOUT, async {
+        tokio::select! {
+            biased;
+            _ = shutdown_rx.changed() => Ok(0),
+            r = reader.read_line(&mut request_line) => r,
+        }
+    })
+    .await
+    .map_err(|_| std::io::Error::new(std::io::ErrorKind::TimedOut, "header timeout"))??;
+    if got == 0 || *shutdown_rx.borrow() {
+        return Ok(());
+    }
+    header_bytes += got;
+    if header_bytes > MAX_HEADER_BYTES {
         return Ok(());
     }
     let mut parts = request_line.split_whitespace();
@@ -318,7 +360,20 @@ async fn handle_connection(socket: TcpStream, inner: Arc<StreamInner>) -> std::i
     let mut range_header: Option<String> = None;
     for _ in 0..MAX_HEADER_LINES {
         let mut line = String::new();
-        if reader.read_line(&mut line).await? == 0 || line == "\r\n" || line == "\n" {
+        let n = tokio::time::timeout(HEADER_TIMEOUT, async {
+            tokio::select! {
+                biased;
+                _ = shutdown_rx.changed() => Ok(0),
+                r = reader.read_line(&mut line) => r,
+            }
+        })
+        .await
+        .map_err(|_| std::io::Error::new(std::io::ErrorKind::TimedOut, "header timeout"))??;
+        header_bytes += n;
+        if n == 0 || *shutdown_rx.borrow() || header_bytes > MAX_HEADER_BYTES {
+            break;
+        }
+        if line == "\r\n" || line == "\n" {
             break;
         }
         if let Some((name, val)) = line.split_once(':')
@@ -326,6 +381,9 @@ async fn handle_connection(socket: TcpStream, inner: Arc<StreamInner>) -> std::i
         {
             range_header = Some(val.trim().to_string());
         }
+    }
+    if *shutdown_rx.borrow() || header_bytes > MAX_HEADER_BYTES {
+        return Ok(());
     }
 
     let mut socket = reader.into_inner();
@@ -413,10 +471,13 @@ async fn handle_connection(socket: TcpStream, inner: Arc<StreamInner>) -> std::i
         id: transfer_id,
     };
 
+    if *shutdown_rx.borrow() || inner.closed.load(Ordering::Acquire) {
+        return Ok(());
+    }
     let stream = tokio::select! {
         biased;
         _ = &mut cancel_rx => return Ok(()),
-        _ = inner.shutdown.notified() => return Ok(()),
+        _ = shutdown_rx.changed() => return Ok(()),
         s = inner.torrent.clone().stream(inner.file_id) => match s {
             Ok(s) => s,
             Err(_) => return Ok(()),
@@ -430,20 +491,27 @@ async fn handle_connection(socket: TcpStream, inner: Arc<StreamInner>) -> std::i
     let mut remaining = len;
     let mut buf = vec![0u8; CHUNK_BYTES];
     while remaining > 0 {
-        if inner.closed.load(Ordering::Acquire) {
+        if *shutdown_rx.borrow() || inner.closed.load(Ordering::Acquire) {
             break;
         }
         let want = (remaining as usize).min(buf.len());
         let read = tokio::select! {
             biased;
             _ = &mut cancel_rx => break,
-            _ = inner.shutdown.notified() => break,
+            _ = shutdown_rx.changed() => break,
             r = stream.read(&mut buf[..want]) => r?,
         };
         if read == 0 {
             break;
         }
-        socket.write_all(&buf[..read]).await?;
+        // Race socket write against cancellation/shutdown so a paused player cannot pin the
+        // FileStream permit after `stop()` or a superseding seek.
+        tokio::select! {
+            biased;
+            _ = &mut cancel_rx => break,
+            _ = shutdown_rx.changed() => break,
+            w = socket.write_all(&buf[..read]) => w?,
+        }
         remaining -= read as u64;
     }
     let _ = socket.flush().await;

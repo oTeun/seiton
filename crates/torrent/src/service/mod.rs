@@ -696,7 +696,20 @@ impl TorrentService {
         if self.state().settings.download.client != ClientKind::Builtin {
             return None;
         }
-        self.inner.builtin.find_downloading_file(media_id, episode)
+        let downloads = self.downloads();
+        self.inner
+            .builtin
+            .find_downloading_file(media_id, episode, |hash| {
+                downloads
+                    .iter()
+                    .filter(|d| {
+                        d.media_id == Some(media_id)
+                            && (d.info_hash.as_deref())
+                                .is_some_and(|h| h.eq_ignore_ascii_case(hash))
+                    })
+                    .map(|d| d.episodes_list())
+                    .find(|episodes| !episodes.is_empty())
+            })
     }
 
     /// Open a local HTTP Range stream for a file in the built-in torrent client (#398).

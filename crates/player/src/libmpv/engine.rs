@@ -2,8 +2,8 @@
 
 use std::ffi::{CStr, c_char, c_double, c_int, c_void};
 use std::ptr;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 use std::thread;
 
 use async_channel::{Receiver, Sender};
@@ -39,6 +39,7 @@ const OBS_DWIDTH: u64 = 12;
 const OBS_DHEIGHT: u64 = 13;
 const OBS_SID: u64 = 14;
 const OBS_AID: u64 = 15;
+const OBS_PAUSED_FOR_CACHE: u64 = 16;
 
 /// Commands sent from the app to the built-in libmpv engine.
 #[derive(Clone, Debug)]
@@ -85,27 +86,40 @@ pub enum EmbeddedEvent {
     },
     /// A new video frame is stored in [`SharedFrame`] (monotonic sequence number).
     FrameReady(u64),
+    /// Network/stream cache stall state (`paused-for-cache`, #401, #412).
+    Buffering(bool),
     Error(String),
 }
 
 /// Wakes the libmpv thread without waiting for `mpv_wait_event`'s timeout.
+///
+/// The mutex guards `handle` across both `mpv_wakeup` and `mpv_terminate_destroy`, eliminating
+/// any use-after-free window during shutdown.
 struct WakeToken {
     lib: Arc<LibMpv>,
-    handle: *mut MpvHandle,
-    alive: AtomicBool,
+    handle: Mutex<Option<*mut MpvHandle>>,
 }
 
 // SAFETY: `mpv_wakeup` is explicitly thread-safe in libmpv's C API while `handle` is alive,
-// and `alive` is set to false before `mpv_terminate_destroy` runs.
+// and `handle` is cleared under the mutex before `mpv_terminate_destroy` runs.
 unsafe impl Send for WakeToken {}
-// SAFETY: Same as Send — only `mpv_wakeup` is called through `WakeToken`.
+// SAFETY: Same as Send — only `mpv_wakeup` is called through `WakeToken` while holding the mutex.
 unsafe impl Sync for WakeToken {}
 
 impl WakeToken {
     fn wake(&self) {
-        if self.alive.load(Ordering::Acquire) {
-            // SAFETY: `alive` is cleared before `mpv_terminate_destroy` in the worker thread.
-            unsafe { (self.lib.wakeup)(self.handle) };
+        if let Ok(guard) = self.handle.lock()
+            && let Some(h) = *guard
+        {
+            // SAFETY: Holding `self.handle` guarantees `cleanup` cannot call
+            // `mpv_terminate_destroy` until this `mpv_wakeup` returns.
+            unsafe { (self.lib.wakeup)(h) };
+        }
+    }
+
+    fn invalidate(&self) {
+        if let Ok(mut guard) = self.handle.lock() {
+            *guard = None;
         }
     }
 }
@@ -274,6 +288,11 @@ fn run_worker(
         ("embeddedfonts", "yes"),
         ("audio-client-name", "Seiton"),
         ("audio-fallback-to-null", "yes"),
+        ("network-timeout", "30"),
+        (
+            "stream-lavf-o",
+            "reconnect=1,reconnect_streamed=1,reconnect_delay_max=5",
+        ),
         ("terminal", "no"),
     ];
     for &(k, v) in options {
@@ -338,6 +357,7 @@ fn run_worker(
         (OBS_DHEIGHT, "dheight", MPV_FORMAT_INT64),
         (OBS_SID, "sid", MPV_FORMAT_STRING),
         (OBS_AID, "aid", MPV_FORMAT_STRING),
+        (OBS_PAUSED_FOR_CACHE, "paused-for-cache", MPV_FORMAT_FLAG),
     ];
     for &(id, name, fmt) in observed {
         let _ = lib.observe(handle, id, name, fmt);
@@ -345,8 +365,7 @@ fn run_worker(
 
     let wake = Arc::new(WakeToken {
         lib: lib.clone(),
-        handle,
-        alive: AtomicBool::new(true),
+        handle: Mutex::new(Some(handle)),
     });
     let notify = Box::new(RenderNotify {
         needs_render: AtomicBool::new(false),
@@ -452,8 +471,9 @@ fn cleanup(
     frame_slot: &SharedFrame,
 ) {
     frame_slot.clear();
-    // Prevent any late wakeup call before destroying the handle.
-    wake.alive.store(false, Ordering::Release);
+    // Prevent any late wakeup call before destroying the handle (blocks until any in-flight
+    // `mpv_wakeup` finishes).
+    wake.invalidate();
     // SAFETY: Detach callback before freeing the render context.
     unsafe { (lib.render_context_set_update_callback)(render_ctx, None, ptr::null_mut()) };
     // SAFETY: libmpv requires `mpv_render_context_free` BEFORE `mpv_terminate_destroy`.
@@ -482,6 +502,12 @@ fn apply_command(
         } => {
             state.pending_sub_pref = sub_pref;
             state.pending_audio_pref = audio_pref;
+            // Reset path & track selections so reloading the same path always fires MediaChanged
+            // and "Subtitles off" on one anime never bleeds into the next.
+            state.path = None;
+            state.at_end = false;
+            let _ = lib.set_property_str(handle, "sid", "auto");
+            let _ = lib.set_property_str(handle, "aid", "auto");
             let start_str = if start > 0.05 && start.is_finite() {
                 format!("{start:.2}")
             } else {
@@ -497,7 +523,12 @@ fn apply_command(
             let _ = lib.set_property_flag(handle, "pause", p);
         }
         EmbeddedCommand::TogglePause => {
-            let _ = lib.set_property_flag(handle, "pause", !state.paused);
+            if state.at_end {
+                let _ = lib.run_command(handle, &["seek", "0", "absolute+exact"]);
+                let _ = lib.set_property_flag(handle, "pause", false);
+            } else {
+                let _ = lib.set_property_flag(handle, "pause", !state.paused);
+            }
         }
         EmbeddedCommand::Seek(secs) if secs.is_finite() => {
             let s = format!("{:.3}", secs.max(0.0));
@@ -640,6 +671,13 @@ fn handle_property(
         }
         OBS_TIME_POS => {
             state.time_pos = prop_f64(prop);
+            // mpv does not report a property again when it stays the same, so the duration of a
+            // file as long as the one before has to be asked for.
+            if state.time_pos.is_some() && state.duration.is_none() {
+                state.duration = lib
+                    .get_property_json(handle, "duration")
+                    .and_then(|v| v.as_f64());
+            }
             emit_position(state, ev_tx);
         }
         OBS_DURATION => {
@@ -668,6 +706,11 @@ fn handle_property(
             {
                 state.at_end = eof;
                 let _ = ev_tx.try_send(EmbeddedEvent::Player(PlayerEvent::AtEnd(eof)));
+            }
+        }
+        OBS_PAUSED_FOR_CACHE => {
+            if let Some(buffering) = prop_flag(prop) {
+                let _ = ev_tx.try_send(EmbeddedEvent::Buffering(buffering));
             }
         }
         OBS_VOLUME => {

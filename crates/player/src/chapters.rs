@@ -99,23 +99,32 @@ pub fn active_skip(chapters: &[Chapter], pos: f64, duration: f64) -> Option<Skip
     Some(SkipSegment { kind, start, end })
 }
 
+/// Start timestamp (seconds) of a real Ending chapter, if the file has one (#414).
+///
+/// Unlike [`next_episode_prompt_at`], returns `None` for files without a usable ending chapter so
+/// chapterless files never shrink or interrupt playback mid-story.
+pub fn ending_chapter_start(chapters: &[Chapter], duration: f64) -> Option<f64> {
+    if !duration.is_finite() || duration <= 2.0 {
+        return None;
+    }
+    let ed = chapters
+        .iter()
+        .rev()
+        .find(|c| classify_chapter(&c.title) == Some(SkipKind::Ending))?;
+    let start = ed.time.clamp(0.0, duration);
+    (duration - start >= 1.5).then_some(start)
+}
+
 /// Timestamp (seconds) when the "Next episode" card should appear (#414):
 /// - At the start of the Ending chapter when the file has one, OR
 /// - Near the end (last 8%, clamped to 15..=90 s; or 85% for short clips) when the file has no
 ///   usable ending chapter.
 pub fn next_episode_prompt_at(chapters: &[Chapter], duration: f64) -> Option<f64> {
+    if let Some(start) = ending_chapter_start(chapters, duration) {
+        return Some(start);
+    }
     if !duration.is_finite() || duration <= 2.0 {
         return None;
-    }
-    if let Some(ed) = chapters
-        .iter()
-        .rev()
-        .find(|c| classify_chapter(&c.title) == Some(SkipKind::Ending))
-    {
-        let start = ed.time.clamp(0.0, duration);
-        if duration - start >= 1.5 {
-            return Some(start);
-        }
     }
     let tail = if duration < 20.0 {
         (duration * 0.15).max(1.5)

@@ -392,7 +392,6 @@ impl AppState {
                 let out = self.now.session.position(time_pos, duration);
                 let acted = !out.is_empty();
                 self.handle_outputs(out, cx);
-                self.maybe_preload_next(cx);
                 // #246: mpv reports the position many times a second. Draw only when something
                 // shown changed; pure clock ticks notify only the Shell nowbar and NowPlayingPage.
                 if !acted && !saved && phase == self.now.phase() {
@@ -572,24 +571,15 @@ impl AppState {
         {
             return Some((r.anime_id, next));
         }
-        if cfg!(feature = "stream-playback") {
-            if self
+        if cfg!(feature = "stream-playback")
+            && self.torrent.settings.download.client == seiton_torrent::ClientKind::Builtin
+            && self
                 .services
                 .torrents
                 .downloading_episode(r.anime_id, next)
                 .is_some()
-            {
-                return Some((r.anime_id, next));
-            }
-            let upcoming = self.anime(r.anime_id).is_some_and(|a| {
-                matches!(
-                    seiton_core::episodes::airing(a, next, None, Self::today()),
-                    seiton_core::episodes::Airing::Upcoming { .. }
-                )
-            });
-            if !upcoming && self.connectivity != seiton_sync::Connectivity::Offline {
-                return Some((r.anime_id, next));
-            }
+        {
+            return Some((r.anime_id, next));
         }
         None
     }
@@ -613,9 +603,11 @@ impl AppState {
     /// When the built-in player finishes an episode whose next episode has not aired yet, closes
     /// playback (#414).
     fn episode_over(&mut self, how: Stop, watched: bool, cx: &mut Context<Self>) {
-        // #414: Not aired yet -> close the built-in player at the end.
+        // #414: Not aired yet -> close the built-in player only after a real watched ending
+        // (never on a premature stream EOF at 10%).
         if self.builtin.active
             && how == Stop::End
+            && watched
             && let Some(rec) = self.now.recognized.as_ref()
             && rec.number > 0
             && rec.total.is_none_or(|t| rec.number < t)
@@ -632,7 +624,7 @@ impl AppState {
                 return;
             }
         }
-        if !self.settings.mpv.auto_next {
+        if self.builtin.active && !self.settings.mpv.auto_next {
             self.stop_countdown(cx);
             return;
         }

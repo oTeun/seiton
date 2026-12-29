@@ -30,6 +30,11 @@ on:
         description: "Build the Linux packages (GitHub-hosted runner)"
         type: boolean
         default: true
+      player:
+        description: "Test the built-in player: compile its features in and ship libmpv (Windows only)"
+        type: boolean
+        # Off until #411: the features are unfinished, and libmpv adds about 30 MB to a download.
+        default: false
       macos:
         description: "Build the experimental, unsigned macOS .dmg (GitHub-hosted runner)"
         type: boolean
@@ -191,7 +196,7 @@ jobs:
       # gpui compiles its HLSL shaders with fxc.exe from the Windows SDK in release builds.
       # The AniList client secret enables the authorization code login; builds without it
       # fall back to the implicit grant.
-      - run: cargo build --release -p seiton
+      - run: cargo build --release -p seiton ${{ inputs.player && '--features stream-playback,builtin-player' || '' }}
         env:
           SEITON_ANILIST_CLIENT_SECRET: ${{ secrets.ANILIST_CLIENT_SECRET }}
           # #191: line tables in a separate symbol file (kept as a workflow artifact, never
@@ -217,6 +222,19 @@ jobs:
           $size = (Get-Item "$dir/seiton.exe").Length / 1MB
           "seiton.exe: {0:N1} MB" -f $size
           if ($size -gt 30) { throw "release binary is over the 30 MB budget" }
+
+      # #405: pinned build, checked against its sha256 before it is unpacked.
+      - name: libmpv
+        if: inputs.player
+        shell: pwsh
+        run: |
+          $archive = "$env:RUNNER_TEMP\libmpv.7z"
+          Invoke-WebRequest -OutFile $archive https://github.com/shinchiro/mpv-winbuild-cmake/releases/download/20261210/mpv-dev-x86_64-20261210-git-afd386480c.7z
+          $hash = (Get-FileHash $archive -Algorithm SHA256).Hash
+          if ($hash -ne '9f7cb0c52e4e1297aa5ab2e33fe59273b81646a8d93b9361042d8d4c875d3af5') { throw "libmpv checksum mismatch: $hash" }
+          7z e $archive "-odist/seiton" libmpv-2.dll -y
+          if ($LASTEXITCODE -ne 0) { throw "could not unpack libmpv" }
+          "libmpv-2.dll: {0:N1} MB" -f ((Get-Item dist/seiton/libmpv-2.dll).Length / 1MB)
 
       # Sign seiton.exe before it goes into the portable zip and the installer.
       - name: Sign seiton.exe (Azure Artifact Signing)

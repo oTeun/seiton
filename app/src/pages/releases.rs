@@ -451,17 +451,20 @@ impl Releases {
                 s.show_changed(cx);
             }
             let svc = &s.services.torrents;
-            let res = svc.download_release_checked(
-                of.id,
-                Self::want(of, svc),
-                t,
-                allow_replace || play_on_pick,
-            );
+            let res = svc.download_release_checked(of.id, Self::want(of, svc), t, allow_replace);
             s.torrent.no_match.remove(&(of.id, of.n));
             s.torrent.downloads = svc.downloads();
             s.torrent.version += 1;
-            if play_on_pick && res != DownloadResult::NeedsConfirmReplace {
-                s.wait_and_stream_episode(of.id, of.n, t.torrent.name.clone(), None, cx);
+            if play_on_pick && matches!(res, DownloadResult::Queued(_)) {
+                let expected_hash = crate::episode_downloads::provider_torrent_hash(&t.torrent);
+                s.wait_and_stream_episode(
+                    of.id,
+                    of.n,
+                    t.torrent.name.clone(),
+                    expected_hash,
+                    None,
+                    cx,
+                );
             }
             cx.notify();
             res

@@ -172,7 +172,10 @@ pub fn bind_keys(cx: &mut App) {
     let mut shadows = vec![
         KeyBinding::new("space", NoAction, Some(INPUT_CONTEXT)),
         KeyBinding::new("space", NoAction, Some(seiton_ui::focus::CONTROL)),
-        // Built-in player contextual keys (#408): active only on Page::Player.
+        // Built-in player contextual keys (#408, #413): Q stops built-in playback anywhere except
+        // inside a text input; the rest apply on the unified Now Playing surface.
+        KeyBinding::new("q", PlayerStop, Some(SHELL_CONTEXT)),
+        KeyBinding::new("q", NoAction, Some(INPUT_CONTEXT)),
         KeyBinding::new("space", PlayerTogglePause, Some(PLAYER_CONTEXT)),
         KeyBinding::new("left", PlayerSeekBack, Some(PLAYER_CONTEXT)),
         KeyBinding::new("right", PlayerSeekForward, Some(PLAYER_CONTEXT)),

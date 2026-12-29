@@ -153,20 +153,6 @@ impl SettingsView {
                 ),
             );
         }
-        if cfg!(feature = "stream-playback") {
-            section = section.row(
-                theme,
-                "Preload next episode",
-                "",
-                self.setting_toggle(
-                    theme,
-                    "mpv-preload-next",
-                    s.mpv.preload_next,
-                    |s, v| s.mpv.preload_next = v,
-                    cx,
-                ),
-            );
-        }
         if !is_builtin {
             section = section
                 .row(

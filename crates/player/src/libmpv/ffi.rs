@@ -3,7 +3,7 @@
 //! Loaded lazily at runtime via [`libloading`] so Seiton has no link-time dependency on libmpv,
 //! keeps its cold-start budget, and degrades cleanly to external mpv when the library is absent.
 
-use std::ffi::{CStr, CString, c_char, c_double, c_int, c_void};
+use std::ffi::{CStr, CString, c_char, c_double, c_int, c_ulong, c_void};
 use std::fmt;
 use std::path::PathBuf;
 use std::ptr;
@@ -144,7 +144,7 @@ impl std::error::Error for LibMpvError {}
 
 // ---- Dynamic symbol table --------------------------------------------------------------
 
-type FnClientApiVersion = unsafe extern "C" fn() -> u64;
+type FnClientApiVersion = unsafe extern "C" fn() -> c_ulong;
 type FnCreate = unsafe extern "C" fn() -> *mut MpvHandle;
 type FnInitialize = unsafe extern "C" fn(*mut MpvHandle) -> c_int;
 type FnSetOptionString =
@@ -243,7 +243,20 @@ impl LibMpv {
         for path in &candidates {
             // SAFETY: Loading a dynamic library by name/path via OS dlopen/LoadLibrary.
             match unsafe { Library::new(path) } {
-                Ok(lib) => return Self::from_library(lib),
+                Ok(lib) => match Self::from_library(lib) {
+                    Ok(loaded) => {
+                        let (major, minor) = loaded.api_version();
+                        if major == 2 {
+                            return Ok(loaded);
+                        }
+                        tracing::debug!(
+                            "Skipping libmpv at {path}: unsupported client API {major}.{minor}"
+                        );
+                    }
+                    Err(e) => {
+                        tracing::debug!("Skipping libmpv at {path}: {e}");
+                    }
+                },
                 Err(e) => last_err = Some(e),
             }
         }
@@ -293,7 +306,9 @@ impl LibMpv {
 
     pub fn api_version(&self) -> (u32, u32) {
         // SAFETY: `mpv_client_api_version` takes no arguments and returns `(major << 16) | minor`.
-        let v = unsafe { (self.client_api_version)() };
+        // `c_ulong` is `u32` on Windows and `u64` on 64-bit Unix.
+        #[allow(clippy::useless_conversion)]
+        let v = u64::from(unsafe { (self.client_api_version)() });
         ((v >> 16) as u32, (v & 0xffff) as u32)
     }
 

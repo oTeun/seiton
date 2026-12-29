@@ -409,6 +409,10 @@ impl AppState {
             Some((path.to_path_buf(), size))
         });
         if let Some((path, size)) = local {
+            // Stop any prior stream so old segments / "Too slow" state never bleed onto a local file.
+            // The epoch drops a search or stream that is still opening.
+            self.builtin.playback_epoch += 1;
+            self.stop_active_stream();
             let start = if resume {
                 self.resume_start(id, n, size)
             } else {

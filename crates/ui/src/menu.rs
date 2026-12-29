@@ -105,6 +105,56 @@ pub fn float_at(
         .into_any_element()
 }
 
+/// Like [`float`], opening upward above its parent (`gap` px above the trigger's top edge)
+/// so controls near the bottom of the window stay uncovered.
+pub fn float_above(
+    id: impl Into<ElementId>,
+    card: Div,
+    gap: f32,
+    align_right: bool,
+    dismiss: impl Fn(&MouseDownEvent, &mut Window, &mut App) + 'static,
+) -> AnyElement {
+    let id = id.into();
+    let scrim = anchored().position(point(px(0.0), px(0.0))).child(
+        div()
+            .id("menu-scrim")
+            .size(px(SCRIM_SIZE))
+            .occlude()
+            .on_any_mouse_down(move |ev, window, cx| {
+                cx.stop_propagation();
+                dismiss(ev, window, cx);
+            }),
+    );
+    let anchor = if align_right {
+        Anchor::BottomRight
+    } else {
+        Anchor::BottomLeft
+    };
+    let card = anchored()
+        .anchor(anchor)
+        .offset(point(px(0.0), px(-gap)))
+        .snap_to_window_with_margin(px(layout::SPACE_SM))
+        .child(crate::motion::menu_in(
+            id,
+            div()
+                .occlude()
+                .on_any_mouse_down(|_, _, cx| cx.stop_propagation())
+                .child(frosted(layout::CARD_RADIUS, card)),
+        ));
+    let pin = div().absolute().top_0();
+    let pin = if align_right {
+        pin.right_0()
+    } else {
+        pin.left_0()
+    };
+    pin.child(
+        deferred(div().child(scrim).child(card))
+            .priority(1)
+            .into_any_element(),
+    )
+    .into_any_element()
+}
+
 /// Where a menu card was last drawn. Submenus are placed beside it, and presses inside it are
 /// not outside the menu.
 pub type CardBounds = Rc<Cell<Bounds<Pixels>>>;

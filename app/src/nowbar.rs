@@ -69,9 +69,9 @@ impl Shell {
                         })),
                 )
                 .child(
-                    icon_button(theme, Icon::Fullscreen, true)
+                    icon_button(theme, Icon::Theater, true)
                         .id("np-mini-expand")
-                        .tooltip(text_tooltip("Full player"))
+                        .tooltip(text_tooltip("Expand player"))
                         .on_click(cx.listener(|this, _, _, cx| {
                             cx.stop_propagation();
                             this.state.update(cx, |s, cx| {
@@ -115,9 +115,7 @@ impl Shell {
                 .cursor_pointer()
                 .on_click(cx.listener(|this, _, _, cx| {
                     this.state.update(cx, |s, cx| {
-                        if s.builtin.active {
-                            s.set_builtin_theater(true, cx);
-                        }
+                        s.set_builtin_theater(false, cx);
                         s.navigate(Page::NowPlaying, cx);
                     });
                 }))
@@ -289,9 +287,7 @@ impl Shell {
                 .cursor_pointer()
                 .on_click(cx.listener(|this, _, _, cx| {
                     this.state.update(cx, |s, cx| {
-                        if s.builtin.active {
-                            s.set_builtin_theater(true, cx);
-                        }
+                        s.set_builtin_theater(false, cx);
                         s.navigate(Page::NowPlaying, cx);
                     });
                 }))

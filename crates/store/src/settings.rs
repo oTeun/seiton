@@ -193,7 +193,7 @@ impl Default for MpvSettings {
             resume: true,
             volume: 100,
             auto_next: true,
-            preload_next: true,
+            preload_next: false,
         }
     }
 }

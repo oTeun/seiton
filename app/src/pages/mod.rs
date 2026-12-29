@@ -17,7 +17,6 @@ mod list_library;
 mod menu_items;
 pub(crate) mod now_playing;
 mod play_menu;
-pub(crate) mod player;
 pub(crate) mod releases;
 pub(crate) mod schedule;
 mod selection;

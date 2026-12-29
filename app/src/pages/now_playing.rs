@@ -1,15 +1,16 @@
 //! Now Playing page (NAV-12, NP-01): one column that stays the same whatever happens: the name of
 //! the anime, the episode in the middle of the carousel below it, the bar with how far that one
-//! is, and one row of buttons. When the episode is over the carousel glides on to the next one,
-//! which starts by itself. For media that was not recognized the cards are the anime it can be
-//! (NP-12).
+//! is, and one row of buttons. When the built-in player is active (#408, #414), the episode plays
+//! directly inside this surface, expanding smoothly to full-window theater and morphing back down
+//! into the carousel card at the ending.
 //!
 //! The page is its own view (#299): it asks the [`Shell`] for app-wide things (the anime page,
 //! the search, off-list anime) through [`NowPlayingEvent`]s.
 
 mod carousel;
-mod finale;
 mod player;
+mod theater;
+mod tracks;
 mod wash;
 mod watched;
 
@@ -20,13 +21,14 @@ use std::time::{Duration, Instant};
 
 use gpui::{
     AnyElement, App, Bounds, Context, CursorStyle, DispatchPhase, Div, Entity, EventEmitter,
-    FontWeight, Hsla, InteractiveElement as _, IntoElement, MouseButton, MouseDownEvent,
-    MouseMoveEvent, MouseUpEvent, ParentElement as _, Pixels, Point, Render, ScrollDelta,
-    ScrollHandle, ScrollWheelEvent, SharedString, StatefulInteractiveElement as _, Styled as _,
-    TextRun, Window, canvas, div, prelude::FluentBuilder as _, px,
+    FocusHandle, FontWeight, Hsla, InteractiveElement as _, IntoElement, MouseButton,
+    MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement as _, Pixels, Point, Render,
+    ScrollDelta, ScrollHandle, ScrollWheelEvent, SharedString, Stateful,
+    StatefulInteractiveElement as _, Styled as _, TextRun, Window, black, canvas, div,
+    prelude::FluentBuilder as _, px,
 };
 use seiton_core::episodes::{Airing, airing, episode_count};
-use seiton_core::{Anime, AnimeId, FuzzyDate, ListStatus};
+use seiton_core::{Anime, AnimeId, FuzzyDate, ListStatus, RelationType};
 use seiton_mapping::AnimeMapping;
 use seiton_ui::cut_text::cut_text;
 use seiton_ui::episode::{
@@ -35,14 +37,13 @@ use seiton_ui::episode::{
 };
 use seiton_ui::focus;
 use seiton_ui::frost::sides_faded;
-use seiton_ui::icons::{Icon, icon};
 use seiton_ui::motion::fade_quick;
 use seiton_ui::theme::{Theme, grey, layout, mix};
 use seiton_ui::typography::ui_size;
 use seiton_ui::video::video_view;
 
 use self::carousel::{About, Centre, Go, Place, Stage, two_lines};
-use self::player::{PendingSeek, SeekDrag};
+use self::player::{PendingSeek, SEEK_STEP_SECS, SeekDrag, SeekHover};
 use self::wash::Wash;
 use self::watched::{Bar, Standing, download_text, is_shown};
 use super::anime_episodes::{episode_caption, episode_ref};
@@ -51,6 +52,10 @@ use super::cards::CardHost as _;
 use super::releases::EpisodeRef;
 use super::schedule::strip::Strip;
 use super::slider::Slot;
+use crate::actions::{
+    PLAYER_CONTEXT, PlayerSeekBack, PlayerSeekForward, PlayerStop, PlayerToggleFullscreen,
+    PlayerToggleMute, PlayerTogglePause, PlayerVolumeDown, PlayerVolumeUp,
+};
 use crate::episode_downloads::{EpisodeClick, EpisodeOffer};
 use crate::playing::Recognized;
 use crate::shell::{ContextMenu, Shell};
@@ -60,7 +65,7 @@ use crate::stills::{EpisodeImage, anime_image, episode_image};
 /// How many anime an unrecognized file can choose from (NP-12).
 const CANDIDATES: usize = 10;
 /// Width of the player, and the most of the line above the carousel.
-const COLUMN_W: f32 = 720.0;
+pub(super) const COLUMN_W: f32 = 720.0;
 /// A card beside the middle under the pointer.
 const HOVER_OPACITY: f32 = 0.85;
 /// A sideways scroll of this much at once is a notch of a wheel: one episode.
@@ -69,6 +74,10 @@ const NOTCH: f32 = 60.0;
 const NOTCH_PAUSE: Duration = Duration::from_millis(70);
 /// The fingers have left the touchpad: the carousel comes to rest on an episode.
 const PAN_IDLE: Duration = Duration::from_millis(130);
+/// Hide theater controls after this much pointer inactivity while playing (#408).
+const IDLE_HIDE: Duration = Duration::from_millis(2500);
+/// Up / Down arrow volume step in percent (#408).
+const VOLUME_STEP: f64 = 5.0;
 
 /// An episode, and where its releases open.
 type ReleaseAnchor = (EpisodeRef, Bounds<Pixels>);
@@ -82,6 +91,8 @@ struct Playing {
     /// mpv still has it open, also at its end.
     open: bool,
     paused: bool,
+    /// Built-in player is waiting for the first frame of a stream (#400, #401).
+    buffering: bool,
     recognized: Option<Recognized>,
     position: Option<(f64, f64)>,
     media: MediaKey,
@@ -102,6 +113,16 @@ impl Playing {
     }
 }
 
+/// Sequel anime shown as the next carousel card after the final episode (#417).
+#[derive(Clone)]
+struct SequelCard {
+    id: AnimeId,
+    title: SharedString,
+    date: Option<String>,
+    on_list: bool,
+    anime: Option<Anime>,
+}
+
 /// What the carousel knows about the anime: read once per draw, from memory only (#125).
 struct Show {
     id: AnimeId,
@@ -114,11 +135,18 @@ struct Show {
     available: Vec<u32>,
     away: Vec<u32>,
     today: FuzzyDate,
+    /// Sequel card appended at `episodes.1 + 1` once the finale ends (#417).
+    sequel: Option<SequelCard>,
 }
 
 impl Show {
     fn meta(&self, n: u32) -> Option<&seiton_mapping::EpisodeMeta> {
         self.mapping.as_deref()?.episode(n)
+    }
+
+    /// Slot index of the sequel card when present.
+    fn sequel_slot(&self) -> Option<u32> {
+        self.sequel.as_ref().map(|_| self.episodes.1 + 1)
     }
 }
 
@@ -161,9 +189,9 @@ struct Column {
     mark: Option<u8>,
     /// The button for the list.
     list: Option<AnyElement>,
+    /// Optional finale score dropdown beside "Completed" (#417).
+    score: Option<AnyElement>,
     buttons: Div,
-    /// Post-finale Score & Sequel panel when the last episode ends (#417).
-    finale: Option<AnyElement>,
 }
 
 /// What Now Playing asks of the [`Shell`] (#299). Emitted rather than called, so the page
@@ -186,7 +214,8 @@ pub enum NowPlayingEvent {
 
 /// The Now Playing page as its own view (#299, like Torrents in #126).
 pub struct NowPlayingPage {
-    state: Entity<AppState>,
+    pub(super) state: Entity<AppState>,
+    pub(super) focus: FocusHandle,
     /// The Shell's page scroll, shared so its Back/Forward scroll restore (UX.md N3) covers
     /// this page.
     scroll: ScrollHandle,
@@ -214,15 +243,33 @@ pub struct NowPlayingPage {
     seek_slot: Slot,
     /// Active drag on the playback seek bar.
     seek_drag: Option<SeekDrag>,
+    /// Active hover on the playback seek bar (timestamp + chapter preview).
+    seek_hover: Option<SeekHover>,
     /// Last seek sent to mpv, held until mpv reports the new position.
     pending_seek: Option<PendingSeek>,
-    /// Deduplicates `SetRenderSize` calls while the center card renders live video (#413).
-    last_video_size: Rc<Cell<(u32, u32)>>,
+    /// Interactive volume slider state (shared by docked & theater).
+    vol_slot: Slot,
+    vol_dragging: bool,
+    /// Frosted Tracks popover (Subtitles + Audio) open state (#409).
+    tracks_open: bool,
+    /// Finale score dropdown open state (#417).
+    score_open: bool,
+    /// Anime whose finale score was shown/edited this session so picking a score keeps it visible.
+    finale_score_shown: Option<AnimeId>,
+    /// Theater idle-hide pointer timer (#408).
+    last_activity: Instant,
+    activity_gen: u64,
+    controls_hovered: bool,
+    titlebar_drag: bool,
     /// Screen bounds of the center carousel card, measured on paint for theater <-> carousel
-    /// animations.
+    /// morph animations.
     center_card_bounds: Rc<Cell<Bounds<Pixels>>>,
-    /// True while `Shell` is drawing the animated theater overlay over the center card slot.
+    /// True while `Shell` draws the morphing/theater video layer above the center card slot.
     hide_center_video: bool,
+    /// From the bottom of the bar to the card, for what floats in the card's lower corners.
+    card_above: Pixels,
+    /// Episode that already auto-docked into the carousel on its ending chapter / EOF (#414).
+    ending_docked: Option<(AnimeId, u32)>,
 }
 
 impl EventEmitter<NowPlayingEvent> for NowPlayingPage {}
@@ -320,9 +367,14 @@ impl NowPlayingPage {
     pub fn new(state: Entity<AppState>, scroll: ScrollHandle, cx: &mut Context<Self>) -> Self {
         // The session, the list, posters and the player live in `AppState`; 1 Hz clock ticks
         // arrive via `PlaybackTick` so other pages stay untouched.
-        cx.observe(&state, |_, _, cx| cx.notify()).detach();
-        cx.subscribe(&state, |_, _, _: &crate::playing::PlaybackTick, cx| {
-            cx.notify()
+        cx.observe(&state, |this, _, cx| {
+            this.check_auto_dock(cx);
+            cx.notify();
+        })
+        .detach();
+        cx.subscribe(&state, |this, _, _: &crate::playing::PlaybackTick, cx| {
+            this.check_auto_dock(cx);
+            cx.notify();
         })
         .detach();
         cx.subscribe(
@@ -341,6 +393,7 @@ impl NowPlayingPage {
         .detach();
         Self {
             state,
+            focus: cx.focus_handle(),
             scroll,
             mapping: None,
             candidates: None,
@@ -355,10 +408,75 @@ impl NowPlayingPage {
             anchor: Rc::default(),
             seek_slot: Slot::default(),
             seek_drag: None,
+            seek_hover: None,
             pending_seek: None,
-            last_video_size: Rc::new(Cell::new((0, 0))),
+            vol_slot: Slot::default(),
+            vol_dragging: false,
+            tracks_open: false,
+            score_open: false,
+            finale_score_shown: None,
+            last_activity: Instant::now(),
+            activity_gen: 0,
+            controls_hovered: false,
+            titlebar_drag: false,
             center_card_bounds: Rc::new(Cell::new(Bounds::default())),
             hide_center_video: false,
+            card_above: px(0.0),
+            ending_docked: None,
+        }
+    }
+
+    /// Auto-dock from theater into the carousel ONLY on a real Ending chapter (without a
+    /// post-credits scene still to skip to) or at end of file. Never exits OS fullscreen (#414).
+    fn check_auto_dock(&mut self, cx: &mut Context<Self>) {
+        if self.seek_drag.is_some() {
+            return;
+        }
+        let should_dock = {
+            let s = self.state.read(cx);
+            if !s.builtin.active || !s.builtin.theater {
+                return;
+            }
+            // The next file is opening: its chapters can be there before the old position is gone.
+            if s.now.started.is_some() {
+                return;
+            }
+            let Some(rec) = s.now.recognized.as_ref() else {
+                return;
+            };
+            let key = (rec.anime_id, rec.number);
+            let (pos, dur) = s.now.position.unwrap_or((0.0, 0.0));
+            let ending_at = seiton_player::ending_chapter_start(&s.builtin.chapters, dur);
+            if let Some(start) = ending_at
+                && pos < (start - 2.0).max(0.0)
+                && self.ending_docked == Some(key)
+            {
+                self.ending_docked = None;
+            }
+            if !s.now.at_end && ending_at.is_none() && self.ending_docked == Some(key) {
+                self.ending_docked = None;
+            }
+            let skip_seg = seiton_player::active_skip(&s.builtin.chapters, pos, dur);
+            let ending_has_post_credits = matches!(
+                skip_seg,
+                Some(seg) if seg.kind == seiton_player::SkipKind::Ending && seg.end < dur - 1.5
+            );
+            let trigger = s.now.at_end
+                || ending_at.is_some_and(|start| !ending_has_post_credits && pos >= start);
+            if trigger && self.ending_docked != Some(key) {
+                self.ending_docked = Some(key);
+                true
+            } else {
+                false
+            }
+        };
+        if should_dock {
+            self.tracks_open = false;
+            self.score_open = false;
+            let state = self.state.clone();
+            cx.defer(move |cx| {
+                state.update(cx, |s, cx| s.set_builtin_theater(false, cx));
+            });
         }
     }
 
@@ -371,7 +489,7 @@ impl NowPlayingPage {
         }
     }
 
-    fn open_details(&mut self, id: AnimeId, cx: &mut Context<Self>) {
+    pub(super) fn open_details(&mut self, id: AnimeId, cx: &mut Context<Self>) {
         cx.emit(NowPlayingEvent::OpenDetails(id));
     }
 
@@ -384,26 +502,146 @@ impl NowPlayingPage {
     }
 
     /// The page is shown anew: it starts at the episode it is about.
-    pub(crate) fn opened(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn opened(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.centre.forget();
         self.candidates = None;
         self.wash = Wash::default();
         self.settle_at = None;
+        self.tracks_open = false;
+        self.score_open = false;
+        self.seek_drag = None;
+        self.vol_dragging = false;
+        self.bump_activity(cx);
+        if self.state.read(cx).builtin.active {
+            self.focus.focus(window, cx);
+        }
         cx.notify();
     }
 
-    /// Screen bounds of the center carousel card as last painted, used by `Shell` to animate
-    /// seamlessly between full-window theater and the carousel card.
-    pub(crate) fn center_card_bounds(&self) -> Bounds<Pixels> {
-        self.center_card_bounds.get()
+    /// Focus Now Playing's player key context when expanding into or docking from theater.
+    pub(crate) fn focus_player(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.tracks_open = false;
+        self.score_open = false;
+        self.seek_drag = None;
+        self.vol_dragging = false;
+        self.bump_activity(cx);
+        self.focus.focus(window, cx);
+        cx.notify();
     }
 
-    /// Hide the live video inside the center card while `Shell` paints the morphing video on top.
+    /// Close any open popover inside Now Playing (Tracks menu or Finale score dropdown) on Esc.
+    pub(crate) fn close_popovers(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.tracks_open || self.score_open {
+            self.tracks_open = false;
+            self.score_open = false;
+            cx.notify();
+            return true;
+        }
+        false
+    }
+
+    /// Record pointer or keyboard activity so theater controls stay visible for [`IDLE_HIDE`].
+    pub(super) fn bump_activity(&mut self, cx: &mut Context<Self>) {
+        self.last_activity = Instant::now();
+        self.activity_gen += 1;
+        let epoch = self.activity_gen;
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(IDLE_HIDE).await;
+            let _ = this.update(cx, |this, cx| {
+                if this.activity_gen == epoch {
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// Whether theater top and bottom bars should be visible right now.
+    pub(super) fn controls_visible(&self, paused_or_buffering: bool) -> bool {
+        paused_or_buffering
+            || self.controls_hovered
+            || self.tracks_open
+            || self.score_open
+            || self.seek_drag.is_some()
+            || self.vol_dragging
+            || self.last_activity.elapsed() < IDLE_HIDE
+    }
+
+    /// Hide the live video (and still art) inside the center card while `Shell` paints the
+    /// morphing/theater video layer on top.
     pub(crate) fn set_hide_center_video(&mut self, hide: bool, cx: &mut Context<Self>) {
         if self.hide_center_video != hide {
             self.hide_center_video = hide;
             cx.notify();
         }
+    }
+
+    /// Attach unified built-in player keyboard shortcuts (`Space`, arrows, `M`, `F`, `Q`) to both
+    /// docked Now Playing and the theater overlay (#408).
+    pub(super) fn with_player_actions(
+        &self,
+        el: Stateful<Div>,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let builtin_active = self.state.read(cx).builtin.active;
+        el.when(builtin_active, |el| {
+            el.key_context(PLAYER_CONTEXT)
+                .track_focus(&self.focus)
+                .on_action(cx.listener(|this, _: &PlayerTogglePause, _, cx| {
+                    this.state.read(cx).builtin_toggle_pause();
+                    this.bump_activity(cx);
+                    cx.notify();
+                }))
+                .on_action(cx.listener(|this, _: &PlayerSeekBack, _, cx| {
+                    let live = this.playing(cx).live;
+                    if live {
+                        this.step_seek(-SEEK_STEP_SECS, cx);
+                    } else {
+                        this.key(Step::Left, cx);
+                    }
+                    this.bump_activity(cx);
+                    cx.notify();
+                }))
+                .on_action(cx.listener(|this, _: &PlayerSeekForward, _, cx| {
+                    let live = this.playing(cx).live;
+                    if live {
+                        this.step_seek(SEEK_STEP_SECS, cx);
+                    } else {
+                        this.key(Step::Right, cx);
+                    }
+                    this.bump_activity(cx);
+                    cx.notify();
+                }))
+                .on_action(cx.listener(|this, _: &PlayerVolumeUp, _, cx| {
+                    let next = this.state.read(cx).builtin.volume + VOLUME_STEP;
+                    this.state
+                        .update(cx, |s, cx| s.builtin_set_volume(next, true, cx));
+                    this.bump_activity(cx);
+                }))
+                .on_action(cx.listener(|this, _: &PlayerVolumeDown, _, cx| {
+                    let next = this.state.read(cx).builtin.volume - VOLUME_STEP;
+                    this.state
+                        .update(cx, |s, cx| s.builtin_set_volume(next, true, cx));
+                    this.bump_activity(cx);
+                }))
+                .on_action(cx.listener(|this, _: &PlayerToggleMute, _, cx| {
+                    this.state.update(cx, |s, cx| s.builtin_toggle_mute(cx));
+                    this.bump_activity(cx);
+                }))
+                .on_action(cx.listener(|this, _: &PlayerToggleFullscreen, window, cx| {
+                    window.toggle_fullscreen();
+                    this.bump_activity(cx);
+                    cx.notify();
+                }))
+                .on_action(cx.listener(|this, _: &PlayerStop, window, cx| {
+                    if window.is_fullscreen() {
+                        window.toggle_fullscreen();
+                    }
+                    this.tracks_open = false;
+                    this.score_open = false;
+                    this.state.update(cx, |s, cx| s.stop_builtin_player(cx));
+                }))
+        })
     }
 
     /// Where the releases of episode `n` can open, while its card is in the middle.
@@ -448,12 +686,17 @@ impl NowPlayingPage {
             }
             _ => now.countdown.progress(at),
         };
-        let open = now.media.is_some();
+        let buffering = state.builtin.pending_stream.is_some()
+            || (state.builtin.active
+                && state.builtin.stream.is_some()
+                && state.builtin.surface.frame().is_none());
+        let open = now.media.is_some() || buffering;
         Playing {
             // Seeking back from the end in mpv brings the controls back.
-            live: open && done.is_none(),
+            live: open && done.is_none() && !buffering,
             open,
             paused: now.paused,
+            buffering,
             waits: now.countdown.is_on() && left.is_none(),
             standing: Standing {
                 phase: now.phase(),
@@ -472,6 +715,77 @@ impl NowPlayingPage {
         }
     }
 
+    /// Buffering progress bar used in both docked and theater modes when starting a stream.
+    fn buffering_bar(&self, cx: &App) -> Bar {
+        let s = self.state.read(cx);
+        if let Some(st) = s.builtin.stream.as_ref() {
+            let speed = st.stats.speed_bps;
+            let peers = st.stats.live_peers;
+            let text = if speed > 0 {
+                let mb = speed as f64 / 1_048_576.0;
+                let rate = if mb >= 1.0 {
+                    format!("{mb:.1} MB/s")
+                } else {
+                    format!("{} KB/s", speed / 1024)
+                };
+                format!("Buffering \u{b7} {rate} \u{b7} {peers} peers")
+            } else if peers > 0 {
+                format!("Buffering \u{b7} {peers} peers")
+            } else {
+                "Connecting".into()
+            };
+            let done = (st.stats.total_bytes > 0).then(|| {
+                (st.stats.downloaded_bytes as f32 / st.stats.total_bytes as f32).clamp(0.0, 1.0)
+            });
+            Bar::Download { text, done }
+        } else {
+            Bar::Download {
+                text: "Connecting".into(),
+                done: None,
+            }
+        }
+    }
+
+    /// True once the final episode has finished (shows the native score dropdown & sequel card).
+    fn at_finale_end(p: &Playing) -> bool {
+        let Some(total) = p.standing.total else {
+            return false;
+        };
+        if p.standing.episodes.1 < total {
+            return false;
+        }
+        p.standing.over
+            || (p.standing.completed && p.standing.phase == seiton_player::Phase::Committed)
+            || (p
+                .position
+                .is_some_and(|(at, of)| of > 1.0 && at >= of - 0.5 && p.paused))
+    }
+
+    /// Native score dropdown placed beside "Completed" in `np_controls` on the final episode (#417).
+    fn finale_score_button(
+        &mut self,
+        theme: &Theme,
+        menu_theme: &Theme,
+        p: &Playing,
+        show: &Show,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        if !Self::at_finale_end(p) {
+            return None;
+        }
+        let current_score = self
+            .state
+            .read(cx)
+            .row(show.id)
+            .map_or(0, |r| r.entry.score);
+        // #417: skip when already scored and there is no sequel (unless the user just scored it).
+        if current_score > 0 && show.sequel.is_none() && self.finale_score_shown != Some(show.id) {
+            return None;
+        }
+        self.finale_score_shown = Some(show.id);
+        Some(self.np_score_select(theme, menu_theme, show.id, current_score, cx))
+    }
+
     /// The whole page; drawn without the usual title header, like the anime page.
     fn page(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let theme = Theme::of(cx).clone();
@@ -488,6 +802,7 @@ impl NowPlayingPage {
             .size_full()
             .overflow_hidden()
             .child(self.measured(cx));
+        let page = self.with_player_actions(page, cx);
         let w = f32::from(self.page.get().size.width);
         if w <= 0.0 {
             return page.into_any_element();
@@ -502,6 +817,8 @@ impl NowPlayingPage {
         } else {
             (20.0, 20.0, layout::SPACE_MD)
         };
+        self.card_above = ui_size(player::BAR_ROW).to_pixels(window.rem_size()) + px(below);
+        let fullscreen = window.is_fullscreen();
         let player = div()
             .w_full()
             .max_w(px(COLUMN_W + 2.0 * layout::SPACE_XL))
@@ -511,7 +828,9 @@ impl NowPlayingPage {
             .flex_col()
             .gap(px(gap))
             .child(self.np_bar(&theme, &p, &c.bar, c.mark, cx))
-            .child(self.np_controls(&theme, c.list, c.buttons, cx));
+            .child(self.np_controls(
+                &theme, &theme, &p, c.list, c.score, c.buttons, false, fullscreen, cx,
+            ));
         let column = div()
             .relative()
             .w_full()
@@ -531,8 +850,7 @@ impl NowPlayingPage {
                     .mb(px(below))
                     .child(c.cards),
             )
-            .child(player)
-            .children(c.finale);
+            .child(player);
         page.child(self.wash.layer(theme.panel(), cx.reduce_motion()))
             .child(seiton_ui::scroll::scroll_column(
                 "np-scroll",
@@ -555,6 +873,13 @@ impl NowPlayingPage {
     ) -> Column {
         self.want_anime([r.anime_id], cx);
         let show = self.show(p, r, cx);
+        if let Some(seq) = show.sequel.as_ref() {
+            self.want_anime([seq.id], cx);
+        }
+        let strip_range = match show.sequel_slot() {
+            Some(slot) => (show.episodes.0, slot),
+            None => show.episodes,
+        };
         let about = About {
             n: r.number,
             next: self.np_next(&show, p, cx),
@@ -563,42 +888,96 @@ impl NowPlayingPage {
         let counts = p.starts.is_some();
         self.move_strip(
             show.id,
-            show.episodes,
+            strip_range,
             about.centre(),
             stage,
             counts,
             window,
             cx,
         );
-        let mid = self.episode(&show, p, self.strip.day().max(0) as u32, cx);
-        if !self.strip.is_rushing() {
-            self.wash.show(self.np_image(&show, &mid, true, cx));
-        }
-        let lead = (mid.n > 0).then(|| format!("Episode {}", mid.n));
-        let id = r.anime_id;
-        let name = np_name(&r.title, stage, window)
-            .hover(|s| s.underline())
-            .child(cut_text(r.title.clone()));
-        // #109: the shared click rules (open, right-click menu, drag) and hover preview.
-        let name = Self::item_events(
-            seiton_ui::anime::with_preview(name, Some(self.preview_fn(id, cx))),
-            id,
-            super::anime_item::ItemScope::Plain,
-            cx,
-        );
-        let title = np_title(p, &show, mid.n);
-        let download = mid.offer.download.as_ref();
+        let mid_slot = self.strip.day().max(0) as u32;
+        let on_sequel = show
+            .sequel_slot()
+            .is_some_and(|slot| mid_slot == slot)
+            .then(|| show.sequel.clone())
+            .flatten();
+
+        let (head, bar, buttons) = if let Some(seq) = on_sequel.as_ref() {
+            if !self.strip.is_rushing() {
+                let bg = seq
+                    .anime
+                    .as_ref()
+                    .and_then(|a| anime_image(&self.state, a, true, cx));
+                self.wash.show(bg);
+            }
+            let seq_id = seq.id;
+            let name = np_name(&seq.title, stage, window)
+                .hover(|s| s.underline())
+                .child(cut_text(seq.title.clone()));
+            let name = Self::item_events(
+                seiton_ui::anime::with_preview(name, Some(self.preview_fn(seq_id, cx))),
+                seq_id,
+                super::anime_item::ItemScope::Plain,
+                cx,
+            );
+            let sub = seq.date.clone().map(SharedString::from);
+            (
+                np_head(theme, name, mid_slot, Some("Sequel".into()), sub, cx),
+                Bar::Empty,
+                self.np_buttons(theme, p, None, Some(seq), cx),
+            )
+        } else {
+            let mid = self.episode(&show, p, mid_slot, cx);
+            if !self.strip.is_rushing() {
+                self.wash.show(self.np_image(&show, &mid, true, cx));
+            }
+            let lead = (mid.n > 0).then(|| format!("Episode {}", mid.n));
+            let id = r.anime_id;
+            let name = np_name(&r.title, stage, window)
+                .hover(|s| s.underline())
+                .child(cut_text(r.title.clone()));
+            // #109: the shared click rules (open, right-click menu, drag) and hover preview.
+            let name = Self::item_events(
+                seiton_ui::anime::with_preview(name, Some(self.preview_fn(id, cx))),
+                id,
+                super::anime_item::ItemScope::Plain,
+                cx,
+            );
+            let title = np_title(p, &show, mid.n);
+            let download = mid.offer.download.as_ref();
+            let bar = if p.buffering {
+                self.buffering_bar(cx)
+            } else {
+                Bar::of(p.live, p.position, p.starts, download)
+            };
+            (
+                np_head(theme, name, mid.n, lead, title, cx),
+                bar,
+                self.np_buttons(theme, p, Some((&show, &mid)), None, cx),
+            )
+        };
         let button = p.standing.button();
+        let score = self.finale_score_button(theme, theme, p, &show, cx);
         Column {
-            head: np_head(theme, name, mid.n, lead, title, cx),
-            cards: self.np_cards(theme, stage, show.episodes, window, cx, |this, n, cx| {
-                this.np_face(p, &show, n, cx)
+            head,
+            cards: self.np_cards(theme, stage, strip_range, window, cx, |this, n, cx| {
+                if show.sequel_slot() == Some(n)
+                    && let Some(seq) = show.sequel.as_ref()
+                {
+                    this.np_sequel_face(seq, cx)
+                } else {
+                    this.np_face(p, &show, n, cx)
+                }
             }),
-            bar: Bar::of(p.live, p.position, p.starts, download),
-            mark: p.standing.marked_at(),
+            bar,
+            mark: if on_sequel.is_some() {
+                None
+            } else {
+                p.standing.marked_at()
+            },
             list: button.map(|b| self.np_watched(theme, b, cx)),
-            buttons: self.np_buttons(theme, p, Some((&show, &mid)), cx),
-            finale: self.np_finale(theme, p, &show, cx),
+            score,
+            buttons,
         }
     }
 
@@ -620,6 +999,35 @@ impl NowPlayingPage {
         let count = anime
             .as_ref()
             .map_or(known, |a| episode_count(a, progress, known));
+        let sequel = Self::at_finale_end(p)
+            .then(|| {
+                let a = anime.as_ref()?;
+                let rel = a
+                    .relations
+                    .iter()
+                    .find(|rel| rel.relation_type == RelationType::Sequel)?;
+                let seq_anime = state.anime(rel.id).cloned();
+                let title: SharedString = seq_anime
+                    .as_ref()
+                    .map(|a| state.title_of(a))
+                    .unwrap_or_else(|| {
+                        if rel.title.is_empty() {
+                            format!("Anime #{}", rel.id).into()
+                        } else {
+                            rel.title.clone().into()
+                        }
+                    });
+                let date = seq_anime.as_ref().and_then(sequel_date);
+                let on_list = state.row(rel.id).is_some();
+                Some(SequelCard {
+                    id: rel.id,
+                    title,
+                    date,
+                    on_list,
+                    anime: seq_anime,
+                })
+            })
+            .flatten();
         Show {
             id,
             anime,
@@ -632,6 +1040,7 @@ impl NowPlayingPage {
             available,
             away,
             today: AppState::today(),
+            sequel,
         }
     }
 
@@ -656,13 +1065,35 @@ impl NowPlayingPage {
         }
     }
 
-    /// The one after the episode that is over: to play, or to download. Not one that has yet to
-    /// air: there is nothing to do with it.
+    /// The one after the episode that is over: to play, download, or add the sequel.
     fn np_next(&self, show: &Show, p: &Playing, cx: &App) -> Option<u32> {
         let n = p.standing.episodes.1 + 1;
+        if p.standing.over
+            && show.sequel_slot() == Some(n)
+            && show.sequel.as_ref().is_some_and(|s| !s.on_list)
+        {
+            return Some(n);
+        }
         let there = p.standing.over && n > 1 && n <= show.episodes.1;
         let e = there.then(|| self.episode(show, p, n, cx))?;
         (e.file || !matches!(e.aired, Airing::Upcoming { .. })).then_some(n)
+    }
+
+    fn np_sequel_face(&self, seq: &SequelCard, cx: &mut Context<Self>) -> Face {
+        let art = seq
+            .anime
+            .as_ref()
+            .and_then(|a| anime_image(&self.state, a, false, cx))
+            .map_or(EpisodeArt::Empty, EpisodeArt::Still);
+        Face {
+            tag: "Sequel".into(),
+            mark: None,
+            art,
+            missing: false,
+            ring: None,
+            acts: true,
+            live_video: false,
+        }
     }
 
     fn np_face(&self, p: &Playing, show: &Show, n: u32, cx: &mut Context<Self>) -> Face {
@@ -671,17 +1102,25 @@ impl NowPlayingPage {
         let missing = e.missing();
         let mid = self.strip.day() == n as i32;
         let why = (missing && mid).then(|| missing_text(&e, p.live)).flatten();
-        let live_video = plays && {
+        let live_video = (plays || (p.buffering && e.current)) && {
             let s = self.state.read(cx);
             s.builtin.active && s.builtin.surface.frame().is_some()
         };
         Face {
-            tag: match (n, why) {
-                (0, _) => SharedString::default(),
-                (n, Some(why)) => format!("{n} \u{b7} {why}").into(),
-                (n, None) => n.to_string().into(),
+            // Hide the number badge over live video so it never overlaps subtitles; the heading
+            // above the card already shows the episode number.
+            tag: if live_video {
+                SharedString::default()
+            } else {
+                match (n, why) {
+                    (0, _) => SharedString::default(),
+                    (n, Some(why)) => format!("{n} \u{b7} {why}").into(),
+                    (n, None) => n.to_string().into(),
+                }
             },
-            mark: if plays {
+            mark: if live_video {
+                None
+            } else if plays {
                 Some(CardMark::Playing)
             } else {
                 (n > 0 && n <= show.progress).then_some(CardMark::Watched)
@@ -776,8 +1215,8 @@ impl NowPlayingPage {
             bar: Bar::of(true, p.position, None, None),
             mark: None,
             list: Some(self.np_choose(theme, found.get(mid).map(|c| c.0), cx)),
-            buttons: self.np_buttons(theme, p, None, cx),
-            finale: None,
+            score: None,
+            buttons: self.np_buttons(theme, p, None, None, cx),
         }
     }
 
@@ -868,7 +1307,7 @@ impl NowPlayingPage {
             tag_opacity: at.number_opacity,
         };
         // Record the exact screen bounds of the center carousel card so the theater <-> carousel
-        // transition animates straight into this card.
+        // morph always starts and lands on the real card.
         let measure_mid = mid.then(|| {
             let slot = self.center_card_bounds.clone();
             canvas(
@@ -880,48 +1319,36 @@ impl NowPlayingPage {
             .absolute()
             .inset_0()
         });
-        let media = (face.live_video && !self.hide_center_video).then(|| {
-            let (frame, dims, handle) = {
-                let s = self.state.read(cx);
-                (
-                    s.builtin.surface.frame(),
-                    s.builtin.surface.dims(),
-                    s.builtin.handle(),
+        let media = if face.live_video {
+            if self.hide_center_video && mid {
+                // Keep the slot clean black while the morphing video sits directly over it.
+                Some(
+                    div()
+                        .size_full()
+                        .rounded(px(ART_RADIUS))
+                        .bg(black())
+                        .into_any_element(),
                 )
-            };
-            let last_size = self.last_video_size.clone();
-            let video = video_view(frame, dims, ART_RADIUS, move |w, h| {
-                if last_size.get() != (w, h) {
-                    last_size.set((w, h));
-                    if let Some(handle) = &handle {
-                        handle.send(seiton_player::EmbeddedCommand::SetRenderSize {
-                            width: w,
-                            height: h,
-                        });
-                    }
-                }
-            });
-            let expand = mid.then(|| {
-                div()
-                    .absolute()
-                    .top(px(layout::SPACE_MD))
-                    .right(px(layout::SPACE_MD))
-                    .size(px(32.0))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .rounded(px(layout::CONTROL_RADIUS))
-                    .bg(grey(0).opacity(0.68))
-                    .text_color(grey(255))
-                    .child(icon(Icon::Fullscreen).size(px(16.0)))
-            });
-            div()
-                .relative()
-                .size_full()
-                .child(video)
-                .children(expand)
-                .into_any_element()
-        });
+            } else {
+                let (frame, dims, resize_cb) = {
+                    let s = self.state.read(cx);
+                    (
+                        s.builtin.surface.frame(),
+                        s.builtin.surface.dims(),
+                        s.builtin.resize_callback(),
+                    )
+                };
+                Some(
+                    div()
+                        .relative()
+                        .size_full()
+                        .child(video_view(frame, dims, ART_RADIUS, resize_cb))
+                        .into_any_element(),
+                )
+            }
+        } else {
+            None
+        };
         let card = carousel_card_with_media(theme, &model, media, ring);
         let card = if mid && face.acts {
             focus::control(card, theme)
@@ -1015,7 +1442,7 @@ impl NowPlayingPage {
         self.strip.glide(n as i32, Instant::now());
     }
 
-    /// Play the episode in the middle, or do what else there is to do with it.
+    /// Play the episode in the middle, expand the live video, add the sequel, or download.
     fn act(&mut self, n: u32, cx: &mut Context<Self>) {
         let p = self.playing(cx);
         if p.live && p.is_current(n) && self.state.read(cx).builtin.active {
@@ -1027,6 +1454,22 @@ impl NowPlayingPage {
             return;
         };
         let show = self.show(&p, &r, cx);
+        if show.sequel_slot() == Some(n)
+            && let Some(seq) = show.sequel.as_ref()
+        {
+            if seq.on_list {
+                self.open_details(seq.id, cx);
+            } else {
+                let seq_id = seq.id;
+                let anime = seq.anime.clone();
+                self.state.update(cx, |s, cx| match anime {
+                    Some(a) => s.add_to_list(&a, ListStatus::Planning, cx),
+                    None => s.set_status(seq_id, ListStatus::Planning, cx),
+                });
+                cx.notify();
+            }
+            return;
+        }
         let (id, e) = (show.id, self.episode(&show, &p, n, cx));
         match e.offer.click {
             EpisodeClick::Play => self.state.update(cx, |s, cx| s.play_episode(id, n, cx)),
@@ -1155,6 +1598,21 @@ impl NowPlayingPage {
             }
         })
         .detach();
+    }
+}
+
+/// Format a sequel's start date like the anime page ("29 Sep 2023", or season + year).
+fn sequel_date(a: &Anime) -> Option<String> {
+    if a.start_date.year > 0 {
+        let formatted = a.start_date.display("");
+        if !formatted.is_empty() {
+            return Some(formatted);
+        }
+    }
+    match (a.season, a.season_year) {
+        (Some(s), Some(y)) => Some(format!("{s} {y}")),
+        (None, Some(y)) => Some(y.to_string()),
+        _ => None,
     }
 }
 

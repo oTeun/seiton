@@ -728,6 +728,12 @@ impl TorrentService {
         self.inner.builtin.open_stream(hash, file_index).await
     }
 
+    /// Let the torrent of a stream go on when it is paused and the player waits for it.
+    #[cfg(feature = "builtin-client")]
+    pub fn resume_stream(&self, hash: &str) {
+        self.inner.builtin.resume_stream(hash);
+    }
+
     fn next_wake(&self) -> Option<i64> {
         let followed = {
             let st = self.state();

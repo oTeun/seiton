@@ -1216,9 +1216,12 @@ impl NowPlayingPage {
             return round_plate(theme, Icon::Spinner, "Buffering", false);
         }
         let of = mid.filter(|_| !p.live).map(|(s, e)| (s.id, e.n));
+        let stream = &self.state.read(cx).builtin.stream;
+        let stalled = stream.as_ref().is_some_and(|st| st.stalled);
         let (glyph, tip, can) = match mid.filter(|_| !p.live) {
             Some((_, e)) => round(&e.offer),
             None if p.paused => (Icon::PlayFilled, "Play", true),
+            None if stalled => (Icon::Spinner, "Buffering", true),
             None => (Icon::PauseFilled, "Pause", true),
         };
         let paused = p.paused;

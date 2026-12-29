@@ -1754,9 +1754,13 @@ mod preload {
         c.b.pause_preload(SHOW, 1, false);
         assert!(!c.b.preloaded(SHOW, 1).unwrap().paused);
 
+        assert_eq!(c.b.preload_of(&hash), Some((SHOW, 1)));
         c.b.set_settings(seed_forever());
         assert_eq!(c.b.add(add).await, Ok(AddOutcome::Added));
         assert!(c.b.preloaded(SHOW, 1).is_none());
+        // Paused while it is watched: it goes on when the player has nothing left.
+        c.b.edit(&hash, |t| t.paused = true).unwrap();
+        c.b.resume_stream(&hash);
         assert!(c.b.find_downloading_file(SHOW, 1, |_| None).is_some());
         c.until("seeding", |t| t.status == TorrentStatus::Seeding)
             .await;

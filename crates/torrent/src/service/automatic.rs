@@ -464,8 +464,10 @@ impl TorrentService {
                     DownloadOrigin::Search,
                     DownloadIntent::ClickSearch { after_id },
                 ) {
-                    super::downloads::EnqueueOutcome::Added { episodes, .. }
-                    | super::downloads::EnqueueOutcome::Replaced { episodes, .. } => {
+                    super::downloads::EnqueueOutcome::Added { id: job, episodes }
+                    | super::downloads::EnqueueOutcome::Replaced { id: job, episodes } => {
+                        // Also with "Start downloads: Manually": it is about to be watched.
+                        self.start_download(job);
                         self.taken_episodes(id, &episodes);
                         self.emit(TorrentEvent::DownloadsChanged);
                         Ok(StreamSearchOutcome::Started(Box::new(chosen)))
@@ -577,6 +579,32 @@ impl TorrentService {
         }
         let mut job = self.release_request(id, want, &release, DownloadOrigin::Search);
         self.preload_release(&mut job, n, *release, covered).await
+    }
+
+    /// The user lets the preload `hash` go on: from now on it is their download, all of it.
+    /// `false`: it is none.
+    pub(super) fn keep_preload(&self, hash: &str) -> bool {
+        let Some((id, n)) = self.inner.builtin.preload_of(hash) else {
+            return false;
+        };
+        let Some(release) = self.preloaded_release(id, n) else {
+            return false;
+        };
+        let after_id = self.downloads().iter().map(|d| d.id).max().unwrap_or(0);
+        let outcome = self.enqueue_release(
+            id,
+            self.want_episode(id, n),
+            &release,
+            DownloadOrigin::Search,
+            DownloadIntent::ClickSearch { after_id },
+        );
+        let super::downloads::EnqueueOutcome::Added { id: job, episodes } = outcome else {
+            return false;
+        };
+        self.start_download(job);
+        self.taken_episodes(id, &episodes);
+        self.emit(TorrentEvent::DownloadsChanged);
+        true
     }
 
     /// Let the preload of an episode wait, or go on.

@@ -3139,9 +3139,16 @@ mod batch {
         }
     }
 
-    /// #415: a preload is in no list, and playing its episode takes that release without a search.
+    /// #415: playing the episode of a preload takes that release without a search, and so does
+    /// "Resume", also when downloads start by hand.
     #[tokio::test]
     async fn a_preload_becomes_the_download_of_its_episode() {
+        for resume in [false, true] {
+            preload_becomes_download(resume).await;
+        }
+    }
+
+    async fn preload_becomes_download(resume: bool) {
         let b = Batch::new();
         let id = AnimeId(154587);
         let item = TorrentItem {
@@ -3187,11 +3194,22 @@ mod batch {
             default_folder: Some(b.folder()),
             ..Default::default()
         });
-        let started = b.svc.search_and_start_stream(id, 3).await;
-        assert!(
-            matches!(started, Ok(crate::service::StreamSearchOutcome::Started(_))),
-            "{started:?}"
-        );
+        let mut settings = b.svc.settings();
+        settings.download.queue_start = crate::settings::QueueStart::Manual;
+        b.svc.set_settings(settings);
+        if resume {
+            let hashes = vec![b.hash.clone()];
+            let done = (b.svc)
+                .transfer_action(ClientKind::Builtin, hashes, TransferAction::Resume)
+                .await;
+            assert_eq!(done, Ok(()));
+        } else {
+            let started = b.svc.search_and_start_stream(id, 3).await;
+            assert!(
+                matches!(started, Ok(crate::service::StreamSearchOutcome::Started(_))),
+                "{started:?}"
+            );
+        }
         b.svc.process_downloads().await;
         assert_eq!(b.svc.downloads().len(), 1);
         assert!(b.row().unwrap().preload.is_none());

@@ -370,6 +370,17 @@ impl Builtin {
         StreamHandle::start(handle, session, file_index, file_name).await
     }
 
+    /// Let the torrent that is watched go on when it is paused.
+    pub(crate) fn resume_stream(&self, hash: &str) {
+        let hash = hash.to_ascii_lowercase();
+        if let Ok(Some(t)) = self.row(&hash)
+            && t.paused
+            && t.done_at.is_none()
+        {
+            let _ = self.edit(&hash, |t| t.paused = false);
+        }
+    }
+
     /// Stop [`Self::run`] and wait until the engine wrote its resume data.
     pub async fn close(&self) {
         self.shared.closed.store(true, Ordering::Release);
@@ -442,6 +453,12 @@ impl Builtin {
         rows.into_iter().find(|t| {
             t.media_id == Some(id) && t.preload.as_ref().is_some_and(|p| p.episode == episode)
         })
+    }
+
+    /// The episode the torrent `hash` is the preload of.
+    pub(crate) fn preload_of(&self, hash: &str) -> Option<(MediaId, u32)> {
+        let t = self.row(&hash.to_lowercase()).ok()??;
+        Some((t.media_id?, t.preload?.episode))
     }
 
     /// Let a preload wait while the episode that plays needs the connection.

@@ -84,7 +84,32 @@ pub struct ActiveStream {
     pub stats: StreamStats,
     pub health: StreamHealthTracker,
     pub too_slow: Option<SlowReason>,
+    /// It has begun, and stands still because what comes next is not there yet.
+    pub stalled: bool,
+    still: Still,
     epoch: u64,
+}
+
+/// Looks taken each second at which the position was the same. mpv does not call it waiting when
+/// it jumped to a part that is not there.
+#[derive(Debug, Default)]
+struct Still {
+    at: Option<f64>,
+    looks: u32,
+}
+
+impl Still {
+    /// Whether the video, which should go on (`plays`), has stood still. One look says nothing:
+    /// it can come just before the next position.
+    fn look(&mut self, at: Option<f64>, plays: bool) -> bool {
+        if plays && at.is_some() && at == self.at {
+            self.looks += 1;
+        } else {
+            self.looks = 0;
+        }
+        self.at = at;
+        self.looks >= 2
+    }
 }
 
 /// An episode that is to play and has nothing to show yet (#400, #412).
@@ -558,6 +583,8 @@ impl AppState {
                         stats,
                         health: StreamHealthTracker::new(dl.file_size, duration_est),
                         too_slow: None,
+                        stalled: false,
+                        still: Still::default(),
                         epoch,
                     });
                     s.now.stream_id = Some(StreamIdentity {
@@ -601,6 +628,8 @@ impl AppState {
                     let paused_for_cache = s.builtin.buffering;
                     let paused = s.now.paused;
                     let builtin = s.builtin.active;
+                    let at = s.now.position.map(|(at, _)| at);
+                    let plays = !paused && !s.now.at_end;
                     let Some(st) = s.builtin.stream.as_mut() else {
                         return false;
                     };
@@ -608,12 +637,14 @@ impl AppState {
                         return false;
                     }
                     st.stats = st.handle.stats();
+                    st.stalled = st.still.look(at, plays) && !st.stats.finished;
                     let buffering = !st.stats.finished
-                        && if builtin {
-                            paused_for_cache || (!has_frame && !paused)
-                        } else {
-                            !paused && st.stats.downloaded_bytes == 0
-                        };
+                        && (st.stalled
+                            || if builtin {
+                                paused_for_cache || (!has_frame && !paused)
+                            } else {
+                                !paused && st.stats.downloaded_bytes == 0
+                            });
                     st.too_slow = match st.health.update(
                         Instant::now(),
                         st.stats.speed_bps,
@@ -624,6 +655,10 @@ impl AppState {
                         StreamHealth::Ok => None,
                         StreamHealth::TooSlow(reason) => Some(reason),
                     };
+                    if buffering {
+                        // Paused on the Torrents page: watching it needs the rest after all.
+                        s.services.torrents.resume_stream(&st.hash);
+                    }
                     let done = st.stats.finished;
                     cx.notify();
                     !done
@@ -979,5 +1014,24 @@ impl AppState {
             self.leave_now_playing(cx);
         }
         cx.notify();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_video_that_stands_still_waits() {
+        let mut still = Still::default();
+        let mut look = |at, plays| still.look(Some(at), plays);
+        assert!(!look(1.0, true) && !look(2.0, true));
+        // The first look can come just before the next position.
+        assert!(!look(2.0, true));
+        assert!(look(2.0, true) && look(2.0, true));
+        assert!(!look(3.0, true));
+        // Paused by the user, for as long as they like.
+        assert!(!look(3.0, false) && !look(3.0, false) && !look(3.0, false));
+        assert!(!look(3.0, true));
     }
 }

@@ -141,7 +141,6 @@ impl EpisodeOffer {
         upcoming: bool,
         download: Option<EpisodeDownload>,
         needs_pick: bool,
-        preload: Option<f32>,
     ) -> Self {
         // What is there, or on a disconnected drive, is not downloaded again by a click.
         let download = download.filter(|_| !file && !away);
@@ -156,11 +155,7 @@ impl EpisodeOffer {
                 share: *progress,
                 paused: *paused,
             }),
-            _ if downloading || file || away => None,
-            _ => preload.map(|share| Loading {
-                share,
-                paused: false,
-            }),
+            _ => None,
         };
         let loading = loading.filter(|_| cfg!(feature = "stream-playback"));
         let click = if file || loading.is_some() {
@@ -666,15 +661,23 @@ impl AppState {
         } else {
             (self.episode_download(id, n), self.torrent.needs_pick(id, n))
         };
-        let preload = self.preload_of(id, n).map(|t| t.progress as f32);
-        EpisodeOffer::new(file, away, upcoming, download, pick, preload)
+        EpisodeOffer::new(file, away, upcoming, download, pick)
     }
 
-    /// Episode `n` as it is fetched ahead of being asked for (#415).
-    pub fn preload_of(&self, id: AnimeId, n: u32) -> Option<&ClientTorrent> {
+    /// Episode `n` as it is fetched while the one before it plays (#415): a download like any
+    /// other, which only has no job yet.
+    fn preload_of(&self, id: AnimeId, n: u32) -> Option<EpisodeDownload> {
         let of =
             |t: &&ClientTorrent| (t.preload).is_some_and(|p| (p.media_id, p.episode) == (id, n));
-        self.torrent.builtin_transfers.iter().find(of)
+        let t = self.torrent.builtin_transfers.iter().find(of)?;
+        Some(EpisodeDownload::Running {
+            progress: t.progress as f32,
+            paused: matches!(t.status, TorrentStatus::Paused | TorrentStatus::Stopped),
+            download_speed: t.download_speed,
+            eta: (t.eta > 0).then_some(t.eta),
+            client: ClientKind::Builtin,
+            hash: t.hash.clone(),
+        })
     }
 
     /// The download of an episode without a file, `None` when there is none.
@@ -705,6 +708,11 @@ impl AppState {
             (id, first, last),
             &ctx,
         ) {
+            return Some(d);
+        }
+        if first == last
+            && let Some(d) = self.preload_of(id, first)
+        {
             return Some(d);
         }
         if self.torrent.is_searching_now(id, first, last) {
@@ -1232,7 +1240,7 @@ mod tests {
         let searching = Some(EpisodeDownload::Searching { active: false });
         let held = Some(EpisodeDownload::Held(1));
         let offer = |file, away, upcoming, download, pick| {
-            let o = EpisodeOffer::new(file, away, upcoming, download, pick, None);
+            let o = EpisodeOffer::new(file, away, upcoming, download, pick);
             (o.action, o.click)
         };
         use {EpisodeAction as A, EpisodeClick as C};
@@ -1271,25 +1279,18 @@ mod tests {
                 hash: "ab".into(),
             })
         };
-        let offer = |file, download, preload| {
-            let o = EpisodeOffer::new(file, false, false, download, false, preload);
+        let offer = |file, download| {
+            let o = EpisodeOffer::new(file, false, false, download, false);
             (o.click, o.loading.map(|l| (l.share, l.paused)))
         };
         use {ClientKind as K, EpisodeClick as C};
         for paused in [false, true] {
             let builtin = running(K::Builtin, paused);
-            assert_eq!(offer(false, builtin, None), (C::Play, Some((0.4, paused))));
+            assert_eq!(offer(false, builtin), (C::Play, Some((0.4, paused))));
             let other = running(K::QBittorrent, paused);
-            assert_eq!(offer(false, other, None), (C::Download, None));
+            assert_eq!(offer(false, other), (C::Download, None));
         }
-        // Fetched ahead; its own download says more.
-        assert_eq!(offer(false, None, Some(0.5)), (C::Play, Some((0.5, false))));
-        let builtin = running(K::Builtin, false);
-        assert_eq!(
-            offer(false, builtin, Some(0.5)),
-            (C::Play, Some((0.4, false)))
-        );
-        assert_eq!(offer(true, None, Some(0.5)), (C::Play, None));
+        assert_eq!(offer(true, running(K::Builtin, true)), (C::Play, None));
     }
 
     #[test]

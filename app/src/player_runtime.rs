@@ -85,14 +85,28 @@ pub struct ActiveStream {
     epoch: u64,
 }
 
+/// Newly queued download waiting for the built-in client to register its metadata so streaming
+/// can begin immediately (#400, #412).
+pub struct PendingStream {
+    pub anime_id: AnimeId,
+    pub episode: u32,
+    pub release_name: String,
+    epoch: u64,
+}
+
 /// Runtime state of the built-in libmpv player stored on [`AppState`].
 pub struct BuiltinPlayer {
     /// Lazily spawned libmpv engine handle.
     handle: Option<EmbeddedHandle>,
     /// True while the built-in player owns active playback (external mpv events are ignored, #406).
     pub active: bool,
+    /// True when the built-in player is expanded full-window inside `Page::NowPlaying` (theater
+    /// mode); false when docked inside the Now Playing carousel card.
+    pub theater: bool,
     /// Active local HTTP Range stream when playing a downloading episode (#399, #412).
     pub stream: Option<ActiveStream>,
+    /// Freshly queued release waiting for torrent metadata before streaming starts (#400, #412).
+    pub pending_stream: Option<PendingStream>,
     stream_epoch: u64,
     /// Latest rendered video frame (BGRA -> GPUI RenderImage).
     pub surface: VideoSurface,
@@ -104,6 +118,8 @@ pub struct BuiltinPlayer {
     /// Per-anime remembered subtitle & audio track choices (#409).
     track_prefs: BTreeMap<u32, AnimeTracks>,
     prefs_loaded: bool,
+    /// `(anime_id, next_episode)` already checked for background preloading (#415).
+    preload_attempted: Option<(AnimeId, u32)>,
 }
 
 impl Default for BuiltinPlayer {
@@ -111,7 +127,9 @@ impl Default for BuiltinPlayer {
         Self {
             handle: None,
             active: false,
+            theater: false,
             stream: None,
+            pending_stream: None,
             stream_epoch: 0,
             surface: VideoSurface::new(),
             tracks: Vec::new(),
@@ -121,6 +139,7 @@ impl Default for BuiltinPlayer {
             video_size: None,
             track_prefs: BTreeMap::new(),
             prefs_loaded: false,
+            preload_attempted: None,
         }
     }
 }
@@ -237,6 +256,7 @@ impl AppState {
             .map(TrackPreference::from);
 
         self.builtin.active = true;
+        self.builtin.theater = true;
         self.builtin.tracks.clear();
         self.builtin.chapters.clear();
         self.now.started = Some(path.clone());
@@ -247,7 +267,7 @@ impl AppState {
             sub_pref,
             audio_pref,
         });
-        self.navigate(Page::Player, cx);
+        self.navigate(Page::NowPlaying, cx);
         cx.notify();
     }
 
@@ -492,7 +512,122 @@ impl AppState {
     }
 
     /// Stop the local HTTP stream server while leaving the torrent download running (#398, #412).
+    /// #400: Play an episode that is not downloaded yet — search for releases, auto-start on one
+    /// clear best pick, ask the user when ambiguous (saving their choice as the anime's group
+    /// preference), or ask for a torrent site once when none is configured.
+    pub fn stream_undownloaded_episode(
+        &mut self,
+        id: AnimeId,
+        episode: u32,
+        start: Option<f64>,
+        cx: &mut Context<Self>,
+    ) {
+        let torrents = self.services.torrents.clone();
+        let search = gpui_tokio::Tokio::spawn(cx, async move {
+            torrents.search_and_start_stream(id, episode).await
+        });
+        cx.spawn(async move |this, cx| match search.await {
+            Ok(Ok(seiton_torrent::StreamSearchOutcome::NoProvider)) => {
+                let _ = this.update(cx, |_, cx| {
+                    cx.emit(crate::episode_downloads::StreamNeedsProvider { id, episode, start });
+                });
+            }
+            Ok(Ok(seiton_torrent::StreamSearchOutcome::Started(preview))) => {
+                let _ = this.update(cx, |s, cx| {
+                    s.torrent.downloads = s.services.torrents.downloads();
+                    s.torrent.version += 1;
+                    s.wait_and_stream_episode(id, episode, preview.torrent.name, start, cx);
+                });
+            }
+            Ok(Ok(
+                seiton_torrent::StreamSearchOutcome::Choose(_)
+                | seiton_torrent::StreamSearchOutcome::NotFound,
+            )) => {
+                let _ = this.update(cx, |_, cx| {
+                    cx.emit(crate::episode_downloads::ReleaseNotFound {
+                        id,
+                        episode,
+                        last: None,
+                        play_on_pick: true,
+                    });
+                });
+            }
+            Ok(Err(e)) => {
+                let _ = this.update(cx, |s, cx| {
+                    s.flash(e, true);
+                    cx.notify();
+                });
+            }
+            Err(_) => {}
+        })
+        .detach();
+    }
+
+    /// Wait briefly for a freshly queued torrent to register in the built-in client, showing the
+    /// buffering state in `Page::Player` right away, then start the HTTP Range stream (#400, #412).
+    pub fn wait_and_stream_episode(
+        &mut self,
+        id: AnimeId,
+        episode: u32,
+        release_name: String,
+        start: Option<f64>,
+        cx: &mut Context<Self>,
+    ) {
+        self.stop_active_stream();
+        self.builtin.stream_epoch += 1;
+        let epoch = self.builtin.stream_epoch;
+        self.builtin.pending_stream = Some(PendingStream {
+            anime_id: id,
+            episode,
+            release_name,
+            epoch,
+        });
+        if self.uses_builtin_player() {
+            self.builtin.theater = true;
+            self.builtin.surface.clear(cx);
+            self.navigate(Page::NowPlaying, cx);
+        }
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            for _ in 0..120 {
+                let state = this.update(cx, |s, cx| {
+                    let pending = s.builtin.pending_stream.as_ref()?;
+                    if pending.epoch != epoch {
+                        return None;
+                    }
+                    if let Some(dl) = s.services.torrents.downloading_episode(id, episode) {
+                        s.builtin.pending_stream = None;
+                        s.play_downloading_episode(id, episode, dl, start, cx);
+                        return Some(true);
+                    }
+                    Some(false)
+                });
+                match state {
+                    Ok(Some(true)) | Ok(None) | Err(_) => return,
+                    Ok(Some(false)) => {
+                        cx.background_executor()
+                            .timer(Duration::from_millis(250))
+                            .await;
+                    }
+                }
+            }
+            let _ = this.update(cx, |s, cx| {
+                if s.builtin
+                    .pending_stream
+                    .as_ref()
+                    .is_some_and(|p| p.epoch == epoch)
+                {
+                    s.builtin.pending_stream = None;
+                    s.flash("Could not start stream", true);
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
     pub(crate) fn stop_active_stream(&mut self) {
+        self.builtin.pending_stream = None;
         if let Some(st) = self.builtin.stream.take() {
             st.handle.stop();
         }
@@ -506,30 +641,129 @@ impl AppState {
         cx.notify();
     }
 
-    /// #401, #412: "Try another release" / "Change" — stop streaming and open the release picker.
+    /// #401, #412: "Try another release" / "Change" — open the release picker in stream mode.
     pub fn stream_try_another_release(&mut self, cx: &mut Context<Self>) {
         let target = self
             .builtin
             .stream
             .as_ref()
             .map(|st| (st.anime_id, st.episode))
+            .or_else(|| {
+                self.builtin
+                    .pending_stream
+                    .as_ref()
+                    .map(|p| (p.anime_id, p.episode))
+            })
             .or_else(|| self.now.recognized.as_ref().map(|r| (r.anime_id, r.number)));
-        self.stop_builtin_player(cx);
         if let Some((id, episode)) = target {
-            self.navigate(Page::Anime(id), cx);
             cx.emit(crate::episode_downloads::ReleaseNotFound {
                 id,
                 episode,
                 last: None,
+                play_on_pick: true,
             });
         }
         cx.notify();
     }
 
-    /// Stop watching in the built-in player (`Q` or `Esc`, #408): save position, stop libmpv,
+    /// Evaluate next-episode preloading after midpoint when buffer is healthy (#415).
+    /// Only triggers with a clear release pick; never asks the user.
+    pub(crate) fn maybe_preload_next(&mut self, cx: &mut Context<Self>) {
+        if !cfg!(feature = "stream-playback")
+            || !self.settings.mpv.preload_next
+            || self.connectivity == seiton_sync::Connectivity::Offline
+        {
+            return;
+        }
+        let Some(rec) = self.now.recognized.as_ref() else {
+            return;
+        };
+        let (pos, dur) = match self.now.position {
+            Some((p, d)) if d > 0.0 => (p, d),
+            _ => return,
+        };
+        if rec.number == 0 || rec.total.is_some_and(|t| rec.number >= t) {
+            return;
+        }
+        let next_ep = rec.number + 1;
+        let id = rec.anime_id;
+        if self.builtin.preload_attempted == Some((id, next_ep)) {
+            return;
+        }
+        let next_on_disk = self
+            .library()
+            .is_some_and(|l| l.find_episode(id, next_ep).is_some())
+            || self
+                .services
+                .torrents
+                .downloading_episode(id, next_ep)
+                .is_some();
+        let next_aired = self.anime(id).is_none_or(|a| {
+            !matches!(
+                seiton_core::episodes::airing(a, next_ep, None, Self::today()),
+                seiton_core::episodes::Airing::Upcoming { .. }
+            )
+        });
+        let automatic_handles_it = self.torrent.settings.automatic.enabled
+            && self.torrent.shows.get(&id).is_none_or(|s| s.downloads);
+        let (current_complete, buffer_ahead_secs, download_bps, playback_bps) =
+            match self.builtin.stream.as_ref() {
+                None => (true, dur, 0, 0),
+                Some(st) => (
+                    st.stats.finished,
+                    seiton_torrent::preload::buffer_ahead_secs(&st.stats.segments, pos, dur),
+                    st.stats.speed_bps,
+                    st.health.needed_bps(),
+                ),
+            };
+        let action =
+            seiton_torrent::preload::decide_preload(&seiton_torrent::preload::PreloadInput {
+                enabled: self.settings.mpv.preload_next,
+                automatic_handles_it,
+                next_on_disk,
+                next_aired,
+                position_secs: pos,
+                duration_secs: dur,
+                current_complete,
+                buffer_ahead_secs,
+                download_bps,
+                playback_bps,
+                currently_preloading: false,
+            });
+        if action != seiton_torrent::preload::PreloadAction::Start {
+            return;
+        }
+        self.builtin.preload_attempted = Some((id, next_ep));
+        let torrents = self.services.torrents.clone();
+        let task = gpui_tokio::Tokio::spawn(cx, async move {
+            torrents.preload_clear_release(id, next_ep).await
+        });
+        cx.spawn(async move |this, cx| {
+            if let Ok(true) = task.await {
+                let _ = this.update(cx, |s, cx| {
+                    s.torrent.downloads = s.services.torrents.downloads();
+                    s.torrent.version += 1;
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
+    }
+
+    /// Expand or dock the built-in player inside `Page::NowPlaying` (theater <-> carousel card).
+    pub fn set_builtin_theater(&mut self, expanded: bool, cx: &mut Context<Self>) {
+        let next = expanded && (self.builtin.active || self.builtin.pending_stream.is_some());
+        if self.builtin.theater != next {
+            self.builtin.theater = next;
+            cx.notify();
+        }
+    }
+
+    /// Stop watching in the built-in player (`Q`, #408): save position, stop libmpv,
     /// release the video frame, close any stream (leaving download running) and return.
     pub fn stop_builtin_player(&mut self, cx: &mut Context<Self>) {
         self.stop_active_stream();
+        self.builtin.theater = false;
         if self.builtin.active {
             self.save_position(true);
             self.now.stopping = true;
@@ -539,8 +773,8 @@ impl AppState {
             self.builtin.tracks.clear();
             self.builtin.chapters.clear();
         }
-        if self.page() == Page::Player {
-            self.leave_player(cx);
+        if self.page() == Page::NowPlaying {
+            self.leave_now_playing(cx);
         }
         cx.notify();
     }

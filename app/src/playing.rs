@@ -69,7 +69,7 @@ pub struct NowPlaying {
     /// The episode that was watched and closed last.
     closed: Option<Watched>,
     /// The open file stands at its end (mpv's `keep-open`).
-    at_end: bool,
+    pub(crate) at_end: bool,
     /// Seiton asked mpv to close the open file: its viewer stops watching.
     pub(crate) stopping: bool,
     /// Starts the next episode by itself once this one is over.
@@ -381,12 +381,7 @@ impl AppState {
                     self.recognize(path, title, cx);
                     // Files opened outside Seiton, and mpv moving on, leave the page alone.
                     if started && self.now.playing().is_some() {
-                        let target = if self.builtin.active {
-                            Page::Player
-                        } else {
-                            Page::NowPlaying
-                        };
-                        self.navigate(target, cx);
+                        self.navigate(Page::NowPlaying, cx);
                     }
                 }
             }
@@ -397,6 +392,7 @@ impl AppState {
                 let out = self.now.session.position(time_pos, duration);
                 let acted = !out.is_empty();
                 self.handle_outputs(out, cx);
+                self.maybe_preload_next(cx);
                 // #246: mpv reports the position many times a second. Draw only when something
                 // shown changed; pure clock ticks notify only the Shell nowbar and NowPlayingPage.
                 if !acted && !saved && phase == self.now.phase() {
@@ -563,21 +559,49 @@ impl AppState {
 
     // ---- the next episode (NP-01) ----------------------------------------------------------
 
-    /// The next episode to offer after the one that was watched, when the library has it.
+    /// The next episode to offer after the one that was watched (on disk, downloading, or
+    /// streamable when `stream-playback` is enabled).
     pub fn up_next(&self) -> Option<(AnimeId, u32)> {
         let done = self.now.finished()?;
         let r = done.recognized;
         let (_, next) = neighbor_episodes(&done.numbers, r.number, r.total);
         let next = next?;
-        self.library()?.find_episode(r.anime_id, next)?;
-        Some((r.anime_id, next))
+        if self
+            .library()
+            .is_some_and(|l| l.find_episode(r.anime_id, next).is_some())
+        {
+            return Some((r.anime_id, next));
+        }
+        if cfg!(feature = "stream-playback") {
+            if self
+                .services
+                .torrents
+                .downloading_episode(r.anime_id, next)
+                .is_some()
+            {
+                return Some((r.anime_id, next));
+            }
+            let upcoming = self.anime(r.anime_id).is_some_and(|a| {
+                matches!(
+                    seiton_core::episodes::airing(a, next, None, Self::today()),
+                    seiton_core::episodes::Airing::Upcoming { .. }
+                )
+            });
+            if !upcoming && self.connectivity != seiton_sync::Connectivity::Offline {
+                return Some((r.anime_id, next));
+            }
+        }
+        None
     }
 
     /// Whether Now Playing has something to show to who is on it. Not a reason to open it, or to
     /// show the bar ([`NowPlaying::is_active`]).
     pub fn has_now_page(&self) -> bool {
         let done = |w: Watched| w.recognized.number > 0;
-        self.now.is_active() || self.now.finished().is_some_and(done)
+        self.now.is_active()
+            || self.builtin.active
+            || self.builtin.pending_stream.is_some()
+            || self.now.finished().is_some_and(done)
     }
 
     fn up_next_file(&self) -> Option<PathBuf> {
@@ -585,28 +609,56 @@ impl AppState {
         Some(self.library()?.find_episode(id, n)?.to_path_buf())
     }
 
-    /// The episode is over: count down to the next one, if its file is really there (the index can
-    /// be older than the disk, or the drive gone).
+    /// The episode is over: count down to the next one, if auto-next is enabled and it can play.
+    /// When the built-in player finishes an episode whose next episode has not aired yet, closes
+    /// playback (#414).
     fn episode_over(&mut self, how: Stop, watched: bool, cx: &mut Context<Self>) {
+        // #414: Not aired yet -> close the built-in player at the end.
+        if self.builtin.active
+            && how == Stop::End
+            && let Some(rec) = self.now.recognized.as_ref()
+            && rec.number > 0
+            && rec.total.is_none_or(|t| rec.number < t)
+        {
+            let next = rec.number + 1;
+            let upcoming = self.anime(rec.anime_id).is_some_and(|a| {
+                matches!(
+                    seiton_core::episodes::airing(a, next, None, Self::today()),
+                    seiton_core::episodes::Airing::Upcoming { .. }
+                )
+            });
+            if upcoming {
+                self.stop_builtin_player(cx);
+                return;
+            }
+        }
+        if !self.settings.mpv.auto_next {
+            self.stop_countdown(cx);
+            return;
+        }
         let countdown = &mut self.now.countdown;
         let Some(run) = countdown.finished(how, watched, Instant::now()) else {
             return;
         };
-        let Some(file) = self.up_next_file() else {
-            return self.stop_countdown(cx);
-        };
-        cx.spawn(async move |this, cx| {
-            if on_disk(file, cx).await {
-                let _ = this.update(cx, |s, cx| {
-                    s.now.countdown.found(run);
-                    s.follow_countdown(cx);
-                });
-            }
-            // Nobody looked: the page need not wait for it any longer.
-            cx.background_executor().timer(FOCUS_GRACE).await;
-            let _ = this.update(cx, |s, cx| s.follow_countdown(cx));
-        })
-        .detach();
+        if let Some(file) = self.up_next_file() {
+            cx.spawn(async move |this, cx| {
+                if on_disk(file, cx).await {
+                    let _ = this.update(cx, |s, cx| {
+                        s.now.countdown.found(run);
+                        s.follow_countdown(cx);
+                    });
+                }
+                // Nobody looked: the page need not wait for it any longer.
+                cx.background_executor().timer(FOCUS_GRACE).await;
+                let _ = this.update(cx, |s, cx| s.follow_countdown(cx));
+            })
+            .detach();
+        } else if cfg!(feature = "stream-playback") && self.up_next().is_some() {
+            self.now.countdown.found(run);
+            self.follow_countdown(cx);
+        } else {
+            self.stop_countdown(cx);
+        }
     }
 
     /// Something changed: start, keep or stop the countdown. Called for every change of the
@@ -650,10 +702,11 @@ impl AppState {
                     return;
                 }
             }
-            let Ok(Some(file)) = this.read_with(cx, |s, _| s.up_next_file()) else {
-                return;
+            let file = this.read_with(cx, |s, _| s.up_next_file()).ok().flatten();
+            let there = match file {
+                Some(file) => on_disk(file, cx).await,
+                None => cfg!(feature = "stream-playback"),
             };
-            let there = on_disk(file, cx).await;
             let _ = this.update(cx, |s, cx| {
                 s.follow_countdown(cx);
                 if !s.now.countdown.runs(run) {

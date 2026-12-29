@@ -27,9 +27,22 @@ pub struct ReleaseNotFound {
     pub id: AnimeId,
     pub episode: u32,
     pub last: Option<u32>,
+    /// When true (#400, #401), picking a release also stars its group preference and starts
+    /// streaming the episode immediately.
+    pub play_on_pick: bool,
 }
 
 impl EventEmitter<ReleaseNotFound> for AppState {}
+
+/// Playing an undownloaded episode when no torrent site has been chosen yet (#400, Decision 21).
+#[derive(Clone, Copy, Debug)]
+pub struct StreamNeedsProvider {
+    pub id: AnimeId,
+    pub episode: u32,
+    pub start: Option<f64>,
+}
+
+impl EventEmitter<StreamNeedsProvider> for AppState {}
 
 /// How long after a hand-off a transfer the client does not list is still on its way.
 pub(crate) const HANDOFF_SECS: i64 = seiton_torrent::download::HANDOFF_SECS;
@@ -866,6 +879,7 @@ impl AppState {
                             id,
                             episode: n,
                             last,
+                            play_on_pick: false,
                         });
                     }
                     Ok(Err(e)) => s.flash(e, true),

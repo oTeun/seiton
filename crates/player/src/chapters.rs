@@ -99,6 +99,32 @@ pub fn active_skip(chapters: &[Chapter], pos: f64, duration: f64) -> Option<Skip
     Some(SkipSegment { kind, start, end })
 }
 
+/// Timestamp (seconds) when the "Next episode" card should appear (#414):
+/// - At the start of the Ending chapter when the file has one, OR
+/// - Near the end (last 8%, clamped to 15..=90 s; or 85% for short clips) when the file has no
+///   usable ending chapter.
+pub fn next_episode_prompt_at(chapters: &[Chapter], duration: f64) -> Option<f64> {
+    if !duration.is_finite() || duration <= 2.0 {
+        return None;
+    }
+    if let Some(ed) = chapters
+        .iter()
+        .rev()
+        .find(|c| classify_chapter(&c.title) == Some(SkipKind::Ending))
+    {
+        let start = ed.time.clamp(0.0, duration);
+        if duration - start >= 1.5 {
+            return Some(start);
+        }
+    }
+    let tail = if duration < 20.0 {
+        (duration * 0.15).max(1.5)
+    } else {
+        (duration * 0.08).clamp(15.0, 90.0)
+    };
+    Some((duration - tail).max(0.0))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -169,6 +195,11 @@ mod tests {
         );
         // Inside the post-credits scene itself: no skip button.
         assert_eq!(active_skip(&chapters, 1390.0, 1440.0), None);
+        assert_eq!(next_episode_prompt_at(&chapters, 1440.0), Some(1290.0));
+        // Without chapters, triggers ~90s before the end of a 24-minute episode.
+        assert_eq!(next_episode_prompt_at(&[], 1440.0), Some(1350.0));
+        // Short clip fallback.
+        assert_eq!(next_episode_prompt_at(&[], 12.0), Some(10.2));
     }
 
     #[test]

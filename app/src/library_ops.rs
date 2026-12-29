@@ -428,15 +428,38 @@ impl AppState {
             return;
         }
 
-        if cfg!(feature = "stream-playback")
-            && let Some(dl) = self.services.torrents.downloading_episode(id, n)
-        {
+        if cfg!(feature = "stream-playback") {
+            if let Some(dl) = self.services.torrents.downloading_episode(id, n) {
+                let start = if resume {
+                    self.resume_start(id, n, dl.file_size)
+                } else {
+                    None
+                };
+                self.play_downloading_episode(id, n, dl, start, cx);
+                cx.notify();
+                return;
+            }
+            // #400: Play an episode that is not downloaded yet.
+            let upcoming = self.anime(id).is_some_and(|a| {
+                matches!(
+                    seiton_core::episodes::airing(a, n, None, Self::today()),
+                    seiton_core::episodes::Airing::Upcoming { .. }
+                )
+            });
+            if upcoming {
+                return;
+            }
+            if self.connectivity == seiton_sync::Connectivity::Offline {
+                self.flash("Offline", true);
+                cx.notify();
+                return;
+            }
             let start = if resume {
-                self.resume_start(id, n, dl.file_size)
+                self.resume_position(id, n).map(|p| p.position_secs)
             } else {
                 None
             };
-            self.play_downloading_episode(id, n, dl, start, cx);
+            self.stream_undownloaded_episode(id, n, start, cx);
             cx.notify();
             return;
         }

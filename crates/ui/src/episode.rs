@@ -26,7 +26,7 @@ pub const GAP_X: f32 = 14.0;
 pub const GAP_Y: f32 = 18.0;
 /// Column counts that divide a page of 15 into whole rows.
 pub const COLUMNS: [usize; 2] = [3, 5];
-const ART_RADIUS: f32 = 8.0;
+pub const ART_RADIUS: f32 = 8.0;
 const RING: f32 = 46.0;
 /// The ring on the large cards of the carousel.
 pub const CAROUSEL_RING: f32 = 60.0;
@@ -468,6 +468,17 @@ pub struct CarouselCardModel {
 /// The card of [`CarouselCardModel`], to be placed by the caller, who gives it an id and the
 /// listeners. `ring` lies in the middle.
 pub fn carousel_card(theme: &Theme, m: &CarouselCardModel, ring: Option<Div>) -> Div {
+    carousel_card_with_media(theme, m, None, ring)
+}
+
+/// Like [`carousel_card`], replacing the static still with a live element (such as the built-in
+/// video surface) while keeping the card's exact rounded frame, shadow, border and tag badge.
+pub fn carousel_card_with_media(
+    theme: &Theme,
+    m: &CarouselCardModel,
+    media: Option<AnyElement>,
+    ring: Option<Div>,
+) -> Div {
     let layer = || crate::clip::layer(ART_RADIUS);
     let white = grey(255);
     let edge = px(layout::SPACE_MD * m.scale);
@@ -507,6 +518,10 @@ pub fn carousel_card(theme: &Theme, m: &CarouselCardModel, ring: Option<Div>) ->
             .children(mark.map(|i| i.size(sized(15.0))))
             .child(div().min_w_0().truncate().child(m.tag.clone()))
     });
+    let picture = match media {
+        Some(el) => el,
+        None => art_picture(theme, &m.art, m.width, 0.0, m.missing).into_any_element(),
+    };
     div()
         .w(px(m.width))
         .h(px(m.width * ART_ASPECT))
@@ -524,7 +539,7 @@ pub fn carousel_card(theme: &Theme, m: &CarouselCardModel, ring: Option<Div>) ->
         .child(
             layer()
                 .when(m.missing, |el| el.opacity(MISSING))
-                .child(art_picture(theme, &m.art, m.width, 0.0, m.missing)),
+                .child(picture),
         )
         .child(layer().border_1().border_color(theme.border))
         .children(tag)

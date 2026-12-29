@@ -293,6 +293,14 @@ impl NowPlayingPage {
                 .whitespace_nowrap()
                 .child(label)
         });
+        let segments: Vec<(f32, f32)> = self
+            .state
+            .read(cx)
+            .builtin
+            .stream
+            .as_ref()
+            .map(|st| st.stats.segments.clone())
+            .unwrap_or_default();
         div()
             .id("np-seek-bar")
             .group("np-seek")
@@ -302,7 +310,7 @@ impl NowPlayingPage {
             .flex()
             .items_center()
             .cursor_pointer()
-            .child(track(theme.solid, Some(ratio)))
+            .child(track_with_segments(theme.solid, Some(ratio), &segments))
             .child(drag_tracker(
                 self.seek_slot.clone(),
                 dragging,
@@ -408,6 +416,16 @@ impl NowPlayingPage {
         buttons: Div,
         cx: &mut Context<Self>,
     ) -> Div {
+        let expand = (self.state.read(cx).builtin.active
+            && self.state.read(cx).now.finished().is_none())
+        .then(|| {
+            side_button(theme, Icon::Fullscreen, "Full player", true).on_click(cx.listener(
+                |this, _, _, cx| {
+                    this.state
+                        .update(cx, |s, cx| s.set_builtin_theater(true, cx));
+                },
+            ))
+        });
         let stop = side_button(theme, Icon::Close, "Stop watching", true)
             // The icon lines up with the end of the bar above it.
             .mr(px((SIDE_ICON - SIDE) / 2.0))
@@ -423,7 +441,13 @@ impl NowPlayingPage {
             .gap(px(layout::SPACE_LG))
             .child(side().children(list))
             .child(buttons)
-            .child(side().justify_end().child(stop))
+            .child(
+                side()
+                    .justify_end()
+                    .gap(px(layout::SPACE_XS))
+                    .children(expand)
+                    .child(stop),
+            )
     }
 
     /// The one button for the list (NP-05).
@@ -624,13 +648,32 @@ fn side_button(
 
 /// The bar itself, filled up to `done`.
 fn track(fill: Hsla, done: Option<f32>) -> Div {
+    track_with_segments(fill, done, &[])
+}
+
+/// Like [`track`], painting downloaded stream piece segments underneath the playback progress (#412).
+fn track_with_segments(fill: Hsla, done: Option<f32>, segments: &[(f32, f32)]) -> Div {
     div()
+        .relative()
         .w_full()
         .h(px(TRACK))
         .rounded_full()
         .bg(ink(TRACK_INK))
+        .children(segments.iter().filter(|(s, e)| e > s).map(|&(s, e)| {
+            let s = s.clamp(0.0, 1.0);
+            let w = (e.clamp(0.0, 1.0) - s).max(0.0);
+            div()
+                .absolute()
+                .top_0()
+                .bottom_0()
+                .left(relative(s))
+                .w(relative(w))
+                .rounded_full()
+                .bg(fill.opacity(0.28))
+        }))
         .children(done.map(|done| {
             div()
+                .relative()
                 .h_full()
                 .w(relative(done.clamp(0.0, 1.0)))
                 .rounded_full()

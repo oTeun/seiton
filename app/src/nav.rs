@@ -63,10 +63,8 @@ impl From<ListGroup> for ListTab {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Page {
     Home,
-    /// NAV-12: what is playing and how it was recognized.
+    /// NAV-12: what is playing and how it was recognized (also hosts the built-in player).
     NowPlaying,
-    /// Built-in libmpv video player (#408).
-    Player,
     AnimeList(ListTab),
     Schedule,
     /// A season, or an AniList search over all of them (SRCH, SEAS).
@@ -86,7 +84,6 @@ impl Page {
         match self {
             Page::Home => "Home",
             Page::NowPlaying => "Now Playing",
-            Page::Player => "Player",
             Page::AnimeList(tab) => tab.name(),
             Page::Schedule => "Schedule",
             Page::Browse => "Browse",

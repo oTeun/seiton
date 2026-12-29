@@ -19,6 +19,8 @@ use crate::state::{TOAST_EXIT_SECS, ToastActionKind};
 /// Gap between the stack and the window edge / status strip.
 const MARGIN: f32 = 12.0;
 const WIDTH: f32 = 360.0;
+/// Bottom offset on `Page::Player` so toasts stay clear of the seek bar and bottom controls.
+const PLAYER_BOTTOM_OFFSET: f32 = 98.0;
 
 impl Shell {
     pub(crate) fn render_toasts(
@@ -97,8 +99,18 @@ impl Shell {
                 toast,
             ));
         }
-        let x = viewport.width - px(WIDTH + MARGIN + 8.0);
-        let bottom = viewport.height - px(layout::STATUS_STRIP_HEIGHT + MARGIN);
+        let on_player = state.page() == crate::nav::Page::NowPlaying && state.builtin.theater;
+        let x = if on_player {
+            px(MARGIN + 8.0)
+        } else {
+            viewport.width - px(WIDTH + MARGIN + 8.0)
+        };
+        let bottom = viewport.height
+            - px(if on_player {
+                PLAYER_BOTTOM_OFFSET
+            } else {
+                layout::STATUS_STRIP_HEIGHT + MARGIN
+            });
         Some(
             deferred(
                 anchored()

@@ -17,7 +17,7 @@ pub mod resume;
 pub mod session;
 pub mod thumbnail;
 
-pub use chapters::{SkipKind, SkipSegment, active_skip, classify_chapter};
+pub use chapters::{SkipKind, SkipSegment, active_skip, classify_chapter, next_episode_prompt_at};
 
 pub use countdown::{Around, Countdown};
 pub use launch::{ConfResult, LaunchConfig};

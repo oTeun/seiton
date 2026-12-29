@@ -34,6 +34,7 @@ mod search;
 mod sources;
 mod views;
 
+pub use automatic::StreamSearchOutcome;
 pub use search::{INSPECT_CONCURRENCY, INSPECT_PAUSE, InspectOutcome};
 
 // ---- clock --------------------------------------------------------------------------------

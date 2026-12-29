@@ -1181,8 +1181,9 @@ impl AppState {
 
     fn can_visit(&self, page: Page) -> bool {
         match page {
-            Page::NowPlaying => self.now.is_active(),
-            Page::Player => self.builtin.active,
+            Page::NowPlaying => {
+                self.now.is_active() || self.builtin.active || self.builtin.pending_stream.is_some()
+            }
             _ => true,
         }
     }
@@ -1243,27 +1244,11 @@ impl AppState {
         }
     }
 
-    pub(crate) fn leave_player(&mut self, cx: &mut Context<Self>) {
-        if self.page() != Page::Player {
-            return;
-        }
-        self.nav.drop_from_stacks(Page::Player);
-        if self.can_go_back() {
-            self.go_back(cx);
-        } else {
-            self.nav.replace_current(Page::Home);
-            self.nav_dir = seiton_ui::motion::NavDirection::Jump;
-            self.nav_restore = false;
-            cx.notify();
-        }
-    }
-
     pub fn go_back(&mut self, cx: &mut Context<Self>) {
-        let active = self.now.is_active();
-        let builtin = self.builtin.active;
+        let active =
+            self.now.is_active() || self.builtin.active || self.builtin.pending_stream.is_some();
         if self.nav.go_back_matching(|p| match p {
             Page::NowPlaying => active,
-            Page::Player => builtin,
             _ => true,
         }) {
             self.nav_dir = seiton_ui::motion::NavDirection::Back;
@@ -1273,11 +1258,10 @@ impl AppState {
     }
 
     pub fn go_forward(&mut self, cx: &mut Context<Self>) {
-        let active = self.now.is_active();
-        let builtin = self.builtin.active;
+        let active =
+            self.now.is_active() || self.builtin.active || self.builtin.pending_stream.is_some();
         if self.nav.go_forward_matching(|p| match p {
             Page::NowPlaying => active,
-            Page::Player => builtin,
             _ => true,
         }) {
             self.nav_dir = seiton_ui::motion::NavDirection::Forward;

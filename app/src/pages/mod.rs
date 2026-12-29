@@ -349,7 +349,6 @@ impl Shell {
             | Page::Anime(_)
             | Page::Library
             | Page::NowPlaying
-            | Page::Player
             | Page::Schedule
             | Page::Browse
             | Page::Settings
@@ -402,8 +401,7 @@ impl Shell {
             Page::Statistics | Page::History => {}
             Page::Browse => self.collections.update(cx, |p, cx| p.browse_opened(cx)),
             Page::Library => {}
-            Page::NowPlaying => self.now_playing.update(cx, |p, cx| p.opened(cx)),
-            Page::Player => self.player.update(cx, |p, cx| p.opened(window, cx)),
+            Page::NowPlaying => self.now_playing.update(cx, |p, cx| p.opened(window, cx)),
             Page::Torrents => self.torrents.update(cx, |t, cx| t.torrents_page_opened(cx)),
             Page::Anime(id) => self.anime_page_opened(id, window, cx),
             Page::Settings => self.load_settings_fields(window, cx),
@@ -489,7 +487,6 @@ impl Shell {
             }
             Page::Torrents => self.torrents.update(cx, |t, cx| t.refresh(cx)),
             Page::Anime(id) => self.refresh_anime(id, cx),
-            Page::Player => {}
             Page::Home | Page::History | Page::Statistics | Page::Settings | Page::NowPlaying => {
                 self.state.read(cx).services.sync.synchronize();
             }

@@ -1,7 +1,8 @@
-//! Built-in libmpv video player page (#408, #409, #410).
+//! Built-in libmpv theater view inside `Page::NowPlaying` (#408, #409, #410).
 //!
 //! Full-window video surface with auto-hiding controls, chapter-aware seek bar, unified subtitle
-//! and audio tracks menu, top-right watched indicator pill, and full keyboard control.
+//! and audio tracks menu, top-right watched indicator pill, and full keyboard control. Automatically
+//! animates down into the Now Playing episode carousel when an episode enters its ending (#414).
 
 mod controls;
 mod tracks;
@@ -79,6 +80,8 @@ pub struct PlayerPage {
     watched_pill_gen: u64,
     /// Cached AniZip episode mapping for the currently playing anime (for episode title).
     pub(super) mapping: Option<(AnimeId, Option<Arc<AnimeMapping>>)>,
+    /// Episode that already auto-docked into the Now Playing carousel at its ending (#414).
+    ending_docked: Option<(AnimeId, u32)>,
 }
 
 impl PlayerPage {
@@ -109,10 +112,11 @@ impl PlayerPage {
             committed_seen: None,
             watched_pill_gen: 0,
             mapping: None,
+            ending_docked: None,
         }
     }
 
-    /// Called when the Shell switches to `Page::Player`.
+    /// Called when the Shell expands `Page::NowPlaying` into full-window theater mode.
     pub fn opened(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.focus.focus(window, cx);
         self.tracks_open = false;
@@ -121,7 +125,8 @@ impl PlayerPage {
         self.bump_activity(cx);
     }
 
-    /// Esc chain for the player page (#408): close Tracks menu -> exit fullscreen -> stop & return.
+    /// Esc chain in theater mode (#408, #413): close Tracks menu -> exit OS fullscreen -> shrink
+    /// into the Now Playing bar mini player on the previous page without restarting playback.
     pub fn handle_escape(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         if self.tracks_open {
             self.tracks_open = false;
@@ -135,8 +140,35 @@ impl PlayerPage {
             cx.notify();
             return true;
         }
-        self.stop_and_return(window, cx);
+        self.shrink_to_mini(cx);
         true
+    }
+
+    /// Dock smoothly from full-window theater down into the Now Playing carousel card.
+    pub(super) fn dock_to_carousel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if window.is_fullscreen() {
+            window.toggle_fullscreen();
+        }
+        self.tracks_open = false;
+        self.seek_drag = None;
+        self.vol_dragging = false;
+        self.state
+            .update(cx, |s, cx| s.set_builtin_theater(false, cx));
+    }
+
+    /// Shrink the built-in player into the bottom Now Playing bar on the previous page (#413).
+    pub(super) fn shrink_to_mini(&mut self, cx: &mut Context<Self>) {
+        self.tracks_open = false;
+        self.seek_drag = None;
+        self.vol_dragging = false;
+        self.state.update(cx, |s, cx| {
+            s.set_builtin_theater(false, cx);
+            if s.builtin.active {
+                s.leave_now_playing(cx);
+            } else {
+                s.stop_builtin_player(cx);
+            }
+        });
     }
 
     /// Q stops watching, leaves fullscreen if active, saves position and returns (#408).
@@ -340,6 +372,7 @@ impl Render for PlayerPage {
             frame,
             frame_dims,
             paused,
+            at_end,
             position,
             duration,
             volume,
@@ -349,6 +382,7 @@ impl Render for PlayerPage {
             handle,
             stream_segments,
             buffering_info,
+            recognized_key,
         ) = {
             let s = self.state.read(cx);
             let (pos, dur) = s.now.position.unwrap_or((0.0, 0.0));
@@ -362,19 +396,32 @@ impl Render for PlayerPage {
             let buffering = frame
                 .is_none()
                 .then(|| {
-                    s.builtin.stream.as_ref().map(|st| {
-                        (
-                            st.release_name.clone(),
-                            st.stats.speed_bps,
-                            st.stats.live_peers,
-                        )
-                    })
+                    s.builtin
+                        .stream
+                        .as_ref()
+                        .map(|st| {
+                            (
+                                st.anime_id,
+                                st.episode,
+                                st.release_name.clone(),
+                                st.stats.speed_bps,
+                                st.stats.live_peers,
+                            )
+                        })
+                        .or_else(|| {
+                            s.builtin
+                                .pending_stream
+                                .as_ref()
+                                .map(|p| (p.anime_id, p.episode, p.release_name.clone(), 0, 0))
+                        })
                 })
                 .flatten();
+            let rec_key = s.now.recognized.as_ref().map(|r| (r.anime_id, r.number));
             (
                 frame,
                 s.builtin.surface.dims(),
                 s.now.paused,
+                s.now.at_end,
                 pos,
                 dur,
                 s.builtin.volume,
@@ -384,8 +431,37 @@ impl Render for PlayerPage {
                 s.builtin.handle(),
                 segments,
                 buffering,
+                rec_key,
             )
         };
+        let skip_seg = seiton_player::active_skip(&chapters, position, duration);
+        // If a post-credits scene follows the ending, stay in theater while "Skip ending" is
+        // offered; otherwise animate smoothly down into the Now Playing carousel when the ending
+        // starts so the user sees the episode strip & next-episode controls (#414).
+        let ending_has_post_credits = matches!(
+            skip_seg,
+            Some(seg) if seg.kind == seiton_player::SkipKind::Ending && seg.end < duration - 1.5
+        );
+        if let Some((id, ep)) = recognized_key
+            && let Some(trigger) = seiton_player::next_episode_prompt_at(&chapters, duration)
+        {
+            if position < (trigger - 2.0).max(0.0) && self.ending_docked == Some((id, ep)) {
+                self.ending_docked = None;
+            }
+            if (at_end || (!ending_has_post_credits && position >= trigger))
+                && self.ending_docked != Some((id, ep))
+                && self.seek_drag.is_none()
+            {
+                self.ending_docked = Some((id, ep));
+                if window.is_fullscreen() {
+                    window.toggle_fullscreen();
+                }
+                let state = self.state.clone();
+                cx.defer(move |cx| {
+                    state.update(cx, |s, cx| s.set_builtin_theater(false, cx));
+                });
+            }
+        }
         let show_controls = self.controls_visible(paused || buffering_info.is_some());
         let fullscreen = window.is_fullscreen();
 
@@ -417,8 +493,8 @@ impl Render for PlayerPage {
                 cx,
             )
         });
-        let buffering_overlay = buffering_info.map(|(release, speed, peers)| {
-            self.render_buffering(&theme, release, speed, peers, cx)
+        let buffering_overlay = buffering_info.map(|(anime_id, episode, release, speed, peers)| {
+            self.render_buffering(&theme, anime_id, episode, release, speed, peers, cx)
         });
         let tracks_popover = self
             .tracks_open

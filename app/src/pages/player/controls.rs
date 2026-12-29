@@ -21,6 +21,7 @@ const SEEK_ROW_H: f32 = 24.0;
 const SEEK_TRACK_H: f32 = 4.0;
 const SEEK_TRACK_ACTIVE_H: f32 = 6.0;
 const SEEK_KNOB: f32 = 14.0;
+const WATCHED_MARK: f32 = 16.0;
 const VOL_TRACK_W: f32 = 84.0;
 const VOL_TRACK_H: f32 = 4.0;
 const CTRL_BTN: f32 = 34.0;
@@ -59,20 +60,28 @@ impl PlayerPage {
                     .text_color(fg)
                     .cursor_pointer()
                     .hover(move |s| s.bg(hover_bg))
-                    .tooltip(text_tooltip("Stop watching (Q)"))
+                    .tooltip(text_tooltip("Episodes"))
                     .child(icon(Icon::ArrowLeft).size(px(CTRL_ICON)))
                     .on_click(cx.listener(|this, _, window, cx| {
                         cx.stop_propagation();
-                        this.stop_and_return(window, cx);
+                        this.dock_to_carousel(window, cx);
                     })),
             )
             .child(
                 div()
+                    .id("player-top-title")
                     .min_w_0()
                     .flex()
                     .flex_row()
                     .items_baseline()
                     .gap(px(layout::SPACE_SM))
+                    .cursor_pointer()
+                    .hover(|s| s.opacity(0.85))
+                    .tooltip(text_tooltip("Episodes"))
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        cx.stop_propagation();
+                        this.dock_to_carousel(window, cx);
+                    }))
                     .child(
                         div()
                             .truncate()
@@ -364,16 +373,25 @@ impl PlayerPage {
             Vec::new()
         };
 
-        // Subtle tick at the automatic watched threshold (default 85%).
+        // Circular watched-threshold badge matching Now Playing's seek bar design (#408, NP-09).
         let threshold_tick = mark_pct.map(|pct| {
             div()
+                .id("player-watched-mark")
                 .absolute()
-                .top(px(-2.0))
-                .bottom(px(-2.0))
+                .top(px((SEEK_ROW_H - WATCHED_MARK) * 0.5))
                 .left(relative(f32::from(pct) / 100.0))
-                .w(px(2.0))
+                .ml(px(-WATCHED_MARK * 0.5))
+                .size(px(WATCHED_MARK))
+                .flex()
+                .items_center()
+                .justify_center()
                 .rounded_full()
-                .bg(white().opacity(0.55))
+                .border_1()
+                .border_color(accent)
+                .bg(black().opacity(0.85))
+                .text_color(accent)
+                .child(icon(Icon::Check).size(px(10.0)))
+                .tooltip(text_tooltip(format!("Watched at {pct}%")))
         });
 
         // Floating timestamp + chapter preview while scrubbing or hovering.
@@ -456,9 +474,9 @@ impl PlayerPage {
                     .bg(white().opacity(0.24))
                     .children(buffered_bands)
                     .child(div().h_full().w(relative(ratio)).rounded_full().bg(accent))
-                    .children(chapter_marks)
-                    .children(threshold_tick),
+                    .children(chapter_marks),
             )
+            .children(threshold_tick)
             .when(active && duration > 0.0, |el| {
                 el.child(
                     div()

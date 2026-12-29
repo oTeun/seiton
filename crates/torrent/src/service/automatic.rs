@@ -406,7 +406,104 @@ impl TorrentService {
             Pick::NotOut => Found::NotOut,
         })
     }
+}
 
+/// Outcome of searching for an undownloaded episode to stream immediately (#400).
+#[derive(Clone, Debug)]
+pub enum StreamSearchOutcome {
+    /// No torrent site configured (Decision 21: ask once, no silent default).
+    NoProvider,
+    /// One clear best release was queued automatically; start streaming it as soon as ready.
+    Started(Box<TorrentPreview>),
+    /// Multiple plausible releases; show a short picker and remember the user's choice.
+    Choose(Vec<TorrentPreview>),
+    /// No viable seeded release found.
+    NotFound,
+}
+
+impl TorrentService {
+    /// Search for an undownloaded episode to play right away (#400):
+    /// - If no torrent site is configured, returns [`StreamSearchOutcome::NoProvider`].
+    /// - If [`crate::stream_play::pick_clear_release`] picks one clear best release, queues it
+    ///   immediately and returns [`StreamSearchOutcome::Started`].
+    /// - Otherwise returns [`StreamSearchOutcome::Choose`] or [`StreamSearchOutcome::NotFound`].
+    pub async fn search_and_start_stream(
+        &self,
+        id: MediaId,
+        n: u32,
+    ) -> Result<StreamSearchOutcome, String> {
+        if self.search_source().is_none() {
+            return Ok(StreamSearchOutcome::NoProvider);
+        }
+        let want = self.want_episode(id, n);
+        let list = self.releases(id, want).await?;
+        if list.is_empty() {
+            return Ok(StreamSearchOutcome::NotFound);
+        }
+        let wishes = self.wishes(id);
+        let candidates: Vec<crate::stream_play::StreamCandidate> = list
+            .iter()
+            .enumerate()
+            .map(|(ix, p)| {
+                let t = &p.torrent;
+                let group = t.release_group.trim();
+                let matches_group = !wishes.groups.is_empty()
+                    && wishes
+                        .groups
+                        .iter()
+                        .any(|g| g.trim().eq_ignore_ascii_case(group));
+                let matches_quality = wishes.quality.is_empty()
+                    || crate::util::resolution_height(&wishes.quality)
+                        == crate::util::resolution_height(&t.resolution);
+                // `best_first` already ordered `list` best-first; give a mild positional score plus
+                // starred/group match weight so a sole preferred-group or decisive winner stands out.
+                let base = 100_i32.saturating_sub((ix as i32) * 8);
+                let rank_score = base + if wishes.starred(t) { 20 } else { 0 };
+                crate::stream_play::StreamCandidate {
+                    title: t.name.clone(),
+                    group: group.to_string(),
+                    quality: t.resolution.clone(),
+                    seeders: t.seeders.max(0) as u32,
+                    matches_preferred_group: matches_group,
+                    matches_preferred_quality: matches_quality,
+                    rank_score,
+                }
+            })
+            .collect();
+
+        match crate::stream_play::pick_clear_release(&candidates) {
+            crate::stream_play::ReleasePick::Clear(ix) => {
+                let chosen = list[ix].clone();
+                let after_id = self.downloads().iter().map(|d| d.id).max().unwrap_or(0);
+                let _ = self.enqueue_release(
+                    id,
+                    want,
+                    &chosen,
+                    DownloadOrigin::Search,
+                    DownloadIntent::ClickSearch { after_id },
+                );
+                self.emit(TorrentEvent::DownloadsChanged);
+                Ok(StreamSearchOutcome::Started(Box::new(chosen)))
+            }
+            crate::stream_play::ReleasePick::Ask(indices) => {
+                let picks = indices.into_iter().map(|i| list[i].clone()).collect();
+                Ok(StreamSearchOutcome::Choose(picks))
+            }
+            crate::stream_play::ReleasePick::None => Ok(StreamSearchOutcome::NotFound),
+        }
+    }
+
+    /// Background preload of the next episode (#415): only queues when there is one clear best
+    /// release; never prompts or throws noisy errors. Returns `true` when queued.
+    pub async fn preload_clear_release(&self, id: MediaId, n: u32) -> bool {
+        matches!(
+            self.search_and_start_stream(id, n).await,
+            Ok(StreamSearchOutcome::Started(_))
+        )
+    }
+}
+
+impl TorrentService {
     /// Every release that certainly is `want`, the one Seiton would take first.
     pub async fn releases(&self, id: MediaId, want: Want) -> Result<Vec<TorrentPreview>, String> {
         let r = self.search_for(id, want, false).await?;

@@ -175,6 +175,63 @@ impl StreamHandle {
     }
 }
 
+/// Preload the first half of `file_id` by reading sequentially through `FileStream` up to
+/// `file_size / 2` bytes, then dropping the stream so the second half waits until playback (#415).
+///
+/// Honors `pause` (`true` suspends reads without closing the torrent until unpaused) and `stop`
+/// (`true` aborts cleanly). Returns total bytes read.
+pub async fn preload_first_half(
+    torrent: Arc<ManagedTorrent>,
+    file_id: usize,
+    mut pause: tokio::sync::watch::Receiver<bool>,
+    mut stop: tokio::sync::watch::Receiver<bool>,
+) -> Result<u64, String> {
+    let total = torrent
+        .with_metadata(|m| m.file_infos.get(file_id).map(|f| f.len))
+        .map_err(|e| format!("torrent metadata unavailable: {e}"))?
+        .ok_or_else(|| format!("file index {file_id} out of range"))?;
+    let target = total / 2;
+    if target == 0 {
+        return Ok(0);
+    }
+    let mut stream = torrent
+        .stream(file_id)
+        .await
+        .map_err(|e| format!("could not open preload stream: {e}"))?;
+    let mut read_total = 0u64;
+    let mut buf = vec![0u8; CHUNK_BYTES];
+    while read_total < target {
+        if *stop.borrow() {
+            break;
+        }
+        while *pause.borrow() {
+            tokio::select! {
+                _ = stop.changed() => {
+                    if *stop.borrow() {
+                        return Ok(read_total);
+                    }
+                }
+                res = pause.changed() => {
+                    if res.is_err() {
+                        return Ok(read_total);
+                    }
+                }
+            }
+        }
+        let want = ((target - read_total) as usize).min(buf.len());
+        let n = tokio::select! {
+            biased;
+            _ = stop.changed() => break,
+            r = stream.read(&mut buf[..want]) => r.map_err(|e| e.to_string())?,
+        };
+        if n == 0 {
+            break;
+        }
+        read_total += n as u64;
+    }
+    Ok(read_total)
+}
+
 /// Read the torrent's live piece bitfield for `file_id` and merge contiguous downloaded pieces
 /// into normalized `0.0..=1.0` segments (#412).
 fn file_piece_segments(
@@ -590,6 +647,57 @@ mod tests {
             .await
             .unwrap()
             .unwrap();
+
+        seeder.stop().await;
+        leecher.stop().await;
+    }
+
+    #[tokio::test]
+    async fn preload_first_half_stops_at_midpoint() {
+        let dir = tempfile::tempdir().unwrap();
+        let seed_files = dir.path().join("seed");
+        let leech_files = dir.path().join("leech");
+        std::fs::create_dir_all(&seed_files).unwrap();
+        std::fs::create_dir_all(&leech_files).unwrap();
+
+        let payload: Vec<u8> = (0..262_144u32).map(|i| (i & 0xff) as u8).collect();
+        let mkv_path = seed_files.join("Show - 02.mkv");
+        std::fs::write(&mkv_path, &payload).unwrap();
+
+        let seeder = local_engine(&dir.path().join("seeder-state")).await;
+        let torrent_bytes = seed(&seeder, &mkv_path, &seed_files).await;
+        let peer = SocketAddr::from((Ipv4Addr::LOCALHOST, seeder.listen_port().unwrap()));
+
+        let leecher = local_engine(&dir.path().join("leecher-state")).await;
+        // Select no files up front (`only_files: Some(vec![])`) so only the FileStream reads the
+        // first half (#415 notes).
+        let handle = leecher
+            .session
+            .add_torrent(
+                AddTorrent::from_bytes(torrent_bytes),
+                Some(AddTorrentOptions {
+                    output_folder: Some(leech_files.to_str().unwrap().to_owned()),
+                    overwrite: true,
+                    only_files: Some(Vec::new()),
+                    initial_peers: Some(vec![peer]),
+                    ..Default::default()
+                }),
+            )
+            .await
+            .unwrap()
+            .into_handle()
+            .unwrap();
+
+        let (_pause_tx, pause_rx) = tokio::sync::watch::channel(false);
+        let (_stop_tx, stop_rx) = tokio::sync::watch::channel(false);
+        let bytes = tokio::time::timeout(
+            Duration::from_secs(10),
+            preload_first_half(handle.clone(), 0, pause_rx, stop_rx),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert_eq!(bytes, (payload.len() / 2) as u64);
 
         seeder.stop().await;
         leecher.stop().await;

@@ -139,6 +139,34 @@ impl SettingsView {
             "Turning off clears saved positions.",
             resume,
         );
+        if is_builtin {
+            section = section.row(
+                theme,
+                "Auto-play next episode",
+                "",
+                self.setting_toggle(
+                    theme,
+                    "mpv-auto-next",
+                    s.mpv.auto_next,
+                    |s, v| s.mpv.auto_next = v,
+                    cx,
+                ),
+            );
+        }
+        if cfg!(feature = "stream-playback") {
+            section = section.row(
+                theme,
+                "Preload next episode",
+                "",
+                self.setting_toggle(
+                    theme,
+                    "mpv-preload-next",
+                    s.mpv.preload_next,
+                    |s, v| s.mpv.preload_next = v,
+                    cx,
+                ),
+            );
+        }
         if !is_builtin {
             section = section
                 .row(

@@ -5,9 +5,11 @@
 //! covers bottom subtitles and stays visible in full screen.
 
 use gpui::{
-    AnyElement, Context, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _,
-    StatefulInteractiveElement as _, Styled as _, div, px,
+    AnyElement, Context, FontWeight, InteractiveElement as _, IntoElement, ObjectFit,
+    ParentElement as _, StatefulInteractiveElement as _, Styled as _, StyledImage as _, div, img,
+    prelude::FluentBuilder as _, px,
 };
+use seiton_core::AnimeId;
 use seiton_player::Phase;
 use seiton_ui::button::{btn_ghost, btn_primary};
 use seiton_ui::cut_text::cut_text;
@@ -17,20 +19,54 @@ use seiton_ui::theme::{Theme, layout};
 use seiton_ui::typography::ui_size;
 
 use super::PlayerPage;
+use crate::stills::{EpisodeImage, anime_image, episode_image};
 
 /// Top offset clearing the auto-hiding top bar without dropping into the centre of the frame.
 const PILL_TOP: f32 = 58.0;
 
 impl PlayerPage {
-    /// Buffering state while streaming before the first video frame arrives (#412).
+    /// Buffering state while streaming before the first video frame arrives (#412): shows the
+    /// episode picture behind a frosted card with the release name, speed/peers and Change.
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn render_buffering(
-        &self,
+        &mut self,
         theme: &Theme,
+        anime_id: AnimeId,
+        episode: u32,
         release_name: String,
         speed_bps: u64,
         live_peers: usize,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        self.ensure_mapping(anime_id, cx);
+        let backdrop = {
+            let still_url = self
+                .mapping
+                .as_ref()
+                .filter(|(id, _)| *id == anime_id)
+                .and_then(|(_, m)| m.as_deref())
+                .and_then(|m| m.episode(episode))
+                .and_then(|e| e.image.as_deref())
+                .filter(|u| !u.is_empty());
+            let anime = self.state.read(cx).anime(anime_id).cloned();
+            episode_image(
+                &self.state,
+                EpisodeImage {
+                    id: anime_id,
+                    n: episode,
+                    still_url,
+                    has_file: false,
+                    blur: true,
+                    large: true,
+                },
+                cx,
+            )
+            .or_else(|| {
+                anime
+                    .as_ref()
+                    .and_then(|a| anime_image(&self.state, a, true, cx))
+            })
+        };
         let rate = if speed_bps > 0 {
             format!("{} · {live_peers} peers", format_speed(speed_bps))
         } else if live_peers > 0 {
@@ -45,6 +81,16 @@ impl PlayerPage {
             .flex()
             .items_center()
             .justify_center()
+            .when_some(backdrop, |el, src| {
+                el.child(
+                    img(src)
+                        .absolute()
+                        .inset_0()
+                        .size_full()
+                        .object_fit(ObjectFit::Cover)
+                        .opacity(0.35),
+                )
+            })
             .child(
                 div()
                     .id("player-buf-card")

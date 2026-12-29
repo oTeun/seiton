@@ -177,6 +177,10 @@ pub struct MpvSettings {
     pub resume: bool,
     /// Built-in player volume (0..=150, default 100).
     pub volume: u8,
+    /// #414: automatically start the next episode after the ending countdown.
+    pub auto_next: bool,
+    /// #415: preload the first half of the next episode while watching.
+    pub preload_next: bool,
 }
 
 impl Default for MpvSettings {
@@ -188,6 +192,8 @@ impl Default for MpvSettings {
             extra_args: Vec::new(),
             resume: true,
             volume: 100,
+            auto_next: true,
+            preload_next: true,
         }
     }
 }

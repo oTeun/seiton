@@ -8,6 +8,7 @@
 //! the search, off-list anime) through [`NowPlayingEvent`]s.
 
 mod carousel;
+mod finale;
 mod player;
 mod wash;
 mod watched;
@@ -29,14 +30,16 @@ use seiton_core::{Anime, AnimeId, FuzzyDate, ListStatus};
 use seiton_mapping::AnimeMapping;
 use seiton_ui::cut_text::cut_text;
 use seiton_ui::episode::{
-    CAROUSEL_RING, CardMark, CarouselCardModel, EpisodeAction, EpisodeArt, action_ring,
-    carousel_card,
+    ART_RADIUS, CAROUSEL_RING, CardMark, CarouselCardModel, EpisodeAction, EpisodeArt, action_ring,
+    carousel_card_with_media,
 };
 use seiton_ui::focus;
 use seiton_ui::frost::sides_faded;
+use seiton_ui::icons::{Icon, icon};
 use seiton_ui::motion::fade_quick;
 use seiton_ui::theme::{Theme, grey, layout, mix};
 use seiton_ui::typography::ui_size;
+use seiton_ui::video::video_view;
 
 use self::carousel::{About, Centre, Go, Place, Stage, two_lines};
 use self::player::{PendingSeek, SeekDrag};
@@ -145,6 +148,8 @@ struct Face {
     ring: Option<EpisodeAction>,
     /// A click on it in the middle does something.
     acts: bool,
+    /// Built-in player is actively rendering video frames for this episode card (#413).
+    live_video: bool,
 }
 
 /// The parts of the page around the carousel.
@@ -157,6 +162,8 @@ struct Column {
     /// The button for the list.
     list: Option<AnyElement>,
     buttons: Div,
+    /// Post-finale Score & Sequel panel when the last episode ends (#417).
+    finale: Option<AnyElement>,
 }
 
 /// What Now Playing asks of the [`Shell`] (#299). Emitted rather than called, so the page
@@ -209,6 +216,13 @@ pub struct NowPlayingPage {
     seek_drag: Option<SeekDrag>,
     /// Last seek sent to mpv, held until mpv reports the new position.
     pending_seek: Option<PendingSeek>,
+    /// Deduplicates `SetRenderSize` calls while the center card renders live video (#413).
+    last_video_size: Rc<Cell<(u32, u32)>>,
+    /// Screen bounds of the center carousel card, measured on paint for theater <-> carousel
+    /// animations.
+    center_card_bounds: Rc<Cell<Bounds<Pixels>>>,
+    /// True while `Shell` is drawing the animated theater overlay over the center card slot.
+    hide_center_video: bool,
 }
 
 impl EventEmitter<NowPlayingEvent> for NowPlayingPage {}
@@ -313,6 +327,15 @@ impl NowPlayingPage {
         .detach();
         cx.subscribe(
             &state,
+            |_, state, _: &crate::player_runtime::VideoFrameTick, cx| {
+                if state.read(cx).builtin.active {
+                    cx.notify();
+                }
+            },
+        )
+        .detach();
+        cx.subscribe(
+            &state,
             |_, _, _: &crate::stills::EpisodeImagesChanged, cx| cx.notify(),
         )
         .detach();
@@ -333,6 +356,9 @@ impl NowPlayingPage {
             seek_slot: Slot::default(),
             seek_drag: None,
             pending_seek: None,
+            last_video_size: Rc::new(Cell::new((0, 0))),
+            center_card_bounds: Rc::new(Cell::new(Bounds::default())),
+            hide_center_video: false,
         }
     }
 
@@ -358,12 +384,26 @@ impl NowPlayingPage {
     }
 
     /// The page is shown anew: it starts at the episode it is about.
-    pub(crate) fn opened(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn opened(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
         self.centre.forget();
         self.candidates = None;
         self.wash = Wash::default();
         self.settle_at = None;
         cx.notify();
+    }
+
+    /// Screen bounds of the center carousel card as last painted, used by `Shell` to animate
+    /// seamlessly between full-window theater and the carousel card.
+    pub(crate) fn center_card_bounds(&self) -> Bounds<Pixels> {
+        self.center_card_bounds.get()
+    }
+
+    /// Hide the live video inside the center card while `Shell` paints the morphing video on top.
+    pub(crate) fn set_hide_center_video(&mut self, hide: bool, cx: &mut Context<Self>) {
+        if self.hide_center_video != hide {
+            self.hide_center_video = hide;
+            cx.notify();
+        }
     }
 
     /// Where the releases of episode `n` can open, while its card is in the middle.
@@ -491,7 +531,8 @@ impl NowPlayingPage {
                     .mb(px(below))
                     .child(c.cards),
             )
-            .child(player);
+            .child(player)
+            .children(c.finale);
         page.child(self.wash.layer(theme.panel(), cx.reduce_motion()))
             .child(seiton_ui::scroll::scroll_column(
                 "np-scroll",
@@ -557,6 +598,7 @@ impl NowPlayingPage {
             mark: p.standing.marked_at(),
             list: button.map(|b| self.np_watched(theme, b, cx)),
             buttons: self.np_buttons(theme, p, Some((&show, &mid)), cx),
+            finale: self.np_finale(theme, p, &show, cx),
         }
     }
 
@@ -629,6 +671,10 @@ impl NowPlayingPage {
         let missing = e.missing();
         let mid = self.strip.day() == n as i32;
         let why = (missing && mid).then(|| missing_text(&e, p.live)).flatten();
+        let live_video = plays && {
+            let s = self.state.read(cx);
+            s.builtin.active && s.builtin.surface.frame().is_some()
+        };
         Face {
             tag: match (n, why) {
                 (0, _) => SharedString::default(),
@@ -646,7 +692,8 @@ impl NowPlayingPage {
             missing,
             // Else the round button below it does the same.
             ring: (p.live && mid && !plays && !(e.away && !e.file)).then_some(e.offer.action),
-            acts: !plays && e.offer.click != EpisodeClick::Nothing,
+            acts: live_video || (!plays && e.offer.click != EpisodeClick::Nothing),
+            live_video,
         }
     }
 
@@ -724,11 +771,13 @@ impl NowPlayingPage {
                 missing: false,
                 ring: None,
                 acts: false,
+                live_video: false,
             }),
             bar: Bar::of(true, p.position, None, None),
             mark: None,
             list: Some(self.np_choose(theme, found.get(mid).map(|c| c.0), cx)),
             buttons: self.np_buttons(theme, p, None, cx),
+            finale: None,
         }
     }
 
@@ -818,7 +867,62 @@ impl NowPlayingPage {
             tag_right: at.number_right,
             tag_opacity: at.number_opacity,
         };
-        let card = carousel_card(theme, &model, ring);
+        // Record the exact screen bounds of the center carousel card so the theater <-> carousel
+        // transition animates straight into this card.
+        let measure_mid = mid.then(|| {
+            let slot = self.center_card_bounds.clone();
+            canvas(
+                move |at, _, _| {
+                    slot.set(at);
+                },
+                |_, _, _, _| {},
+            )
+            .absolute()
+            .inset_0()
+        });
+        let media = (face.live_video && !self.hide_center_video).then(|| {
+            let (frame, dims, handle) = {
+                let s = self.state.read(cx);
+                (
+                    s.builtin.surface.frame(),
+                    s.builtin.surface.dims(),
+                    s.builtin.handle(),
+                )
+            };
+            let last_size = self.last_video_size.clone();
+            let video = video_view(frame, dims, ART_RADIUS, move |w, h| {
+                if last_size.get() != (w, h) {
+                    last_size.set((w, h));
+                    if let Some(handle) = &handle {
+                        handle.send(seiton_player::EmbeddedCommand::SetRenderSize {
+                            width: w,
+                            height: h,
+                        });
+                    }
+                }
+            });
+            let expand = mid.then(|| {
+                div()
+                    .absolute()
+                    .top(px(layout::SPACE_MD))
+                    .right(px(layout::SPACE_MD))
+                    .size(px(32.0))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded(px(layout::CONTROL_RADIUS))
+                    .bg(grey(0).opacity(0.68))
+                    .text_color(grey(255))
+                    .child(icon(Icon::Fullscreen).size(px(16.0)))
+            });
+            div()
+                .relative()
+                .size_full()
+                .child(video)
+                .children(expand)
+                .into_any_element()
+        });
+        let card = carousel_card_with_media(theme, &model, media, ring);
         let card = if mid && face.acts {
             focus::control(card, theme)
         } else {
@@ -832,6 +936,7 @@ impl NowPlayingPage {
             .left(snap(at.x))
             .top(snap(at.y))
             .opacity(at.opacity)
+            .children(measure_mid)
             .children(anchor)
             .when(!mid, |el| el.hover(|s| s.opacity(HOVER_OPACITY)))
             .when(!mid || face.acts, |el| {
@@ -913,6 +1018,11 @@ impl NowPlayingPage {
     /// Play the episode in the middle, or do what else there is to do with it.
     fn act(&mut self, n: u32, cx: &mut Context<Self>) {
         let p = self.playing(cx);
+        if p.live && p.is_current(n) && self.state.read(cx).builtin.active {
+            self.state
+                .update(cx, |s, cx| s.set_builtin_theater(true, cx));
+            return;
+        }
         let Some(r) = p.recognized.clone() else {
             return;
         };

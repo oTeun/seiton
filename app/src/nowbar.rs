@@ -19,7 +19,7 @@ use crate::shell::Shell;
 
 impl Shell {
     pub(crate) fn render_now_playing(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        if self.state.read(cx).page() == Page::NowPlaying {
+        if matches!(self.state.read(cx).page(), Page::NowPlaying | Page::Player) {
             return None;
         }
         let theme = Theme::of(cx).clone();
@@ -39,8 +39,14 @@ impl Shell {
                 .id("np-bar-unrecognized")
                 .cursor_pointer()
                 .on_click(cx.listener(|this, _, _, cx| {
-                    this.state
-                        .update(cx, |s, cx| s.navigate(Page::NowPlaying, cx));
+                    this.state.update(cx, |s, cx| {
+                        let target = if s.builtin.active {
+                            Page::Player
+                        } else {
+                            Page::NowPlaying
+                        };
+                        s.navigate(target, cx);
+                    });
                 }))
                 .child(icon(Icon::Warning).size(px(18.0)).text_color(theme.warning))
                 .child(
@@ -189,8 +195,14 @@ impl Shell {
                 .id("np-bar")
                 .cursor_pointer()
                 .on_click(cx.listener(|this, _, _, cx| {
-                    this.state
-                        .update(cx, |s, cx| s.navigate(Page::NowPlaying, cx));
+                    this.state.update(cx, |s, cx| {
+                        let target = if s.builtin.active {
+                            Page::Player
+                        } else {
+                            Page::NowPlaying
+                        };
+                        s.navigate(target, cx);
+                    });
                 }))
                 .child(poster(
                     &theme,

@@ -23,6 +23,7 @@ mod nav;
 mod nowbar;
 mod pages;
 mod palette;
+mod player_runtime;
 mod playing;
 mod posters;
 mod searchbox;

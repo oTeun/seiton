@@ -64,8 +64,25 @@ actions!(
     ]
 );
 
+actions!(
+    seiton_player_ui,
+    [
+        PlayerTogglePause,
+        PlayerSeekBack,
+        PlayerSeekForward,
+        PlayerVolumeUp,
+        PlayerVolumeDown,
+        PlayerToggleMute,
+        PlayerToggleFullscreen,
+        PlayerStop,
+    ]
+);
+
 /// Key context the shell root sets so these bindings only fire inside it.
 pub const SHELL_CONTEXT: &str = "Shell";
+
+/// Key context set on the built-in player page (#408).
+pub const PLAYER_CONTEXT: &str = "Player";
 
 /// Key context of gpui-base's text input.
 const INPUT_CONTEXT: &str = "Input";
@@ -155,6 +172,15 @@ pub fn bind_keys(cx: &mut App) {
     let mut shadows = vec![
         KeyBinding::new("space", NoAction, Some(INPUT_CONTEXT)),
         KeyBinding::new("space", NoAction, Some(seiton_ui::focus::CONTROL)),
+        // Built-in player contextual keys (#408): active only on Page::Player.
+        KeyBinding::new("space", PlayerTogglePause, Some(PLAYER_CONTEXT)),
+        KeyBinding::new("left", PlayerSeekBack, Some(PLAYER_CONTEXT)),
+        KeyBinding::new("right", PlayerSeekForward, Some(PLAYER_CONTEXT)),
+        KeyBinding::new("up", PlayerVolumeUp, Some(PLAYER_CONTEXT)),
+        KeyBinding::new("down", PlayerVolumeDown, Some(PLAYER_CONTEXT)),
+        KeyBinding::new("m", PlayerToggleMute, Some(PLAYER_CONTEXT)),
+        KeyBinding::new("f", PlayerToggleFullscreen, Some(PLAYER_CONTEXT)),
+        KeyBinding::new("q", PlayerStop, Some(PLAYER_CONTEXT)),
     ];
     for scope in [seiton_ui::focus::MENU, seiton_ui::focus::DIALOG] {
         for key in [

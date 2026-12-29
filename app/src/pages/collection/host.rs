@@ -32,7 +32,7 @@ impl Shell {
                     cx.notify();
                     return;
                 }
-                Page::Torrents | Page::Statistics | Page::Settings => {}
+                Page::Torrents | Page::Statistics | Page::Settings | Page::Player => {}
             }
             if state.read(cx).now.recognized.is_some() {
                 cx.notify();
@@ -107,7 +107,7 @@ impl Shell {
                     Page::Torrents => self.torrents.update(cx, |_, cx| cx.notify()),
                     Page::Anime(_) => self.anime.update(cx, |_, cx| cx.notify()),
                     Page::NowPlaying => self.now_playing.update(cx, |_, cx| cx.notify()),
-                    Page::Library | Page::AnimeList(_) | Page::Browse => {}
+                    Page::Library | Page::AnimeList(_) | Page::Browse | Page::Player => {}
                 }
             }
         }

@@ -35,6 +35,17 @@ const FIXED_KEYS: [(&str, &[&str]); 3] = [
     ("First or last menu item", &["home", "end"]),
 ];
 
+/// Built-in player shortcuts listed in Settings > Shortcuts (#408).
+const PLAYER_KEYS: [(&str, &[&str]); 7] = [
+    ("Play or pause", &["space"]),
+    ("Seek 10 seconds", &["left", "right"]),
+    ("Volume", &["up", "down"]),
+    ("Mute", &["m"]),
+    ("Full screen", &["f"]),
+    ("Stop watching", &["q"]),
+    ("Leave full screen or close", &["escape"]),
+];
+
 /// Which action is being recorded and the last refusal message.
 #[derive(Default)]
 pub struct ShortcutsState {
@@ -337,6 +348,16 @@ impl SettingsView {
                         })),
                 ),
             );
+        }
+        if crate::player_runtime::BuiltinPlayer::compiled() {
+            let player = PLAYER_KEYS.iter().fold(
+                Section::new("Player").keywords("player video pause seek volume mute fullscreen"),
+                |section, &(label, keys)| {
+                    let text = format!("{label} {}", keys.join(" "));
+                    section.row_el(text, Self::fixed_key_row(theme, label, keys))
+                },
+            );
+            sections.push(player);
         }
         let fixed = FIXED_KEYS.iter().fold(
             Section::new("Menus and controls").keywords("shortcut key keyboard focus tab"),

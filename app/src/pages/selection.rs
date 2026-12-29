@@ -159,6 +159,7 @@ pub fn page_selection(
         Page::AnimeList(_) | Page::Browse => true,
         Page::Home
         | Page::NowPlaying
+        | Page::Player
         | Page::Schedule
         | Page::History
         | Page::Statistics

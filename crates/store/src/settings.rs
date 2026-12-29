@@ -152,9 +152,22 @@ impl RecognitionSettings {
     }
 }
 
+/// Which player Seiton uses to open library episodes (#406, #411).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PlayerBackend {
+    /// Built-in libmpv player inside Seiton.
+    Builtin,
+    /// External mpv connected over JSON IPC.
+    #[default]
+    External,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct MpvSettings {
+    /// Which player to use when playing an episode (#411).
+    pub backend: PlayerBackend,
     /// Executable path; `None` = look up `mpv` on PATH.
     pub path: Option<PathBuf>,
     /// Pipe (Windows) or socket (Unix) name.
@@ -162,15 +175,19 @@ pub struct MpvSettings {
     pub extra_args: Vec<String>,
     /// #146: start episodes where playback last stopped.
     pub resume: bool,
+    /// Built-in player volume (0..=150, default 100).
+    pub volume: u8,
 }
 
 impl Default for MpvSettings {
     fn default() -> Self {
         Self {
+            backend: PlayerBackend::External,
             path: None,
             ipc_name: "seiton-mpv".into(),
             extra_args: Vec::new(),
             resume: true,
+            volume: 100,
         }
     }
 }

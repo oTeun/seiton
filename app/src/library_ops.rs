@@ -414,12 +414,16 @@ impl AppState {
                     None
                 };
                 let path = path.to_path_buf();
-                self.open_in_mpv(
-                    path,
-                    start,
-                    format!("{} \u{b7} Ep {n}", self.display_title(id)),
-                    cx,
-                );
+                if self.uses_builtin_player() {
+                    self.open_in_builtin(id, path, start, cx);
+                } else {
+                    self.open_in_mpv(
+                        path,
+                        start,
+                        format!("{} \u{b7} Ep {n}", self.display_title(id)),
+                        cx,
+                    );
+                }
             }
             None => self.flash(format!("Episode {n} not found"), true),
         }

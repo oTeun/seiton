@@ -69,6 +69,8 @@ pub struct Shell {
     pub(crate) anime: Entity<crate::pages::anime::AnimePage>,
     /// The Now Playing page, its own view (#299).
     pub(crate) now_playing: Entity<crate::pages::now_playing::NowPlayingPage>,
+    /// Built-in libmpv video player page (#408).
+    pub(crate) player: Entity<crate::pages::player::PlayerPage>,
     /// The Anime List and Browse pages, their own view (#302).
     pub(crate) collections: Entity<crate::pages::CollectionPage>,
     /// Home, its own view (#299).
@@ -295,6 +297,7 @@ impl Shell {
             this.on_now_playing_event(ev, window, cx)
         })
         .detach();
+        let player = cx.new(|cx| crate::pages::player::PlayerPage::new(state.clone(), cx));
         let collections = {
             let (state, search) = (state.clone(), search.clone());
             cx.new(|cx| crate::pages::CollectionPage::new(state, search, window, cx))
@@ -340,6 +343,7 @@ impl Shell {
             schedule,
             anime,
             now_playing,
+            player,
             collections,
             home,
             sidebar_body: None,
@@ -835,6 +839,12 @@ impl Shell {
         if self.clear_selection(cx) {
             return;
         }
+        // Esc on the built-in player: close tracks menu -> exit full screen -> stop & return (#408).
+        if self.state.read(cx).page() == Page::Player
+            && self.player.update(cx, |p, cx| p.handle_escape(window, cx))
+        {
+            return;
+        }
         // Esc leaves the anime page for where it was opened from (issue #2).
         if matches!(self.state.read(cx).page(), Page::Anime(_))
             && self.search.read(cx).value().is_empty()
@@ -934,11 +944,43 @@ impl Render for Shell {
         if self.state.read(cx).page() == Page::NowPlaying && !self.state.read(cx).has_now_page() {
             self.state.update(cx, |s, cx| s.leave_empty_now_playing(cx));
         }
+        if self.state.read(cx).page() == Page::Player && !self.state.read(cx).builtin.active {
+            self.state.update(cx, |s, cx| s.stop_builtin_player(cx));
+        }
         let sidebar_w = self.tick_sidebar(window, cx);
         let sidebar_body = self.sidebar_body_view(cx);
         let page = self.state.read(cx).page();
         if Some(page) != self.last_page {
             self.enter_page(page, window, cx);
+        }
+
+        // Built-in player fills the entire window with auto-hiding controls (#408).
+        if page == Page::Player {
+            return div()
+                .id("shell-root")
+                .key_context(SHELL_CONTEXT)
+                .track_focus(&self.focus)
+                .relative()
+                .size_full()
+                .bg(gpui::black())
+                .text_color(theme.text)
+                .font_family(typography.family.clone())
+                .text_size(ui_size(layout::TEXT_BODY))
+                .when(
+                    !window.is_fullscreen() && frame.corner_radius() > 0.0,
+                    |el| el.rounded(px(frame.corner_radius())).overflow_hidden(),
+                )
+                .map(|el| Self::with_app_actions(el, cx))
+                .child(self.player.clone())
+                .children(self.render_palette(window, cx))
+                .children(self.render_toasts(window, cx))
+                .children(
+                    (!window.is_fullscreen())
+                        .then(|| Self::render_resize_borders(frame))
+                        .into_iter()
+                        .flatten(),
+                )
+                .into_any_element();
         }
 
         // The glow carries the corners of what it fills (see `seiton_ui::clip`).
@@ -1008,5 +1050,6 @@ impl Render for Shell {
             .children(self.render_swipe(&theme, cx))
             .children(Self::render_resize_borders(frame))
             .children(self.sidebar_drag_cover(cx))
+            .into_any_element()
     }
 }

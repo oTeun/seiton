@@ -5,6 +5,11 @@ edition.workspace = true
 license.workspace = true
 build = "build.rs"
 
+[features]
+default = []
+# Milestone 2 (#397): built-in libmpv player inside Seiton. Off in releases until #411.
+builtin-player = []
+
 [lints]
 workspace = true
 
@@ -25,6 +30,8 @@ seiton-library.workspace = true
 seiton-matching.workspace = true
 seiton-torrent.workspace = true
 raw-window-handle.workspace = true
+serde.workspace = true
+serde_json.workspace = true
 async-channel.workspace = true
 chrono.workspace = true
 tokio = { workspace = true, features = ["rt", "rt-multi-thread", "sync"] }

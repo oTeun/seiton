@@ -61,7 +61,7 @@ pub struct NowPlaying {
     /// The open file stands at its end (mpv's `keep-open`).
     at_end: bool,
     /// Seiton asked mpv to close the open file: its viewer stops watching.
-    stopping: bool,
+    pub(crate) stopping: bool,
     /// Starts the next episode by itself once this one is over.
     pub countdown: Countdown,
     /// Playback position and duration in seconds, once mpv reports both.
@@ -368,7 +368,12 @@ impl AppState {
                     self.recognize(path, title, cx);
                     // Files opened outside Seiton, and mpv moving on, leave the page alone.
                     if started && self.now.playing().is_some() {
-                        self.navigate(Page::NowPlaying, cx);
+                        let target = if self.builtin.active {
+                            Page::Player
+                        } else {
+                            Page::NowPlaying
+                        };
+                        self.navigate(target, cx);
                     }
                 }
             }
@@ -425,7 +430,7 @@ impl AppState {
 
     /// #146: save (or forget) where the playing episode is, throttled unless `force` (pause,
     /// close). Local state: no list edit, no sync. True when `positions` changed.
-    fn save_position(&mut self, force: bool) -> bool {
+    pub(crate) fn save_position(&mut self, force: bool) -> bool {
         let (Some(t), Some((pos, duration))) = (self.now.resume.as_mut(), self.now.position) else {
             return false;
         };
@@ -1034,20 +1039,34 @@ impl AppState {
         }
     }
 
-    /// Pause or resume the connected mpv (sets the wanted state directly).
+    /// Pause or resume the active player (sets the wanted state directly).
     pub fn set_paused(&self, paused: bool) {
-        self.player_command(PlayerCommand::Pause(paused));
+        if self.builtin.active {
+            self.builtin
+                .send(seiton_player::EmbeddedCommand::Pause(paused));
+        } else {
+            self.player_command(PlayerCommand::Pause(paused));
+        }
     }
 
-    /// Seek the connected mpv to `seconds`.
+    /// Seek the active player to `seconds`.
     pub fn seek_to(&self, seconds: f64) {
-        self.player_command(PlayerCommand::Seek(seconds));
+        if self.builtin.active {
+            self.builtin
+                .send(seiton_player::EmbeddedCommand::Seek(seconds));
+        } else {
+            self.player_command(PlayerCommand::Seek(seconds));
+        }
     }
 
     /// The X on Now Playing: enough for now. Closes mpv when it is still open, and nothing starts
     /// by itself. The position is saved when it disconnects, as when the user closes it. With
     /// nothing left to stop it closes the page; the bottom bar keeps an Undo that is still there.
     pub fn stop_watching(&mut self, cx: &mut Context<Self>) {
+        if self.builtin.active {
+            self.stop_builtin_player(cx);
+            return;
+        }
         let counts = self.now.countdown.is_on();
         self.stop_countdown(cx);
         if self.now.open.is_some() {
@@ -1136,7 +1155,15 @@ pub fn start_player(state: &gpui::Entity<AppState>, cx: &mut gpui::App) {
     let weak = state.downgrade();
     cx.spawn(async move |cx| {
         while let Ok(ev) = rx.recv().await {
-            if weak.update(cx, |s, cx| s.on_player_event(ev, cx)).is_err() {
+            if weak
+                .update(cx, |s, cx| {
+                    // #406: one player at a time — ignore external mpv while built-in plays.
+                    if !s.builtin.active {
+                        s.on_player_event(ev, cx);
+                    }
+                })
+                .is_err()
+            {
                 break;
             }
         }

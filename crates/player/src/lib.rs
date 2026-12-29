@@ -10,6 +10,7 @@
 
 pub mod countdown;
 pub mod launch;
+pub mod libmpv;
 pub mod mpv;
 pub mod resume;
 pub mod session;
@@ -17,6 +18,10 @@ pub mod thumbnail;
 
 pub use countdown::{Around, Countdown};
 pub use launch::{ConfResult, LaunchConfig};
+pub use libmpv::{
+    Chapter, EmbeddedCommand, EmbeddedEvent, EmbeddedHandle, EmbeddedPlayer, LibMpvError,
+    SharedFrame, Track, TrackKind, TrackPreference, VideoFrame,
+};
 pub use mpv::{Load, MpvState, PlayerCommand, PlayerEvent, Stop, WatchConfig, ipc_path};
 pub use session::{
     AheadPolicy, Decision, DenyReason, NowPlayingSession, Output, Phase, PlayingEpisode,

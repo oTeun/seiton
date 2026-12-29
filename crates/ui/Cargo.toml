@@ -11,4 +11,5 @@ workspace = true
 gpui.workspace = true
 gpui-base.workspace = true
 seiton-core.workspace = true
+image = { version = "0.25", default-features = false }
 tracing.workspace = true
